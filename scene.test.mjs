@@ -147,3 +147,20 @@ test('survey height grid interpolates local metres and keeps gaps and exterior s
   assert.equal(outside.roughnessM,null);
   assert.throws(()=>importScene({...data,terrain:{...grid,heights:[[1,2],[1]]}}),/高程网格/);
 });
+
+test('factory mirrors keep one working side per declared section, relative to the local tangent',()=>{
+  const sections=[{id:'inner',fromM:0,mirrorSide:'right'},{id:'outer',fromM:80,mirrorSide:'left'}];
+  const side=(scene,m)=>{
+    const p=routePose(scene.route,m.stationM);
+    return Math.sign(-(m.x-p.x)*Math.sin(p.yaw)+(m.y-p.y)*Math.cos(p.yaw));
+  };
+  const single=createDemo(), switched=importScene({template:'factory',workSections:sections});
+  assert.deepEqual(single.mirrors.map(m=>side(single,m)),Array(8).fill(-1));
+  assert.deepEqual(switched.mirrors.map(m=>side(switched,m)),[-1,-1,-1,-1,1,1,1,1]);
+  assert.deepEqual(importScene(switched).road.workSections,sections);
+  assert.throws(()=>createDemo('large',sections.slice(1)));
+  assert.throws(()=>importScene({...single,road:{workSections:'inner'}}),/作业环段/);
+  assert.throws(()=>importScene({...single,road:{workSections:sections}}),/所属作业段未配置/);
+  const actors=[{id:'service-2',kind:'vehicle',label:'Support 2'}];
+  assert.deepEqual(importScene({...single,actors}).actors,actors);
+});

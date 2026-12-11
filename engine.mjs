@@ -275,8 +275,8 @@ export class Engine {
       const arm=armPose(this.vehicle,armMode,armExtensionM,armAim);
       if (!cached || cached.x !== x || cached.y !== y || cached.z !== z || cached.yaw !== yaw
         || cached.pitch !== pitch || cached.roll !== roll || cached.axisZ !== arm.axis.z || cached.headYaw !== arm.headYaw || cached.centerZ !== arm.brushCenter.z
-        || cached.mode !== armMode || cached.extensionM !== arm.extensionM) {
-        this.armCache = {...pose,axisZ:arm.axis.z,headYaw:arm.headYaw,centerZ:arm.brushCenter.z,mode:armMode,extensionM:arm.extensionM,index:armRegistration(arm,pose)};
+        || cached.deployment !== arm.deployment || cached.mode !== armMode || cached.extensionM !== arm.extensionM) {
+        this.armCache = {...pose,deployment:arm.deployment,axisZ:arm.axis.z,headYaw:arm.headYaw,centerZ:arm.brushCenter.z,mode:armMode,extensionM:arm.extensionM,index:armRegistration(arm,pose)};
       }
       armIndex = this.armCache.index;
     }

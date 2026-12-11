@@ -78,6 +78,18 @@ function checkedTerrain(spec) {
   return {...spec,amplitudeM};
 }
 
+// Other actors (for example, a crew or support truck) are scene inventory.
+function actorOptions(actors) {
+  if(actors===undefined) return {};
+  const ids=new Set();
+  if(!Array.isArray(actors) || actors.some(a=>{
+    if(!a || typeof a.id!=='string' || !a.id || ids.has(a.id)) return true;
+    ids.add(a.id);
+    return typeof a.kind!=='string' || !a.kind || (a.label!==undefined && typeof a.label!=='string');
+  }))throw Error('场景参与对象需有唯一编号和类型');
+  return {actors:actors.map(({id,kind,label})=>({id,kind,label:label??id}))};
+}
+
 function interactionOptions(ids) {
   if (ids===undefined) return {};
   if (!Array.isArray(ids) || ids.some(id=>typeof id!=='string')) throw Error('交互配置需为模块编号数组');
@@ -202,18 +214,34 @@ function checkedRoute(rows, relative = true) {
   return rows.map(p => ({x: p.x, y: p.y, ...(p.z === undefined ? {} : {z: p.z})}));
 }
 
-export function createDemo(format='large') {
+function validateWorkSections(workSections,route) {
+  const length=routeLength(route);
+  const sectionIds=new Set();
+  if(!Array.isArray(workSections)||!workSections.length || workSections.some((section,i)=>{
+    if(!section || typeof section.id!=='string' || !section.id || sectionIds.has(section.id))return true;
+    sectionIds.add(section.id);
+    return !['left','right'].includes(section.mirrorSide) || !Number.isFinite(section.fromM) ||
+      (i===0?section.fromM!==0:section.fromM<=workSections[i-1].fromM) || section.fromM>=length;
+  }))throw Error('作业环段需按里程递增，从 0 米开始，并标明唯一段号和布镜侧');
+  return sectionIds;
+}
+
+// Sections use chainage along the direction of travel. A bend within a section
+// changes the local normal, while preserving the configured working side.
+export function createDemo(format='large',workSections=[{id:'yard-aisle',fromM:0,mirrorSide:'right'}]) {
   if (!Object.hasOwn(referenceMirrors,format)) throw Error('未知试验镜型');
   const mirrorShape=referenceMirrors[format];
   const route = [{x: -48, y: 0}, {x: -8, y: 0}, {x: 32, y: 0}, {x: 58, y: 3}, {x: 90, y: 3}, {x: 117.5, y: -2}];
+  validateWorkSections(workSections,route);
   const mirrors = [];
   for (let i = 0; i < 8; i++) {
-    const pos = routePose(route, i * 22 + 7);
-    const side = i % 2 ? 1 : -1;
+    const stationM=i*22+7, pos=routePose(route,stationM);
+    const section=workSections.findLast(row=>row.fromM<=stationM);
+    const side=section.mirrorSide==='left'?1:-1;
     const heading = pos.yaw + side * Math.PI / 2;
-    // The first template panel lets the right-side roller enter the mirror's voxel layer at 7 m.
-    const lateral = i === 0 ? 3.60 : 6.0 + i % 3;
-    mirrors.push({id: 'HX-M' + String(i+1).padStart(2, '0'), ...mirrorTemplate,...mirrorShape,
+    // Leave room for the folded arm to deploy before normal approach to the glass.
+    const lateral=i===0?4.45:5.25+(i%3)*.45;
+    mirrors.push({id: 'HX-M' + String(i+1).padStart(2, '0'), ...mirrorTemplate,...mirrorShape,workSection:section.id,stationM,
       x: pos.x + lateral * Math.cos(heading), y: pos.y + lateral * Math.sin(heading),
       azimuth: heading + Math.PI, tilt: radians(i === 0 ? 80 : [62,69,55][i%3])});
   }
@@ -222,7 +250,7 @@ export function createDemo(format='large') {
   vehicle.transportWidth=transportWidth(vehicle,sensors);
   return {schema: 'heliohelix.scene.v1', name: '厂内试验镜道', source: '演示厂区 · 三轴六驱清洗卡车',
     vehicle, docking:dockingFor(vehicle), sensors, route, mirrors,
-    road: {id: 'test-lane', width: 6, oneWay: false, role: 'aisle',surface:'unpaved'}, terrain:{...trialTerrain},
+    road: {id: 'test-lane', width: 6, oneWay: false, role: 'aisle',surface:'unpaved',workSections:workSections.map(row=>({...row}))}, terrain:{...trialTerrain},
     provenance: {kind: 'template', origin: {x: 0, y: 0}, positioned: mirrors.length,mirrorFormat:format,
       mirrorSizeSource:format==='large'?largeFormatSource:formatSource}};
 }
@@ -233,6 +261,10 @@ export default createDemo;
 // or native scene JSON. SOSSIM's compact canvas/tiles are display-only and lack asset IDs.
 export function importScene(doc, options = {}) {
   if (!isRecord(doc)) throw new Error('请选择场景 JSON 对象');
+  if(doc.template==='factory' && !doc.route && !doc.geometry && !doc.snapshot) {
+    const demo=createDemo(doc.mirrorFormat,doc.workSections);
+    return importScene({...demo,heliohelix:doc.heliohelix,interactions:doc.interactions,actors:doc.actors},options);
+  }
   const snapshot = doc.snapshot ?? doc;
   const geometry = snapshot.geometry ?? snapshot;
   const config = {...doc.heliohelix, ...options};
@@ -253,12 +285,19 @@ export function importScene(doc, options = {}) {
     const vehicle=checkedVehicle(original,config.vehicle,mirrors);
     const sensors=checkedSensors(config.sensors ?? doc.sensors ?? truckSensors(vehicle));
     vehicle.transportWidth=transportWidth(vehicle,sensors);
+    const route=checkedRoute(doc.route), road=doc.road??{id:'local-route',oneWay:false};
+    if(road.workSections!==undefined) {
+      const ids=validateWorkSections(road.workSections,route);
+      const missing=mirrors.find(m=>m.workSection && !ids.has(m.workSection));
+      if(missing)throw Error('镜面 '+missing.id+' 所属作业段未配置：'+missing.workSection);
+    }
     return {schema: 'heliohelix.scene.v1', name: String(doc.name || '自定义试验场景'),
       source: String(doc.source || '本地场景文件'), provenance: doc.provenance ?? {kind: 'native'},
       vehicle, docking:dockingFor(vehicle,config.docking === undefined ? doc.docking : config.docking),
+      ...actorOptions(config.actors ?? doc.actors),
       ...interactionOptions(config.interactions ?? doc.interactions ?? vehicle.interactions),
       ...(config.terrain??doc.terrain ? {terrain:checkedTerrain(config.terrain??doc.terrain)} : {}),sensors,mirrors,
-      road: doc.road ?? {id: 'local-route', oneWay: false}, route: checkedRoute(doc.route)};
+      road,route};
   }
   if (!Array.isArray(geometry.mirrors) || !Array.isArray(geometry.roads)) throw new Error('快照需包含 mirrors 和 roads 数组');
   if (geometry.mirrors.some(Array.isArray) || geometry.roads.some(Array.isArray)) {
@@ -298,6 +337,7 @@ export function importScene(doc, options = {}) {
   const version = snapshot.baseline_id ?? snapshot.version?.version_id ?? snapshot.layout?.id ?? snapshot.geometry_revision ?? null;
   return {schema: 'heliohelix.scene.v1', name: String(snapshot.project?.name || 'SOSSIM 镜场'),
     source: ['SOSSIM', snapshot.geometry_revision == null ? '' : 'DT V' + snapshot.geometry_revision, road.key || road.id, '三维姿态为模板'].filter(Boolean).join(' · '),
+    ...actorOptions(config.actors),
     ...interactionOptions(config.interactions ?? snapshot.interactions ?? vehicle.interactions),...(config.terrain ? {terrain:checkedTerrain(config.terrain)} : {}),
     vehicle, docking:dockingFor(vehicle,config.docking), sensors, route, mirrors,
     road: {id: road.id, key: road.key, width: road.width_m, oneWay: road.one_way === true, role: road.role,

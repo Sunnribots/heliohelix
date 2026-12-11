@@ -66,6 +66,23 @@ test('当前镜面感知单独启用可报告镜号，已展开的滚刷不会�
   assert.equal(advance(trial,engine,1,0).observedId,null);
 });
 
+test('伸缩到机械端点但未建立预靠间隙时不能进入贴镜',()=>{
+  const scene=createDemo(), engine=new Engine(scene), m=scene.mirrors[0];
+  const ids=['currentMirror','telescope','armParallel','brushParallel'];
+  for(const [sideDistance,expectedExtension] of [[2.8,0],[7.5,scene.vehicle.arm.strokeM]]) {
+    const pose={x:m.x-1.48,y:m.y+sideDistance,z:0,yaw:0};
+    const trial=new CleaningTrial(scene,ids,{pose,armMode:'right-low'});
+    const state=advance(trial,engine,240);
+    assert.equal(state.observedId,m.id);
+    assert.equal(state.armExtensionM,expectedExtension);
+    assert.ok(Math.abs(state.gapM-scene.vehicle.arm.servo.approachGapM)>.05);
+    assert.ok(state.waiting.some(reason=>reason.includes('预靠间隙')));
+    assert.equal(trial.standoffReached,false);
+    assert.equal(trial.contactReady,false);
+    assert.equal(state.cleanedAreaM2,0);
+  }
+});
+
 test('定位往前推进但关闭所有传感器时不能生成靠镜目标或清洗面积',()=>{
   const scene=createDemo(), engine=new Engine(scene), trial=new CleaningTrial(scene,all);
   const state=advance(trial,engine,60,0);
@@ -73,9 +90,34 @@ test('定位往前推进但关闭所有传感器时不能生成靠镜目标或�
   assert.equal(state.targetId,null);assert.equal(state.observedId,null);assert.equal(state.cleanedAreaM2,0);
 });
 
-test('双弓有限面碰镜时停车，屏蔽触碰侧后可以继续',()=>{
-  const scene=createDemo(), m={...scene.mirrors[0],x:0,y:1.41,z:1.8,azimuth:Math.PI,tilt:Math.PI/2,width:1,height:1};
-  const trial=new CleaningTrial(scene,['bow','navigation'],{pose:{x:-4.42,y:0,z:0,yaw:0}});
+test('观察到后段镜面时继续循迹，跨入它的作业段才开始靠镜',()=>{
+  const scene=createDemo('large',[
+    {id:'entry',fromM:0,mirrorSide:'left'},
+    {id:'wash',fromM:1,mirrorSide:'right'}
+  ]);
+  const m=scene.mirrors[0];
+  assert.equal(m.workSection,'wash');
+  scene.mirrors=[m];
+  const engine=new Engine(scene), observer=new CleaningTrial(scene,['currentMirror']);
+  assert.equal(advance(observer,engine,1).observedId,m.id,'传感器应在进入作业段前观察到此镜面');
+  const trial=new CleaningTrial(scene,all);
+  let state=trial.snapshot();
+  for(let i=0;i<100 && !state.targetId;i++) {
+    const prior=state.meters;
+    state=advance(trial,engine,1);
+    if(prior<1)assert.equal(state.targetId,null,'未跨入指定作业段就抢洗下一段镜面');
+  }
+  assert.ok(state.meters>=1);
+  assert.equal(state.targetId,m.id);
+  const unlabelled={...m}; delete unlabelled.workSection;
+  const fallback=new CleaningTrial(scene,all);
+  assert.equal(fallback.step(.1,[unlabelled]).targetId,m.id,'无逐镜段号时应保留几何靠镜');
+});
+
+test('双弓遇到非本段镜面也停车，屏蔽触碰侧后可以继续',()=>{
+  const scene=createDemo('large',[{id:'here',fromM:0,mirrorSide:'right'},{id:'later',fromM:80,mirrorSide:'left'}]);
+  const m={...scene.mirrors[0],x:0,y:1.41,z:1.8,azimuth:Math.PI,tilt:Math.PI/2,width:1,height:1,workSection:'later'};
+  const trial=new CleaningTrial(scene,['bow','navigation','nextMirror'],{pose:{x:-4.42,y:0,z:0,yaw:0}});
   const before={...trial.pose}, s=trial.step(.1,[m]);
   assert.match(s.bowHit,/左/);assert.deepEqual(s.pose,before);
   const index=scene.sensors.findIndex(s=>s.id==='left');
@@ -107,8 +149,8 @@ test('刷头转动跟踪车镜航向差，依真实平面法向放行接触',()=
   const scene=createDemo(), engine=new Engine(scene), m=scene.mirrors[0];
   const pose={x:m.x-1.48,y:0,z:0,yaw:.22};
   const enabled=['currentMirror','telescope','armParallel'];
-  const fixed=advance(new CleaningTrial(scene,enabled,{pose}),engine,40);
-  const servo=advance(new CleaningTrial(scene,[...enabled,'brushParallel'],{pose}),engine,40);
+  const fixed=advance(new CleaningTrial(scene,enabled,{pose}),engine,220);
+  const servo=advance(new CleaningTrial(scene,[...enabled,'brushParallel'],{pose}),engine,220);
   assert.equal(fixed.observedId,m.id);assert.equal(servo.observedId,m.id);
   assert.ok(fixed.parallelErrorRad>.15);assert.equal(fixed.cleanedAreaM2,0);
   assert.ok(servo.parallelErrorRad<.01);assert.ok(Math.abs(servo.armControl.headYaw)>.16);
@@ -117,9 +159,41 @@ test('刷头转动跟踪车镜航向差，依真实平面法向放行接触',()=
 test('受限转弯与缺少通行宽度的导入场景不会执行未经核实的靠镜机动',()=>{
   const scene=createDemo(), engine=new Engine(scene);
   const noTurn={...scene,vehicle:{...scene.vehicle,drive:{...scene.vehicle.drive,minTurnRadiusM:10000}}};
-  const a=advance(new CleaningTrial(noTurn,['nextMirror']),engine,1);
+  const pose={...scene.route[0],y:-.9};
+  const a=advance(new CleaningTrial(noTurn,['nextMirror'],{pose}),engine,1);
   assert.equal(a.targetId,null);assert.ok(a.waiting.some(s=>s.includes('转弯')));
   const imported={...scene,provenance:{kind:'sossim'},road:{}};
   const b=advance(new CleaningTrial(imported,['nextMirror']),engine,1);
   assert.equal(b.targetId,null);assert.ok(b.waiting.some(s=>s.includes('宽度')));
+});
+
+test('brush settles after inertial deployment and creep before a moving cleaning pass',()=>{
+  const scene=createDemo(),engine=new Engine(scene);
+  const trial=new CleaningTrial(scene,all), g=scene.vehicle.arm.servo;
+  let prev=trial.snapshot(),slewing=false,lagged=false,creeping=false,stable=false,firstPaint=null;
+  for(let step=0;step<1200 && !firstPaint;step++) {
+    const s=advance(trial,engine,1);
+    assert.ok(Math.abs(s.armExtensionVelocityMps-prev.armExtensionVelocityMps)<=.1*g.maxSlideForceN/g.slideMassKg+.0031);
+    if(s.armDeployment>0 && s.armDeployment<1) {
+      slewing=true;assert.equal(s.cleanedAreaM2,0);assert.equal(s.armExtensionM,0);
+    }
+    if(s.armTargetExtensionM-s.armExtensionM>.12)lagged=true;
+    if(s.armMotionPhase==='低速贴镜')creeping=true;
+    if(s.contactHeldS>0 && s.contactHeldS<g.contactHoldS){stable=true;assert.equal(s.cleanedAreaM2,0);}
+    if(s.cleanedAreaM2>0){firstPaint=s;assert.ok(s.contactHeldS>=g.contactHoldS-1e-9);}
+    prev=s;
+  }
+  assert.ok(firstPaint && slewing && lagged && creeping && stable);
+});
+
+test('both working sides are reachable across an explicit change of section',()=>{
+  const scene=createDemo('large',[{id:'a',fromM:0,mirrorSide:'right'},{id:'b',fromM:80,mirrorSide:'left'}]);
+  const engine=new Engine(scene),trial=new CleaningTrial(scene,all),sides=new Map();
+  let s=trial.snapshot();
+  for(let i=0;i<7000&&!s.done;i++) {
+    s=advance(trial,engine,1);
+    if(s.armMotionPhase==='稳定刷洗')sides.set(s.targetId,s.armMode);
+  }
+  assert.equal(s.completedIds.length,8);
+  for(const m of scene.mirrors)assert.equal(sides.get(m.id),m.workSection==='a'?'right-low':'left-low');
 });

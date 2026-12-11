@@ -299,7 +299,6 @@ function workingArm(g) {
   const forward=w.clone().sub(p).normalize();
   const cross=V(-Math.sin(g.yaw),Math.cos(g.yaw),0);
   const top=forward.clone().cross(cross).normalize();
-  const flat=V(Math.cos(g.yaw),Math.sin(g.yaw),0);
   const offset=(at,dir,d)=>at.clone().addScaledVector(dir,d);
   const ivory=material(0xe9e7dd,.22,.5), edge=material(0x858c8c,.40),
     frame=material(0x394042,.48), steel=material(0xbec6c9,.46,.3),
@@ -316,23 +315,30 @@ function workingArm(g) {
     rod(group,steel,pin,offset(pin,Z,.035),.025,6);
   }
 
-  // Two sides of the upper stand converge at the shoulder. The inboard lifting
-  // cylinder below the boom spans from the stand to the first half of the beam.
-  section(group,ivory,offset(base,Z,.20),p,.43,.32,cross);
-  for (const sign of [-1,1]) {
-    const lower=offset(offset(base,Z,.20),cross,sign*.27);
-    const upper=offset(p,cross,sign*.13);
-    section(group,ivory,lower,upper,.115,.29,flat);
-    const rearLower=offset(lower,flat,-.23);
-    section(group,edge,rearLower,offset(upper,Z,-.30),.075,.105,flat);
+  // The adapter has a fixed horizontal offset between its deck mount and
+  // shoulder. The mast carries a bearing directly under that solved shoulder.
+  const standHeight=p.z-base.z;
+  const bearing=V(p.x,p.y,base.z+.36*standHeight);
+  section(group,ivory,offset(base,Z,.20),bearing,.42,.34,V(0,1,0));
+  rod(group,frame,offset(bearing,Z,-.06),bearing,.30,32);
+  const turret=new THREE.Group();
+  turret.name='upper-slew-frame';turret.position.copy(bearing);group.add(turret);
+  const tx=V(1,0,0),ty=V(0,1,0),shoulder=V(0,0,p.z-bearing.z);
+  const foot=V(-.09,0,.11);
+  rod(turret,edge,V(0,0,0),V(0,0,.11),.29,32);
+  for(const sign of [-1,1]) {
+    const lower=offset(foot,ty,sign*.22), upper=offset(shoulder,ty,sign*.13);
+    section(turret,ivory,lower,upper,.115,.29,tx);
+    const rearLower=offset(lower,tx,-.13);
+    section(turret,edge,rearLower,offset(upper,Z,-.25),.075,.105,tx);
     for(const f of [.25,.65]) {
       const t=lower.clone().lerp(upper,f);
-      rod(group,frame,t,offset(t,flat,-.13),.029,8);
+      rod(turret,frame,t,offset(t,tx,-.10),.029,8);
     }
   }
-  for(const s of [.35,.76]) {
-    const ctr=offset(base,Z,.20).lerp(p,s);
-    rod(group,edge,offset(ctr,cross,-.21),offset(ctr,cross,.21),.041);
+  for(const t of [.35,.76]) {
+    const ctr=foot.clone().lerp(shoulder,t);
+    rod(turret,edge,offset(ctr,ty,-.21),offset(ctr,ty,.21),.041);
   }
 
   // Local +X runs along the shoulder/wrist pin axis. All telescoping hardware
@@ -355,20 +361,21 @@ function workingArm(g) {
     box(slider,edge,.12,.27,.215,-.13,0,0);
   }
   rod(slider,steel,V(0,-.19,0),V(0,.19,0),.095,16);
-  rod(group,steel,offset(p,cross,-.235),offset(p,cross,.235),.115,20);
+  rod(turret,steel,offset(shoulder,ty,-.235),offset(shoulder,ty,.235),.115,20).name='shoulder-pin';
   for(const sign of [-1,1]) {
-    const bolt=offset(p,cross,sign*.234);
-    rod(group,stripe,bolt,offset(bolt,cross,sign*.023),.056,9);
+    const bolt=offset(shoulder,ty,sign*.234);
+    rod(turret,stripe,bolt,offset(bolt,ty,sign*.023),.056,9);
   }
 
   // The lift cylinder attaches to a fixed point on the OUTER sleeve.
-  const liftBase=offset(offset(base,Z,.64),flat,.18);
-  const liftBarrel=mesh(group,new THREE.CylinderGeometry(.090,.090,1,14),frame);
-  const liftRod=mesh(group,new THREE.CylinderGeometry(.047,.047,1,12),steel);
+  const liftBase=V(.12,0,.19);
+  const liftBarrel=mesh(turret,new THREE.CylinderGeometry(.090,.090,1,14),frame);
+  const liftRod=mesh(turret,new THREE.CylinderGeometry(.047,.047,1,12),steel);
+  liftBarrel.name='lift-barrel';liftRod.name='lift-piston';
   const cylinderY=V(0,1,0);
-  rod(group,edge,offset(liftBase,cross,-.14),offset(liftBase,cross,.14),.065,14);
+  rod(turret,edge,offset(liftBase,ty,-.14),offset(liftBase,ty,.14),.065,14).name='lift-base-pin';
   const liftPin=V(sleeveLength*.51,0,-.187);
-  rod(boom,edge,liftPin.clone().add(V(0,-.14,0)),liftPin.clone().add(V(0,.14,0)),.065,14);
+  rod(boom,edge,liftPin.clone().add(V(0,-.14,0)),liftPin.clone().add(V(0,.14,0)),.065,14).name='lift-sleeve-pin';
   const updateCylinder=(node,start,end)=>{
     const direction=end.clone().sub(start);
     node.scale.y=direction.length();
@@ -387,10 +394,14 @@ function workingArm(g) {
   links.instanceMatrix.setUsage(THREE.DynamicDrawUsage); links.frustumCulled=false;
   boom.add(links);
   const linkPose=new THREE.Object3D();
-  tube(boom,hose,[V(.10,chainY,.005),V(.38,chainY,-.12),V(fixedAnchor,chainY,-bendRadius)],.03);
-  tube(group,hose,[offset(base,cross,-.25),offset(base.clone().lerp(p,.40),cross,-.27),
-    offset(p,cross,-.24),offset(p,flat,.10).addScaledVector(cross,chainY)],.036);
-  tube(slider,hose,[V(-tipSetback,chainY,bendRadius),V(-.12,chainY,.12),V(0,-.19,.02)],.031);
+  // Rotary unions end on their respective bearing and pin axes. The
+  // fixed and rotating feeds stay joined as the boom slews and lifts.
+  const union=V(0,0,.085),upperTap=offset(shoulder,ty,chainY);
+  tube(group,hose,[offset(base,V(0,1,0),-.25),offset(base.clone().lerp(bearing,.48),V(0,1,0),-.23),
+    offset(bearing,Z,-.15),bearing.clone().add(union)],.036).name='mast-feed';
+  tube(turret,hose,[union,offset(foot,ty,-.25),offset(foot.clone().lerp(shoulder,.6),ty,-.27),upperTap],.036).name='upper-feed';
+  tube(boom,hose,[V(0,chainY,0),V(.38,chainY,-.12),V(fixedAnchor,chainY,-bendRadius)],.03).name='sleeve-feed';
+  tube(slider,hose,[V(-tipSetback,chainY,bendRadius),V(-.12,chainY,.12),V(0,-.19,0),V(0,0,0)],.031);
   const updateChain=(ext)=>{
     const bend=homeBend+ext/2, lowerRun=fixedAnchor-bend;
     for(let i=0;i<count;i++) {
@@ -443,19 +454,21 @@ function workingArm(g) {
     const rib=endB.clone().lerp(motorEnd,t);
     rod(head,edge,rib,offset(rib,rollerAxis,Math.min(radius*.08,(g.headLength-g.guardLength)*.05)),radius*.86,16);
   }
-  tube(head,hose,[offset(w,cross,-.19),offset(w,top,.22).addScaledVector(cross,-.17),
+  tube(head,hose,[w,offset(w,top,.22).addScaledVector(cross,-.17),
     offset(rear,cross,-.11),rear],.028);
   bristleSurface(head,a,b,g.brushRadius);
   function setExtension(pose) {
     const newWrist=v(pose.wrist), axis=newWrist.clone().sub(p).normalize();
     // Use horizontal azimuth even at the vertical limit of a custom arm.
     const lateral=V(-Math.sin(pose.yaw),Math.cos(pose.yaw),0);
+    turret.rotation.z=pose.yaw;
     boom.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(axis,lateral,axis.clone().cross(lateral)));
     slider.position.x=pose.pinDistanceM;
     const headAxis=v(pose.axis),headNormal=v(pose.inward);
     head.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(headAxis,headNormal,headAxis.clone().cross(headNormal))).multiply(initialHead);
     head.position.copy(newWrist).sub(w.clone().applyQuaternion(head.quaternion));
-    const liftEnd=liftPin.clone().applyQuaternion(boom.quaternion).add(p);
+    // Solve in the upper frame; its lower pin is stationary in these coordinates.
+    const liftEnd=liftPin.clone().applyQuaternion(boom.quaternion).add(p).sub(bearing).applyAxisAngle(Z,-pose.yaw);
     const lineLength=liftBase.distanceTo(liftEnd);
     const barrelLength=Math.min(Math.max(.1,(p.z-base.z)*.41),lineLength*.9);
     const rodStart=liftBase.clone().lerp(liftEnd,barrelLength/Math.max(lineLength,1e-8));
@@ -750,7 +763,7 @@ export class YardView {
   setArmPose(mode,extensionM=0,aim=null) {
     const g=armPose(this.config.vehicle,mode,extensionM,aim);
     if(g && this.armMode===mode && this.arm) {
-      if(this.armGeometry.extensionM===g.extensionM && this.armGeometry.axis.z===g.axis.z && this.armGeometry.headYaw===g.headYaw && this.armGeometry.brushCenter.z===g.brushCenter.z) return;
+      if(this.armGeometry.deployment===g.deployment && this.armGeometry.extensionM===g.extensionM && this.armGeometry.axis.z===g.axis.z && this.armGeometry.headYaw===g.headYaw && this.armGeometry.brushCenter.z===g.brushCenter.z) return;
       this.arm.userData.setExtension(g);
     } else {
       if(this.arm) {this.vehicle.remove(this.arm);disposeTree(this.arm);}
@@ -952,8 +965,12 @@ export class YardView {
       return;
     }
     const matrix=new THREE.Matrix4(), colors=this.sensorColors;
-    const only=Boolean(options.onlyOverlap);
-    const list=only?cells.filter(c=>Boolean(c.mask&(c.mask-1)) || ((c.mask || c.armMask) && c.mirrorCount)):cells;
+    const visibleSensors=options.sensorMask ?? ((1 << this.config.sensors.length)-1);
+    const list=cells.filter(cell=>{
+      const mask=cell.mask & visibleSensors;
+      if(options.onlyOverlap) return Boolean((mask & (mask-1)) || (cell.mirrorCount && (mask || cell.armMask)));
+      return Boolean(mask || cell.mirrorCount || cell.armMask);
+    });
     this.drawnCells=list;
     if(!list.length) {if(this.voxels) this.voxels.visible=false;return;}
     if(!this.voxels || this.voxels.instanceMatrix.count<list.length) {
@@ -971,9 +988,9 @@ export class YardView {
       const c=list[i], size=c.size*.97;
       matrix.makeScale(size,size,size).setPosition(c.x,c.y,c.z);
       this.voxels.setMatrixAt(i,matrix);
-      const many=Boolean(c.mask&(c.mask-1)), index=31-Math.clz32(c.mask);
+      const mask=c.mask & visibleSensors, many=Boolean(mask & (mask-1)), index=31-Math.clz32(mask);
       const color=c.mirrorCount && c.armMask ? this.armSurfaceColor
-        : c.mirrorCount && c.mask ? this.surfaceColor
+        : c.mirrorCount && mask ? this.surfaceColor
         : many ? this.overlapColor : colors[index] || this.emptyColor;
       this.voxels.setColorAt(i,color);
     }

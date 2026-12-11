@@ -1,0 +1,102 @@
+const metres = (n,digits=2) => Number.isFinite(n) ? n.toFixed(digits)+' m' : '—';
+const mm = n => Number.isFinite(n) ? (1000*n).toFixed(0)+' mm' : '—';
+const degrees = n => Number.isFinite(n) ? (n*180/Math.PI).toFixed(1)+'°' : '—';
+const percent = n => Number.isFinite(n) ? (100*n).toFixed(0)+'%' : '—';
+const modes = {stowed:'上举收纳','left-low':'左侧下带','left-high':'左侧上带','right-low':'右侧下带','right-high':'右侧上带'};
+
+const definitions = {
+  navigation: [
+    ['meters','路段里程',({state})=>metres(state?.meters??0,1)],
+    ['heading','车辆航向',({pose})=>degrees(pose.yaw)],
+    ['position','场景坐标',({pose})=>[pose.x,pose.y].map(n=>n.toFixed(1)).join(', ')+' m']
+  ],
+  nextMirror: [
+    ['target','目标镜面',({state})=>state?.targetId??'—'],
+    ['completed','已洗镜面',({state})=>(state?.completedIds.length??0)+' 面']
+  ],
+  bow: [
+    ['contact','双弓触碰',({state})=>state?.bowHit??(state?'未触发':'—')]
+  ],
+  currentMirror: [
+    ['observed','观测镜号',({state})=>state?.observedId??'—']
+  ],
+  ground: [
+    ['roughness','地面起伏',({state})=>mm(state?.groundRoughnessM)],
+    ['pitch','车身俯仰',({state})=>degrees(state?.pose.pitch)],
+    ['roll','车身侧倾',({state})=>degrees(state?.pose.roll)]
+  ],
+  telescope: [
+    ['motion','作动阶段',({state})=>state?.armMotionPhase??'待命'],
+    ['target','指令伸出量',({state})=>metres(state?.armTargetExtensionM)],
+    ['actual','实际伸出量',({state,arm})=>metres(state?.armExtensionM??arm?.extensionM)],
+    ['velocity','伸缩速度',({state})=>Number.isFinite(state?.armExtensionVelocityMps)?state.armExtensionVelocityMps.toFixed(2)+' m/s':'—'],
+    ['deployment','展开进度',({state})=>percent(state?.armDeployment)],
+    ['mode','作业侧位',({state,arm})=>modes[state?.armMode??arm?.mode]??'—']
+  ],
+  armParallel: [
+    ['gap','刷面净间隙',({state})=>mm(state?.gapM)],
+    ['contact','接触保持',({state})=>Number.isFinite(state?.contactHeldS)?state.contactHeldS.toFixed(1)+' s':'—']
+  ],
+  brushParallel: [
+    ['error','平面角误差',({state})=>degrees(state?.parallelErrorRad)],
+    ['yaw','腕部偏航',({state})=>degrees(state?.armControl?.headYaw)],
+    ['tilt','刷头倾角',({state})=>degrees(state?.armControl?.panelTilt)]
+  ]
+};
+
+function element(tag,text) {
+  const node=document.createElement(tag);
+  if(text!==undefined) node.textContent=text;
+  return node;
+}
+
+export class ControlCards {
+  constructor(container) {
+    this.container=container;
+    this.cards=[];
+  }
+  load(specs) {
+    this.reset();
+    const selected=new Set(specs.map(spec=>spec.id));
+    for(const spec of specs) {
+      const article=element('article'), header=element('header'), status=element('span','待命');
+      article.className='controller-card'; article.dataset.module=spec.id;
+      status.dataset.status='';
+      header.append(element('h3',spec.label),status);
+      const list=element('dl');
+      const fields=(definitions[spec.id]??[]).map(([key,label,read])=>{
+        const row=element('div'), value=element('dd');
+        value.dataset.metric=key;
+        row.append(element('dt',label),value); list.append(row);
+        return {value,read};
+      });
+      const footer=element('footer'), count=element('output','0');
+      count.dataset.count='';
+      footer.append(element('span','迭代次数'),count);
+      article.append(header,list,footer); this.container.append(article);
+      this.cards.push({spec,fields,status,count,missing:spec.requires?.some(id=>!selected.has(id))});
+    }
+  }
+  update(context) {
+    const {state,running,docking}=context;
+    for(const {spec,fields,status,count,missing} of this.cards) {
+      const iterations=state?.counts[spec.id]??0;
+      let label='待命';
+      if(docking) label='维护舱对接中';
+      else if(missing) label='等待依赖';
+      else if(state?.done) label='已结束';
+      else if(state && !running) label='已暂停';
+      else if(state) label='运行中';
+      status.textContent=label;
+      count.textContent=String(iterations);
+      for(const {value,read} of fields) {
+        const next=read(context);
+        if(value.textContent!==next) value.textContent=next;
+      }
+    }
+  }
+  reset() {
+    this.container.replaceChildren();
+    this.cards=[];
+  }
+}

@@ -25,6 +25,24 @@ const offset=(p,axis,d)=>({x:p.x+axis.x*d,y:p.y+axis.y*d,z:p.z+axis.z*d});
 const contactDeflection=.025; // Simulator bristle preload, not a measured cleaning force.
 const stepLimit=.1;
 
+// Damped position servo with force, speed and mechanical end stops. Integrate
+// velocity as state so a command step or reversal cannot move a joint instantly.
+function servoStep(joint,target,dt,mass,stiffness,damping,maxForce,maxSpeed,travel) {
+  const n=Math.max(1,Math.ceil(dt/.02)), h=dt/n;
+  for(let i=0;i<n;i++) {
+    const desired=clamp(stiffness*(target-joint.position)/damping,-maxSpeed,maxSpeed);
+    const acceleration=clamp(damping*(desired-joint.velocity),-maxForce,maxForce)/mass;
+    joint.velocity+=acceleration*h;
+    joint.position+=joint.velocity*h;
+    if(joint.position<0 || joint.position>travel) {
+      joint.position=clamp(joint.position,0,travel);joint.velocity=0;
+    }
+  }
+  if(Math.abs(target-joint.position)<.0008 && Math.abs(joint.velocity)<.003) {
+    joint.position=target;joint.velocity=0;
+  }
+}
+
 function face(m) {
   const c=Math.cos(m.azimuth), s=Math.sin(m.azimuth), t=Math.sin(m.tilt), h=Math.cos(m.tilt);
   return {u:{x:-s,y:c,z:0}, v:{x:-c*h,y:-s*h,z:t}, n:{x:c*t,y:s*t,z:h}, front:{x:c,y:s,z:0}};
@@ -84,10 +102,17 @@ function approachPlan(vehicle,m,pose,routeYaw) {
     const dz=m.z-pose.z+Math.cos(m.tilt)*(vehicle.arm.brushDiameter/2-contactDeflection);
     const aim={panelTilt:m.tilt,centerZ:dz};
     const closed=armPose(vehicle,mode,0,aim), extended=armPose(vehicle,mode,vehicle.arm.strokeM,aim);
-    const planeOffset=(closed.brushRadius-contactDeflection)*Math.sin(m.tilt);
-    const reserve=Math.min(.055,(Math.abs(extended.brushCenter.y)-Math.abs(closed.brushCenter.y))*.15);
-    desired=clamp(lateral,Math.abs(closed.brushCenter.y)+planeOffset+reserve,
-      Math.abs(extended.brushCenter.y)+planeOffset-reserve);
+    // Admissible chassis offset must let the retracted tool clear the glass
+    // by the pre-approach gap AND the extended tool reach working preload.
+    const horizontalNormal=Math.sin(m.tilt), verticalNormal=Math.cos(m.tilt);
+    if(horizontalNormal<1e-6)return null;
+    const offsetForGap=(arm,gap)=>side*arm.brushCenter.y+
+      (arm.brushRadius+gap-(pose.z+arm.brushCenter.z-m.z)*verticalNormal)/horizontalNormal;
+    const minOffset=offsetForGap(closed,vehicle.arm.servo.approachGapM);
+    const maxOffset=offsetForGap(extended,-contactDeflection);
+    if(minOffset>maxOffset)return null;
+    const reserve=Math.min(.055,(maxOffset-minOffset)*.15);
+    desired=clamp(lateral,minOffset+reserve,maxOffset-reserve);
   }
   if(desired<vehicle.transportWidth/2+m.height*Math.cos(m.tilt)/2+.15 || Math.abs(desired-lateral)>Math.max(.4,runway*.55))return null;
   const initialSlope=(Math.cos(pose.yaw)*front.x+Math.sin(pose.yaw)*front.y)/Math.cos(angular);
@@ -172,6 +197,10 @@ export class CleaningTrial {
     this.armControl=null; this.completed=new Set(); this.completedArea=0; this.surfaces=new Map(); this.active=[];
     this.speed=0; this.phase='待命'; this.waiting=[]; this.done=false; this.roughness=null;
     this.target=null; this.plan=null; this.current=null; this.bowHit=null; this.gap=null; this.angle=null;
+    this.slide={position:this.armExtensionM,velocity:0};
+    this.slew={position:armMode==='stowed'?0:Math.PI/2,velocity:0};
+    this.armTargetExtensionM=this.armExtensionM;this.contactHeldS=0;this.contactReady=false;
+    this.armMotionPhase='收纳';this.standoffReached=false;
     this.feedExtension=null; this.previousId=null; this.lost=0; this.lastSurface=null;
     this.routeSegments=[];
     let station=0;
@@ -227,8 +256,14 @@ export class CleaningTrial {
 
   acquire(visible,routeYaw) {
     let best=Infinity, reason=null;
+    // Assigned mirrors may be visible across the boundary into the next
+    // work section. Route station, measured along the configured direction
+    // of travel, unlocks their acquisition. Observations remain unfiltered.
+    const sections=this.scene.road?.workSections;
+    const section=Array.isArray(sections) ? sections.findLast(row=>row?.id && Number.isFinite(row.fromM) && row.fromM<=this.meters) : null;
     for(const m of visible) {
       if(this.completed.has(m.id))continue;
+      if(section && m.workSection && m.workSection!==section.id)continue;
       const plan=approachPlan(this.scene.vehicle,m,this.pose,routeYaw);
       if(!plan)continue;
       const rejected=this.canApproach(m,plan);
@@ -241,13 +276,36 @@ export class CleaningTrial {
     else if(reason)this.waiting.push(reason);
   }
 
+  driveArm(command,angle,dt,creep=false) {
+    const arm=this.scene.vehicle.arm, g=arm.servo;
+    this.armTargetExtensionM=clamp(command,0,arm.strokeM);
+    servoStep(this.slide,this.armTargetExtensionM,dt,g.slideMassKg,g.slideStiffnessNpm,g.slideDampingNsPm,
+      g.maxSlideForceN,creep?Math.min(g.contactSpeedMps,g.maxSlideSpeedMps):g.maxSlideSpeedMps,arm.strokeM);
+    servoStep(this.slew,angle,dt,g.slewInertiaKgM2,g.slewStiffnessNmPerRad,g.slewDampingNmsPerRad,
+      g.maxSlewTorqueNm,g.maxSlewRateRadS,Math.PI/2);
+    this.armExtensionM=this.slide.position;
+    this.armControl={...this.armControl,deployment:this.slew.position/(Math.PI/2)};
+  }
+
+  stow(dt) {
+    this.standoffReached=false;this.contactHeldS=0;this.contactReady=false;this.feedExtension=null;
+    if(this.armMode==='stowed' || !this.scene.vehicle.arm)return true;
+    const withdrawn=this.slide.position===0 && this.slide.velocity===0;
+    this.armMotionPhase=withdrawn?'回转收纳':'退刷收臂';
+    this.driveArm(0,withdrawn?0:this.slew.position,dt);
+    if(this.slew.position!==0 || this.slide.position!==0)return false;
+    this.armMode='stowed';this.armControl=null;this.armMotionPhase='收纳';return true;
+  }
+
   articulate(m,dt,frame) {
     const v=this.scene.vehicle, a=v.arm;
     if(!a){this.waiting.push('车型未安装清洗臂');return;}
     const side=this.plan?.side??(dot(sub(m,this.pose),frame.left)>0?1:-1);
-    this.armMode=side>0?'left-low':'right-low';
+    const mode=side>0?'left-low':'right-low';
+    if(this.armMode!=='stowed' && !this.armMode.startsWith(side>0?'left':'right')){this.stow(dt);return;}
+    this.armMode=mode;
     const basis=face(m), radius=a.brushDiameter/2;
-    const prior=armPose(v,this.armMode,this.armExtensionM,this.armControl??undefined);
+    const prior=armPose(v,this.armMode,this.armExtensionM,{...this.armControl,deployment:1});
     const desiredCenter=offset(m,basis.n,radius-contactDeflection);
     const centerZ=localHeight(desiredCenter,this.pose,frame,prior.brushCenter);
     let tilt=this.armControl?.panelTilt??a.panelTilt;
@@ -263,25 +321,50 @@ export class CleaningTrial {
     }
     const priorZ=this.armControl?.centerZ??a.lowCenterZ;
     this.armControl={panelTilt:tilt,headYaw,centerZ:advance(priorZ,centerZ,.65*dt)};
-    // The endpoint is monotonic with extension. A single feed-forward command
-    // suffices until the optional dynamic standoff servo requests a new solve.
-    if(this.feedExtension===null||this.enabled.has('armParallel')) {
+    const readyToExtend=this.slew.position===Math.PI/2;
+    const desiredGap=this.standoffReached?-contactDeflection:a.servo.approachGapM;
+    if(readyToExtend && (this.feedExtension===null || this.enabled.has('armParallel'))) {
       const pistonGap=ext=>dot(sub(localToWorld(armPose(v,this.armMode,ext,this.armControl).brushCenter,this.pose,frame),m),basis.n)-radius;
       let lo=0,hi=a.strokeM;
-      if(pistonGap(lo)<=-contactDeflection)hi=0;
-      else if(pistonGap(hi)>=-contactDeflection)lo=hi;
-      else for(let i=0;i<12;i++){
+      if(pistonGap(lo)<=desiredGap)hi=0;
+      else if(pistonGap(hi)>=desiredGap)lo=hi;
+      else for(let i=0;i<12;i++) {
         const mid=(lo+hi)/2;
-        if(pistonGap(mid)>-contactDeflection)lo=mid;else hi=mid;
+        if(pistonGap(mid)>desiredGap)lo=mid;else hi=mid;
       }
       this.feedExtension=(lo+hi)/2;
     }
-    this.armExtensionM=advance(this.armExtensionM,this.feedExtension,.65*dt);
+    this.driveArm(readyToExtend?(this.feedExtension??0):0,Math.PI/2,dt,this.standoffReached);
     const arm=armPose(v,this.armMode,this.armExtensionM,this.armControl??undefined);
     const start=localToWorld(arm.brushA,this.pose,frame),end=localToWorld(arm.brushB,this.pose,frame);
     this.gap=dot(sub(localToWorld(arm.brushCenter,this.pose,frame),m),basis.n)-radius;
     const inward=sub(localToWorld(arm.inward,this.pose,frame),this.pose);
     this.angle=Math.acos(clamp(dot(inward,basis.n),-1,1));
+    this.armMotionPhase=!readyToExtend?'回转展开':!this.standoffReached?'伸臂至预靠位':'低速贴镜';
+    if(!readyToExtend)return;
+    if(!this.standoffReached) {
+      const settled=Math.abs(this.slide.position-this.armTargetExtensionM)<.015 && Math.abs(this.slide.velocity)<.035;
+      if(!settled)return;
+      const tolerance=Math.min(.015,a.servo.approachGapM*.1);
+      const edgeGap=Math.min(dot(sub(start,m),basis.n),dot(sub(end,m),basis.n))-radius;
+      if(Math.abs(this.gap-a.servo.approachGapM)<=tolerance && edgeGap>0) {
+        this.standoffReached=true;this.feedExtension=null;
+      } else if(this.armTargetExtensionM===0 || this.armTargetExtensionM===a.strokeM) {
+        this.armMotionPhase='预靠位不可达，等待调整车位';
+        this.waiting.push('臂已到行程端点，当前车位无法建立预靠间隙');
+      }
+      return;
+    }
+    // Require a continuous low-speed contact interval before counting new area.
+    const aligned=this.gap>=-.055 && this.gap<=-.003 && this.angle<=.025;
+    if(!aligned) {this.contactReady=false;this.contactHeldS=0;return;}
+    if(!this.contactReady) {
+      this.armMotionPhase='贴镜稳定';
+      this.contactHeldS=Math.abs(this.slide.velocity)<.035 ? Math.min(a.servo.contactHoldS,this.contactHeldS+dt) : 0;
+      if(this.contactHeldS+1e-9<a.servo.contactHoldS)return;
+      this.contactReady=true;
+    }
+    this.armMotionPhase='稳定刷洗';
     let coverage=this.surfaces.get(m.id);
     if(!coverage){coverage=new SurfaceCoverage(m);this.surfaces.set(m.id,coverage);}
     if(this.angle<=3*Math.PI/180)coverage.paint(m,basis,start,end,radius);
@@ -336,12 +419,10 @@ export class CleaningTrial {
       }
     }
     this.current=on.has('currentMirror')?(seen?.id??null):null;
-    if(this.bowHit) {this.phase='双弓触发停车';this.speed=0;return;}
+    if(this.bowHit) {this.phase='双弓触发停车';this.speed=0;this.contactHeldS=0;this.contactReady=false;return;}
     if(this.plan?.stage==='retract') {
       this.phase='收回清洗臂';this.speed=0;
-      this.armExtensionM=advance(this.armExtensionM,0,.65*dt);
-      if(this.armExtensionM===0){
-        this.armMode='stowed';this.armControl=null;
+      if(this.stow(dt)){
         this.target=null;this.plan=null;
         if(this.completed.size===scene.mirrors.length){this.phase='本段镜面已洗完';this.done=true;}
       }
@@ -350,12 +431,13 @@ export class CleaningTrial {
     const working=seen && this.current!==null && on.has('telescope') && !this.completed.has(seen.id) &&
       (!this.plan||this.plan.stage==='wash');
     if(working) {
-      if(this.previousId!==seen.id)this.feedExtension=null;
+      if(this.previousId!==seen.id) {
+        this.feedExtension=null;this.standoffReached=false;this.contactReady=false;this.contactHeldS=0;
+      }
       this.previousId=seen.id;
       this.articulate(seen,dt,frame);
     } else if(on.has('telescope')&&on.has('currentMirror')) {
-      this.armExtensionM=advance(this.armExtensionM,0,.65*dt);
-      if(this.armExtensionM===0){this.armMode='stowed';this.armControl=null;}
+      this.stow(dt);
     }
     let nextPose=null;
     const limit=on.has('ground')?1/(1+5*(this.roughness??0)):1;
@@ -373,9 +455,8 @@ export class CleaningTrial {
       const remaining=approaching?p.entry-p.position:p.exit-p.position;
       if(!approaching) {
         if(!working||this.gap===null){this.phase='靠镜完成，等待清洗臂';this.speed=0;return;}
-        const parallelReady=!on.has('brushParallel')||this.angle<.025;
-        if(this.gap>.002||this.gap<-.075||!parallelReady){
-          this.phase='调整刷头接触';this.speed=0;return;
+        if(!this.contactReady){
+          this.phase=this.armMotionPhase;this.speed=0;return;
         }
       }
       this.phase=approaching?'中闭环靠镜':'沿镜面清洗';
@@ -437,6 +518,8 @@ export class CleaningTrial {
     }
     const focus=this.target??this.current??this.lastSurface;
     return {pose:{...this.pose},meters:this.meters,armMode:this.armMode,armExtensionM:this.armExtensionM,
+      armTargetExtensionM:this.armTargetExtensionM,armExtensionVelocityMps:this.slide.velocity,
+      armDeployment:this.slew.position/(Math.PI/2),armMotionPhase:this.armMotionPhase,contactHeldS:this.contactHeldS,
       armControl:this.armControl?{...this.armControl}:null,phase:this.phase,targetId:this.target,observedId:this.current,
       completedIds:[...this.completed],coverage:this.completed.has(focus)?1:this.surfaces.get(focus)?.fraction??0,cleanedAreaM2:area,
       gapM:this.gap,parallelErrorRad:this.angle,groundRoughnessM:this.roughness,bowHit:this.bowHit,

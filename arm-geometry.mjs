@@ -19,12 +19,24 @@ export const ARM_DEFAULTS = Object.freeze({
   stowPitch: rad(3), stowRoll: 0
 });
 
+// Lumped actuator parameters for the bench. Commands are integrated in simulation
+// time; forces and torques apply to effective moving mass and reflected inertia.
+export const ARM_SERVO_DEFAULTS=Object.freeze({
+  slideMassKg:240,slideStiffnessNpm:1100,slideDampingNsPm:1030,
+  maxSlideForceN:120,maxSlideSpeedMps:.38,contactSpeedMps:.075,
+  slewInertiaKgM2:1200,slewStiffnessNmPerRad:3600,slewDampingNmsPerRad:4150,
+  maxSlewTorqueNm:450,maxSlewRateRadS:.42,approachGapM:.14,contactHoldS:.6
+});
+
 export function normalizeArm(overrides) {
   if (overrides === null) return null;
   if (overrides !== undefined && (!overrides || typeof overrides !== 'object' || Array.isArray(overrides))) {
     throw new TypeError('机械臂配置应为对象或 null');
   }
   const a = {...ARM_DEFAULTS, ...overrides};
+  a.servo={...ARM_SERVO_DEFAULTS,...overrides?.servo};
+  if (Object.keys(ARM_SERVO_DEFAULTS).some(key=>!Number.isFinite(a.servo[key]) || a.servo[key]<=0))
+    throw new RangeError('Invalid arm servo parameter');
   const availableStroke = (sleeveFraction-fullStrokeEngagement)*a.pinLength;
   if (overrides?.strokeM === undefined) {
     a.strokeM = overrides?.reference === trackedRef ? 0 : Math.min(ARM_DEFAULTS.strokeM,availableStroke);
@@ -111,6 +123,27 @@ export function armPose(vehicle, mode = 'stowed', extensionM = 0, aim = null) {
     wrist = point(shoulder.x,shoulder.y + side * Math.cos(pitch) * pinDistanceM,shoulder.z + dz);
     brushMount = shifted(wrist,normal,arm.wristOffset);
   }
+  const deployment=mode==='stowed'?0:aim?.deployment??1;
+  if(!Number.isFinite(deployment)||deployment<0||deployment>1)throw new RangeError('Invalid arm deployment');
+  if(mode!=='stowed' && deployment<1) {
+    // Move over the tank at stow elevation first, then lower the tool after
+    // slewing outboard. Blend a complete orthonormal tool frame so the hood
+    // turns continuously with the roller and the shoulder-wrist link stays rigid.
+    const side=mode.startsWith('left')?1:-1;
+    const smooth=x=>{const t=Math.max(0,Math.min(1,x));return t*t*(3-2*t);};
+    const swing=deployment;
+    const unfold=smooth((deployment-.40)/.60);
+    yaw=Math.PI-side*swing*Math.PI/2;
+    pitch=arm.stowPitch+(pitch-arm.stowPitch)*unfold;
+    wrist=shifted(shoulder,point(Math.cos(yaw)*Math.cos(pitch),Math.sin(yaw)*Math.cos(pitch),Math.sin(pitch)),pinDistanceM);
+    const bearing=(side*Math.PI/2+headYaw)*swing;
+    const elevation=arm.stowRoll+(Math.asin(axis.z)-arm.stowRoll)*unfold;
+    const c=Math.cos(bearing),s=Math.sin(bearing),h=Math.cos(elevation),v=Math.sin(elevation);
+    axis=point(c*h,s*h,v);
+    const twist=side*Math.PI*unfold, a=Math.cos(twist),b=Math.sin(twist);
+    const normal=point(-v*c*a+s*b,-v*s*a-c*b,h*a);
+    brushMount=shifted(wrist,normal,arm.wristOffset);
+  }
   // The outer tube and the inner slider each have a constant length. Only the
   // part of the slider between the sleeve mouth and the wrist is exposed.
   const boomAxis = point((wrist.x-shoulder.x)/pinDistanceM,(wrist.y-shoulder.y)/pinDistanceM,
@@ -126,7 +159,7 @@ export function armPose(vehicle, mode = 'stowed', extensionM = 0, aim = null) {
   // These capsule bounds cover the pan, folded cheeks, spray bar and the outboard motor.
   const shellA = shifted(brushCenter,axis,-arm.guardLength/2), shellB = shifted(brushCenter,axis,arm.guardLength/2);
   const guardA = shifted(shellA,inward,.60*brushRadius), guardB = shifted(shellB,inward,.60*brushRadius);
-  return {mode,base,shoulder,sleeveEnd,wrist,brushMount,brushCenter,axis,pitch,yaw,headYaw,inward,shellA,shellB,
+  return {mode,deployment,base,shoulder,sleeveEnd,wrist,brushMount,brushCenter,axis,pitch,yaw,headYaw,inward,shellA,shellB,
     extensionM,strokeM:arm.strokeM,pinDistanceM,innerBoomRadius:.75*arm.boomRadius,
     brushLength:arm.brushLength,guardLength:arm.guardLength,headLength:arm.headLength,
     mastRadius:arm.mastRadius, boomRadius:arm.boomRadius, wristRadius:arm.wristRadius,
