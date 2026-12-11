@@ -8,7 +8,7 @@ const scene=process.argv[2]?importScene(JSON.parse(await readFile(process.argv[2
 const occupancy=await createOccupancy(await readFile(new URL('./vendor/octomap.wasm',import.meta.url)));
 const engine=new Engine({...scene,occupancy});
 const length=routeLength(scene.route), times=[], counts=[];
-let entered=0,left=0,initial=0,maxInterference=0,maxOverlap=0;
+let entered=0,left=0,initial=0,maxInterference=0,maxOverlap=0,maxArmMirror=0;
 try{
   const n=Math.ceil(length);
   for(let i=0;i<=n;i++){
@@ -21,12 +21,13 @@ try{
     if(ids.size!==expected.length||expected.some(m=>!ids.has(m.id)))throw Error('50 米镜位集合不匹配');
     entered+=frame.stats.added;left+=frame.stats.removed;
     maxOverlap=Math.max(maxOverlap,frame.stats.overlap);
+    maxArmMirror=Math.max(maxArmMirror,frame.stats.armMirror);
     maxInterference=Math.max(maxInterference,frame.stats.interference);
     counts.push(ids.size);
   }
   times.sort((a,b)=>a-b);
   const ms=q=>+times[Math.ceil(times.length*q)-1].toFixed(2);
   console.log(JSON.stringify({scene:scene.name,steps:counts.length,routeM:+length.toFixed(2),
-    mirrors:[Math.min(...counts),Math.max(...counts)],entered,left,maxOverlap,maxInterference,
+    mirrors:[Math.min(...counts),Math.max(...counts)],entered,left,maxOverlap,maxInterference,maxArmMirror,
     firstMs:+initial.toFixed(2),p50Ms:ms(.5),p95Ms:ms(.95),maxMs:ms(1)}));
 }finally{occupancy.dispose();}

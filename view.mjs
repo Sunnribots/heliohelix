@@ -1,4 +1,5 @@
 import * as THREE from './vendor/three.module.min.js';
+import {armPose} from './arm-geometry.mjs';
 
 const TAU = 2 * Math.PI;
 const Z = new THREE.Vector3(0, 0, 1);
@@ -95,18 +96,24 @@ function chassis(config, shadow) {
   box(normalized, p.frame, 5.78, 1.66, .34, -.12, 0, .72);
   box(normalized, p.ivory, 3.15, 2.17, .20, -1.01, 0, 1.15);
   box(normalized, p.trim, 1.9, 1.38, .56, -.80, 0, .90);
-  const tank = mesh(normalized, new THREE.CylinderGeometry(.73, .73, 2.50, 24), p.ivory, -1.22, 0, 1.87);
+  // The central adaptation seat and rear stow lane occupy space on the wheeled
+  // template. This tank envelope is a layout allowance, not a capacity claim.
+  const hasArm = vehicle.arm !== null;
+  const tankX=hasArm ? -1.43 : -1.22, tankZ=hasArm ? 1.50 : 1.87;
+  const tankLength=hasArm ? 1.55 : 2.50, tankScaleZ=hasArm ? .60 : .89;
+  const tank = mesh(normalized, new THREE.CylinderGeometry(.73,.73,tankLength,24), p.ivory, tankX,0,tankZ);
   tank.rotation.z = Math.PI / 2;
-  tank.scale.set(1.15, 1, .89);
-  for (const x of [-2.17, -.31]) {
-    const band = mesh(normalized, new THREE.CylinderGeometry(.743, .743, .095, 24), p.steel, x, 0, 1.87);
+  tank.scale.set(1.15,1,tankScaleZ);
+  for (const offset of [-.36,.36]) {
+    const band = mesh(normalized,new THREE.CylinderGeometry(.743,.743,.095,24),p.steel,tankX+offset*tankLength,0,tankZ);
     band.rotation.z = Math.PI / 2;
-    band.scale.set(1.15, 1, .89);
+    band.scale.set(1.15,1,tankScaleZ);
   }
-  rod(normalized, p.trim, V(-1.34, 0, 2.48), V(-1.34, 0, 2.59), .23, 16);
-  box(normalized, p.frame, .49, .93, .67, -2.80, 0, 1.41);
-  for (let j = 0; j < 5; j++)
-    box(normalized, p.trim, .035, .68, .033, -3.055, 0, 1.19 + j * .105);
+  const crown=tankZ+.73*tankScaleZ;
+  rod(normalized,p.trim,V(tankX,0,crown-.015),V(tankX,0,crown+.075),.20,16);
+  const grilleX=hasArm ? -2.43 : -2.80, grilleY=hasArm ? -.67 : 0;
+  box(normalized,p.frame,.49,hasArm ? .47 : .93,.60,grilleX,grilleY,1.33);
+  for (let j=0;j<5;j++) box(normalized,p.trim,.035,hasArm ? .36 : .68,.033,grilleX-.255,grilleY,1.09+j*.1);
   for (const y of [-.94, .94]) box(normalized, p.tail, .08, .24, .12, -2.94, y, 1.05);
 
   cabProfile(normalized, p.ivory, [[.23,1.15],[1.94,1.15],[1.94,1.92],[1.53,2.73],[.29,2.73]], .88);
@@ -155,6 +162,139 @@ function chassis(config, shadow) {
     rod(normalized,p.trim,rails[0][0],rails[0][6],.046);
   }
   return assembly;
+}
+
+
+// A rigid box section with its long axis between two pins.
+function section(group, mat, a, b, width, height, lateral) {
+  const direction=b.clone().sub(a);
+  const length=direction.length();
+  if(length<1e-5) return;
+  direction.normalize();
+  const side=lateral.clone().addScaledVector(direction,-lateral.dot(direction)).normalize();
+  const top=direction.clone().cross(side);
+  const part=mesh(group,new THREE.BoxGeometry(length,width,height),mat);
+  part.position.copy(a).lerp(b,.5);
+  part.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(direction,side,top));
+  return part;
+}
+
+function bristleSurface(group, a, b, radius) {
+  const axis=b.clone().sub(a);
+  const length=axis.length();
+  const verts=[], colors=[], tris=[], bands=200, sectors=40;
+  const dark=new THREE.Color(0x305351), bright=new THREE.Color(0x7aaba2), c=new THREE.Color();
+  for(let i=0;i<=bands;i++) for(let j=0;j<=sectors;j++) {
+    const t=i/bands, angle=TAU*j/sectors;
+    // Two interleaved helical rows share one compact mesh.
+    const ridge=(1+Math.cos(t*TAU*10+2*angle))/2;
+    const r=radius*(.80+.20*ridge);
+    verts.push(r*Math.cos(angle),(t-.5)*length,r*Math.sin(angle));
+    c.copy(dark).lerp(bright,ridge*.9);
+    colors.push(c.r,c.g,c.b);
+    if(i<bands&&j<sectors) {
+      const v=i*(sectors+1)+j, n=v+sectors+1;
+      tris.push(v,n,v+1,v+1,n,n+1);
+    }
+  }
+  const geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.Float32BufferAttribute(verts,3));
+  geo.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
+  geo.setIndex(tris);
+  geo.computeVertexNormals();
+  const tool=mesh(group,geo,new THREE.MeshStandardMaterial({vertexColors:true,roughness:.9}));
+  tool.position.copy(a).lerp(b,.5);
+  tool.quaternion.setFromUnitVectors(V(0,1,0),axis.normalize());
+}
+
+// Pin positions and roller envelope come from armPose. Beam sections, cylinder
+// diameter, hose routing, casing details and colours are visual approximations.
+function workingArm(g) {
+  const group=new THREE.Group();
+  group.name='central-cleaning-arm';
+  const v=p=>V(p.x,p.y,p.z);
+  const base=v(g.base), p=v(g.shoulder), w=v(g.wrist);
+  const a=v(g.brushA), b=v(g.brushB), center=v(g.brushCenter);
+  const forward=w.clone().sub(p).normalize();
+  const cross=Z.clone().cross(forward).normalize();
+  const top=forward.clone().cross(cross).normalize();
+  const flat=V(forward.x,forward.y,0).normalize();
+  const offset=(at,dir,d)=>at.clone().addScaledVector(dir,d);
+  const ivory=material(0xd7ddca,.25,.52), edge=material(0x75857d,.38),
+    frame=material(0x40504c,.55), steel=material(0xb4bbb4,.68,.29),
+    chain=material(0x2c3938,.16,.8), stripe=material(0xd99f50,.28),
+    hose=material(0x263730,.04,.82);
+
+  const roofZ=base.z;
+  const deck=mesh(group,new THREE.BoxGeometry(.99,.91,.11),frame,base.x,base.y,roofZ);
+  deck.name='adaptation-seat';
+  rod(group,frame,offset(base,Z,.025),offset(base,Z,.14),.41,36);
+  rod(group,edge,offset(base,Z,.14),offset(base,Z,.20),.38,36);
+  for(let i=0;i<10;i++) {
+    const a0=TAU*i/10, pin=V(base.x+.335*Math.cos(a0),base.y+.335*Math.sin(a0),base.z+.199);
+    rod(group,steel,pin,offset(pin,Z,.035),.025,6);
+  }
+
+  // Two sides of the upper stand converge at the shoulder. The inboard lifting
+  // cylinder below the boom spans from the stand to the first half of the beam.
+  for (const sign of [-1,1]) {
+    const lower=offset(offset(base,Z,.20),cross,sign*.27);
+    const upper=offset(p,cross,sign*.13);
+    section(group,ivory,lower,upper,.115,.29,flat);
+    const rearLower=offset(lower,flat,-.23);
+    section(group,edge,rearLower,offset(upper,Z,-.30),.075,.105,flat);
+    for(const f of [.25,.65]) {
+      const t=lower.clone().lerp(upper,f);
+      rod(group,frame,t,offset(t,flat,-.13),.029,8);
+    }
+  }
+  for(const s of [.35,.76]) {
+    const ctr=offset(base,Z,.20).lerp(p,s);
+    rod(group,edge,offset(ctr,cross,-.21),offset(ctr,cross,.21),.041);
+  }
+
+  section(group,ivory,p,w,.285,.250,cross);
+  section(group,edge,offset(p,top,-.155),offset(p.clone().lerp(w,.95),top,-.155),.22,.057,cross);
+  rod(group,steel,offset(p,cross,-.235),offset(p,cross,.235),.115,20);
+  for(const sign of [-1,1]) {
+    const bolt=offset(p,cross,sign*.234);
+    rod(group,stripe,bolt,offset(bolt,cross,sign*.023),.056,9);
+  }
+  const lowerCylinder=offset(offset(base,Z,.64),flat,.18);
+  const upperCylinder=offset(p.clone().lerp(w,.47),top,-.19);
+  const midpoint=lowerCylinder.clone().lerp(upperCylinder,.61);
+  rod(group,frame,lowerCylinder,midpoint,.090,14);
+  rod(group,steel,midpoint,upperCylinder,.047,12);
+  for(const pin of [lowerCylinder,upperCylinder]) rod(group,edge,offset(pin,cross,-.14),offset(pin,cross,.14),.065,14);
+
+  const railPoint=(u,up,lat=.194)=>offset(offset(p.clone().lerp(w,u),top,up),cross,lat);
+  const run=[railPoint(.15,.06),railPoint(.27,.105),railPoint(.61,.105),railPoint(.76,.09),
+    railPoint(.79,.015),railPoint(.76,-.065),railPoint(.51,-.065)];
+  tube(group,chain,run,.045);
+  for(let i=0;i<17;i++) {
+    const q=railPoint(.27+i*.027,.105);
+    rod(group,edge,offset(q,cross,-.045),offset(q,cross,.048),.020,8);
+  }
+  tube(group,hose,[offset(base,cross,.31),offset(base.clone().lerp(p,.37),cross,.28),
+    offset(p,cross,.23),railPoint(.07,.15),railPoint(.18,.065)],.034);
+  rod(group,steel,offset(w,cross,-.19),offset(w,cross,.19),.095,16);
+
+  const rollerAxis=b.clone().sub(a).normalize();
+  const inward=w.clone().sub(center);
+  inward.addScaledVector(rollerAxis,-inward.dot(rollerAxis)).normalize();
+  const backing=g.brushRadius+.055, rear=offset(center,inward,backing);
+  const backA=offset(a,inward,backing), backB=offset(b,inward,backing);
+  if(w.distanceTo(rear)>.02) rod(group,frame,w,rear,.085,12);
+  section(group,ivory,backA,backB,.10,.12,inward);
+  for(const tip of [a,b]) {
+    const socket=offset(tip,inward,backing);
+    rod(group,edge,socket,tip,.048,10);
+    rod(group,frame,offset(tip,rollerAxis,-.044),offset(tip,rollerAxis,.044),g.brushRadius*.77,20);
+  }
+  tube(group,hose,[railPoint(.86,.06),offset(w,top,.26),offset(w,cross,-.23),
+    offset(rear,cross,-.11),rear],.028);
+  bristleSurface(group,a,b,g.brushRadius);
+  return group;
 }
 
 function sensorNode(sensor, frustumGroup) {
@@ -333,6 +473,8 @@ export class YardView {
     const shadow=shadowTexture();
     this.vehicle=chassis(config,shadow);
     this.scene.add(this.vehicle);
+    this.armMode=null;
+    this.setArmPose('right-low');
     this.frustums=new THREE.Group();
     this.vehicle.add(this.frustums);
     for (const sensor of config.sensors) {
@@ -374,6 +516,7 @@ export class YardView {
     this.voxelMat=voxelMaterial();
     this.overlapColor=new THREE.Color('#f3ab42');
     this.surfaceColor=new THREE.Color('#eb775b');
+    this.armSurfaceColor=new THREE.Color('#ce377a');
     this.emptyColor=new THREE.Color('#839ca9');
     this.sensorColors=config.sensors.map(s=>new THREE.Color(s.color));
     this.target=V(x0,y0,1);
@@ -385,6 +528,20 @@ export class YardView {
     this.ro.observe(container);
     this.preset('overview');
     this.resize();
+  }
+
+  setArmPose(mode) {
+    if(this.armMode===mode) return;
+    const g=armPose(this.config.vehicle,mode);
+    const next=g?workingArm(g):null;
+    if(this.arm) {
+      this.vehicle.remove(this.arm);
+      disposeTree(this.arm);
+    }
+    this.arm=next;
+    this.armMode=mode;
+    if(next) this.vehicle.add(next);
+    if(this.camera && this.target) this.scheduleRender();
   }
 
   resize() {
@@ -400,9 +557,14 @@ export class YardView {
     const pose=this.pose;
     this.target.set(pose.x,pose.y,mode==='vehicle'?1.35:.8);
     if(mode==='vehicle') {
-      this.distance=12.5;
-      this.elevation=.34;
-      this.azimuth=pose.yaw-.78;
+      this.distance=this.arm?14.6:12.5;
+      this.elevation=this.arm ? .33 : .34;
+      this.azimuth=pose.yaw+(this.arm?-2.46:-.78);
+      if(this.arm) {
+        this.target.y-=.70*Math.cos(pose.yaw);
+        this.target.x+=.70*Math.sin(pose.yaw);
+        this.target.z+=.60;
+      }
     } else if(mode==='top') {
       this.distance=80;
       this.elevation=Math.PI/2-.001;
@@ -412,10 +574,10 @@ export class YardView {
       // the vehicle and the volumes in front of it remain readable.
       this.distance=18.2;
       this.elevation=.44;
-      this.azimuth=pose.yaw-1.97;
-      this.target.x+=2.3*Math.cos(pose.yaw)-.9*Math.sin(pose.yaw);
-      this.target.y+=2.3*Math.sin(pose.yaw)+.9*Math.cos(pose.yaw);
-      this.target.z+=.46;
+      this.azimuth=pose.yaw-(this.arm?2.43:1.97);
+      this.target.x+=(this.arm ? .9:2.3)*Math.cos(pose.yaw)-.6*Math.sin(pose.yaw);
+      this.target.y+=(this.arm ? .9:2.3)*Math.sin(pose.yaw)+.6*Math.cos(pose.yaw);
+      this.target.z+=this.arm?1.0:.46;
     }
     this.updateCamera();
   }
@@ -517,7 +679,7 @@ export class YardView {
     }
     const matrix=new THREE.Matrix4(), colors=this.sensorColors;
     const only=Boolean(options.onlyOverlap);
-    const list=only?cells.filter(c=>Boolean(c.mask&(c.mask-1)) || (c.mask && c.mirrorCount)):cells;
+    const list=only?cells.filter(c=>Boolean(c.mask&(c.mask-1)) || ((c.mask || c.armMask) && c.mirrorCount)):cells;
     this.drawnCells=list;
     if(!list.length) {if(this.voxels) this.voxels.visible=false;return;}
     if(!this.voxels || this.voxels.instanceMatrix.count<list.length) {
@@ -536,7 +698,9 @@ export class YardView {
       matrix.makeScale(size,size,size).setPosition(c.x,c.y,c.z);
       this.voxels.setMatrixAt(i,matrix);
       const many=Boolean(c.mask&(c.mask-1)), index=31-Math.clz32(c.mask);
-      const color=c.mirrorCount && c.mask?this.surfaceColor:many?this.overlapColor:colors[index]||this.emptyColor;
+      const color=c.mirrorCount && c.armMask ? this.armSurfaceColor
+        : c.mirrorCount && c.mask ? this.surfaceColor
+        : many ? this.overlapColor : colors[index] || this.emptyColor;
       this.voxels.setColorAt(i,color);
     }
     this.voxels.instanceMatrix.needsUpdate=true;

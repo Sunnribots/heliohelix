@@ -1,4 +1,5 @@
 import {Engine} from './engine.mjs';
+import {armPose} from './arm-geometry.mjs';
 import {YardView} from './view.mjs';
 import {createDemo, importScene, routePose, routeLength} from './scene.mjs';
 import {createOccupancy} from './occupancy.mjs';
@@ -9,6 +10,7 @@ const viewFlags = ['showCells','showFrustums','onlyOverlap','showRadius'];
 let config, engine, view, frame, occupancy, wasm, routeEnd, meters=0, timer, priorTime;
 let selectedSource='factory', loadSequence=0, selectedVoxel=null;
 let sensorMask=0, activeIds=new Set();
+let armMode=el('armPose').value;
 function notify(message='') {
   el('message').textContent=message;
   el('message').hidden=!message;
@@ -31,11 +33,12 @@ function inspect() {
   }
   const hit=engine.queryKey(selectedVoxel);
   const sensorNames=hit.sensorIds.map(id=>config.sensors.find(sensor=>sensor.id===id)?.label ?? id);
-  el('query').textContent='节点 '+selectedVoxel+' · '+hit.size+' m ｜ '+(sensorNames.join('、') || '无传感器登记')+' ｜ '+(hit.mirrorIds.join('、') || '无镜面登记');
+  el('query').textContent='节点 '+selectedVoxel+' · '+hit.size+' m ｜ '+(sensorNames.join('、') || '无传感器登记')+' ｜ '+(hit.mirrorIds.join('、') || '无镜面登记')+(hit.armParts?.length?' ｜ '+hit.armParts.join('、'):'');
 }
 function measure(initialFrame) {
-  frame=initialFrame ?? engine.step(routePose(config.route,meters),{sensorMask});
+  frame=initialFrame ?? engine.step(routePose(config.route,meters),{sensorMask,armMode});
   const s=frame.stats;
+  el('armContact').textContent=config.vehicle.arm?'臂及滚刷与镜面同格 '+fmt.format(s.armMirror)+' 格（0.5 m 网格）':'';
   el('loaded').textContent=fmt.format(s.loaded);
   el('refresh').textContent=s.refreshMs.toFixed(2);
   el('overlap').textContent=fmt.format(s.overlap);
@@ -85,7 +88,7 @@ async function activate(next, source, seq) {
   let nextEngine, initialFrame;
   try {
     nextEngine=new Engine({...next,occupancy:backend});
-    initialFrame=nextEngine.step(routePose(next.route,0));
+    initialFrame=nextEngine.step(routePose(next.route,0),{armMode});
   } catch(error) {backend.dispose();throw error;}
   if(seq!==loadSequence){backend.dispose();return;}
   stop();
@@ -100,9 +103,10 @@ async function activate(next, source, seq) {
   setSensors();
   if(source==='import'&&!el('scene').querySelector('option[value="import"]')) el('scene').add(new Option('导入的场景','import'));
   selectedSource=source; el('scene').value=source;
-  el('source').textContent=config.name+' · '+config.source+' · '+config.vehicle.length+' × '+config.vehicle.width+' × '+config.vehicle.height+' m';
+  el('source').textContent=config.name+' · '+config.source+' · 车身 '+config.vehicle.length+' × '+config.vehicle.width+' × '+config.vehicle.height+' m';
   el('resolution').value='all';
   for (const b of document.querySelectorAll('[data-preset]')) b.setAttribute('aria-pressed',String(b.dataset.preset==='overview'));
+  updateArm();
   measure(initialFrame);
   view.preset('overview');
   notify();
@@ -117,6 +121,7 @@ async function changeSource(source,file) {
       if(file.size>64*1024*1024) throw Error('场景文件超过 64 MiB，请选择镜场或路段切片。');
       next=importScene(JSON.parse(await file.text()));
     } else if(source==='delingha'){
+      notify('正在读取德令哈中控冻结路段…');
       const response=await fetch('./delingha.json',{credentials:'same-origin',cache:'no-store'});
       if(response.status===401||response.status===403) throw Error('请先登录厂内工作台，并确认账户具有德令哈中控镜场的访问权限。');
       if(!response.ok) throw Error('德令哈冻结切片暂时无法读取（'+response.status+'）');
@@ -127,6 +132,19 @@ async function changeSource(source,file) {
     if(seq===loadSequence){el('scene').value=selectedSource;notify(error.message);}
   }
 }
+function updateArm() {
+  const arm=config.vehicle.arm ? armPose(config.vehicle,armMode) : null;
+  el('armPose').disabled=!arm;
+  view.setArmPose(armMode);
+  if(!arm){el('armInfo').textContent='此构型未配置清洗臂';return;}
+  const length=Math.hypot(arm.wrist.x-arm.shoulder.x,arm.wrist.y-arm.shoulder.y,arm.wrist.z-arm.shoulder.z);
+  el('armInfo').textContent='肩腕 '+length.toFixed(3)+' m · 腕高 '+arm.wrist.z.toFixed(2)+' m · 刷径 '+(arm.brushRadius*2).toFixed(2)+' m';
+}
+el('armPose').onchange=event=>{
+  armMode=event.target.value;
+  if(!view) return;
+  stop();updateArm();measure();
+};
 el('play').onclick=()=>{
   if(timer){stop();return;}
   if(meters>=routeEnd)move(0);

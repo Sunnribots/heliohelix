@@ -78,3 +78,50 @@ test('0.5 m occupied surfaces differ for horizontal and vertical panels', () => 
   assert.equal(e.query(10.1,0.1,2.6).mirrorCount,0);
   assert.equal(e.query(10.6,0.1,2.1).mirrorCount,1);
 });
+
+test('arm volumes register at leaves and ancestors independently of sensors and native mirror occupancy', async () => {
+  const {armPose, normalizeArm} = await import('./arm-geometry.mjs');
+  const {readFile} = await import('node:fs/promises');
+  const {createOccupancy} = await import('./occupancy.mjs');
+  const native = await createOccupancy(await readFile(new URL('./vendor/octomap.wasm',import.meta.url)));
+  const vehicle = {arm:normalizeArm()};
+  const brush = armPose(vehicle,'right-low').brushCenter;
+  const mirror = panel('brush-test',brush.x,brush.y,brush.z);
+  try {
+    const e = new Engine({vehicle,mirrors:[mirror],sensors:[],occupancy:native});
+    const right = e.step(pose,{armMode:'right-low'});
+    assert.equal(right.stats.loaded,1);
+    assert.ok(right.stats.armCells > 0 && right.stats.armMirror > 0);
+    assert.equal(right.stats.interference,0,'Sensor intersections should stay at zero');
+    assert.ok(right.cells.filter(cell => cell.armMask).every(cell => cell.depth === 16));
+    const voxel = e.query(brush.x,brush.y,brush.z);
+    assert.deepEqual(voxel.mirrorIds,['brush-test']);
+    assert.equal(voxel.armMask & 4,4);
+    assert.ok(e.queryKey(voxel.key).armParts.includes('刷头'));
+    assert.deepEqual(e.query(brush.x,brush.y,brush.z,0).armParts,['立柱','固定臂架','刷头']);
+    assert.equal(voxel.mask,0);
+    const left = e.step(pose,{armMode:'left-low'});
+    assert.equal(left.stats.armMirror,0);
+    assert.equal(left.stats.voxelized,0);
+    assert.equal(e.queryKey(voxel.key).armMask,0);
+    assert.ok(e.query(brush.x,-brush.y,brush.z).armParts.includes('刷头'));
+    const moved = e.step({x:100,y:-10,z:2,yaw:Math.PI/2},{armMode:'right-low'});
+    assert.equal(moved.stats.removed,1);
+    assert.equal(moved.stats.armMirror,0);
+    assert.equal(moved.stats.occupied,0);
+    assert.equal(e.query(brush.x,-brush.y,brush.z).armMask,0);
+    assert.ok(e.query(100-brush.y,-10+brush.x,2+brush.z).armParts.includes('刷头'));
+    assert.equal(native.has(100-brush.y,-10+brush.x,2+brush.z),false,'Arm must not enter mirror occupancy');
+  } finally {native.dispose();}
+});
+
+test('explicitly armless vehicle has no physical registrations and preserves sensor mask', () => {
+  const e = new Engine({vehicle:{arm:null},mirrors:[],sensors:[camera('only-sensor')]});
+  const frame = e.step(pose);
+  assert.equal(frame.stats.armCells,0);
+  assert.equal(frame.stats.armMirror,0);
+  assert.ok(frame.cells.every(cell => !cell.armMask));
+  const node = e.query(3,0.1,2);
+  assert.deepEqual(node.sensorIds,['only-sensor']);
+  assert.deepEqual(node.armParts,[]);
+});

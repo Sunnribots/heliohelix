@@ -1,3 +1,5 @@
+import {armPose} from './arm-geometry.mjs';
+
 /** World axes are east/forward X, left Y, up Z, all distances in metres. */
 export const MIRROR_RADIUS = 50;
 export const RESOLUTION = 0.5;
@@ -95,8 +97,61 @@ function keysAtDepths(leaves) {
   return keys;
 }
 
+const ARM_PARTS = ['立柱', '固定臂架', '刷头'];
+
+// A segment swept by a sphere intersects a voxel only if its centreline
+// intersects that voxel expanded along each axis by the sphere radius. The
+// expanded box conservatively includes the rounded corners of the exact sum.
+function segmentHitsBox(start, delta, x,y,z, half) {
+  let from = 0, to = 1;
+  const center = [x,y,z];
+  for (let axis = 0; axis < 3; axis++) {
+    const offset = center[axis] - start[axis];
+    if (Math.abs(delta[axis]) < EPS) {
+      if (Math.abs(offset) > half + EPS) return false;
+      continue;
+    }
+    const a = (offset - half)/delta[axis], b = (offset + half)/delta[axis];
+    from = Math.max(from,Math.min(a,b));
+    to = Math.min(to,Math.max(a,b));
+    if (from > to + EPS) return false;
+  }
+  return true;
+}
+
+function armRegistration(vehicle, pose, mode) {
+  const arm = armPose(vehicle,mode);
+  const cos = Math.cos(pose.yaw), sin = Math.sin(pose.yaw);
+  const world = p => [pose.x + cos*p.x - sin*p.y,pose.y + sin*p.x + cos*p.y,pose.z + p.z];
+  const index = levels();
+  const segments = [
+    [arm.base,arm.shoulder,arm.mastRadius,1],
+    [arm.shoulder,arm.wrist,arm.boomRadius,2],
+    [arm.wrist,arm.brushCenter,arm.wristRadius,2],
+    [arm.brushA,arm.brushB,arm.brushRadius,4]
+  ];
+  for (const [a,b,radius,bit] of segments) {
+    const start = world(a), end = world(b), delta = minus(end,start);
+    if (!(Number.isFinite(radius) && radius > 0)) throw new RangeError('机械臂登记半径无效');
+    // Visit only octants intersected by this part's swept interval.
+    const visit = (depth,i,j,k) => {
+      const size = cellSize(depth);
+      if (!segmentHitsBox(start,delta,centre(i,size),centre(j,size),centre(k,size),size/2 + radius)) return;
+      const key = pack(i,j,k);
+      index[depth].set(key,(index[depth].get(key) || 0) | bit);
+      if (depth === MAX_DEPTH) return;
+      for (let u=0;u<2;u++) for (let v=0;v<2;v++) for (let w=0;w<2;w++)
+        visit(depth+1,i*2+u,j*2+v,k*2+w);
+    };
+    visit(0,0,0,0);
+  }
+  return index;
+}
+
 export class Engine {
-  constructor({mirrors, sensors, occupancy}) {
+  constructor({mirrors, sensors, occupancy, vehicle}) {
+    this.vehicle = vehicle;
+    this.armCache = null;
     this.sensors = sensors;
     this.occupancy = occupancy;
     this.occupancy?.reset(RESOLUTION);
@@ -149,10 +204,18 @@ export class Engine {
     }
   }
 
-  step({x,y,z=0,yaw=0}, {sensorMask = (1 << this.sensors.length) - 1} = {}) {
+  step({x,y,z=0,yaw=0}, {sensorMask = (1 << this.sensors.length) - 1, armMode = 'right-low'} = {}) {
     if (![x,y,z].every(inWorld) || !Number.isFinite(yaw)) throw new RangeError('车辆位姿超出本地八叉树范围');
     const started = clock(), pose = {x,y,z,yaw};
     const mirrors = this.near(x,y);
+    let armIndex;
+    if (this.vehicle?.arm != null) {
+      const cached = this.armCache;
+      if (!cached || cached.x !== x || cached.y !== y || cached.z !== z || cached.yaw !== yaw || cached.mode !== armMode) {
+        this.armCache = {...pose,mode:armMode,index:armRegistration(this.vehicle,pose,armMode)};
+      }
+      armIndex = this.armCache.index;
+    }
     // Stage new geometry before mutating the current scene.
     const newMirrors = [];
     for (const [id, m] of mirrors) if (!this.active.has(id)) newMirrors.push([id, keysAtDepths(mirrorLeafKeys(m))]);
@@ -170,11 +233,12 @@ export class Engine {
     const geometryMs = clock() - started;
     const sensors = this.sensors.map(sensor => frustum(sensor,pose));
     const cells = [], fields = levels(), depthCounts = {};
-    let overlap = 0, interference = 0, visited = 0, fieldTests = 0;
+    let overlap = 0, interference = 0, armMirror = 0, visited = 0, fieldTests = 0;
     const visit = (depth, i, j, k, possible) => {
       const key = pack(i,j,k), size = cellSize(depth), half = size / 2;
       const cx = centre(i,size), cy = centre(j,size), cz = centre(k,size);
       const mirrorCount = this.mirrorLevels[depth].get(key)?.size || 0;
+      const armMask = armIndex?.[depth].get(key) || 0;
       let mask = 0;
       visited++;
       for (let s = 0; s < sensors.length; ++s) {
@@ -182,16 +246,20 @@ export class Engine {
         fieldTests++;
         if (sensors[s](cx,cy,cz,half)) mask |= 1 << s;
       }
-      if (!mask && !mirrorCount) return;
+      if (!mask && !mirrorCount && !armMask) return;
       // Refine close to the vehicle and wherever physical mirror geometry exists.
       const delta2 = (cx-x)**2 + (cy-y)**2 + (cz-z)**2;
-      const targetDepth = mirrorCount || delta2 < 36 ? MAX_DEPTH : delta2 < 256 ? MAX_DEPTH - 1 : DISPLAY_DEPTH;
+      const targetDepth = mirrorCount || armMask || delta2 < 36 ? MAX_DEPTH : delta2 < 256 ? MAX_DEPTH - 1 : DISPLAY_DEPTH;
       const leaf = depth >= targetDepth;
-      fields[depth].set(key, (mask << 1) | Number(leaf));
+      fields[depth].set(key, (armMask << 9) | (mask << 1) | Number(leaf));
       if (leaf) {
-        cells.push({x:cx,y:cy,z:cz,size,mask,mirrorCount,depth,key:depth+'/'+key});
+        cells.push({x:cx,y:cy,z:cz,size,mask,armMask,mirrorCount,depth,key:depth+'/'+key});
         if (mask & (mask - 1)) overlap++;
-        if (mask && mirrorCount && (!this.occupancy || this.occupancy.has(cx,cy,cz))) interference++;
+        if ((mask || armMask) && mirrorCount) {
+          const occupied = this.occupancy?.has(cx,cy,cz);
+          if (mask && occupied !== false) interference++;
+          if (armMask && occupied === true) armMirror++;
+        }
         depthCounts[depth] = (depthCounts[depth] || 0) + 1;
         return;
       }
@@ -201,8 +269,8 @@ export class Engine {
     visit(0,0,0,0,sensorMask);
     this.fieldLevels = fields;
     const refreshMs = clock() - started;
-    const stats = {loaded:mirrors.size,added:newMirrors.length,removed,cells:cells.length,overlap,interference,
-      refreshMs,geometryMs,registrationMs:refreshMs-geometryMs,voxelized,depthCounts,visited,fieldTests,
+    const stats = {loaded:mirrors.size,added:newMirrors.length,removed,cells:cells.length,overlap,interference,armMirror,
+      armCells:armIndex?.[MAX_DEPTH].size || 0,refreshMs,geometryMs,registrationMs:refreshMs-geometryMs,voxelized,depthCounts,visited,fieldTests,
       occupied:this.mirrorLevels[MAX_DEPTH].size};
     return {pose,mirrors:[...mirrors.values()],cells,stats};
   }
@@ -227,9 +295,9 @@ export class Engine {
       const indices = [x,y,z].map(v => cellIndex(v,size));
       const key = pack(...indices), entry = this.fieldLevels[depth].get(key);
       if (entry !== undefined && !(entry & 1) && depth !== requestedDepth) continue;
-      const mask = (entry || 0) >> 1, ids = [...(this.mirrorLevels[depth].get(key) || [])];
+      const mask = ((entry || 0) >> 1) & 255, armMask = (entry || 0) >> 9, ids = [...(this.mirrorLevels[depth].get(key) || [])];
       const [cx,cy,cz] = indices.map(i => centre(i,size));
-      return {x:cx,y:cy,z:cz,size,depth,key:depth+'/'+key,mask,mirrorIds:ids,mirrorCount:ids.length,
+      return {x:cx,y:cy,z:cz,size,depth,key:depth+'/'+key,mask,armMask,armParts:ARM_PARTS.filter((_,i) => armMask & (1 << i)),mirrorIds:ids,mirrorCount:ids.length,
         sensorIds:this.sensors.filter((_,i) => mask & (1 << i)).map(s => s.id)};
     }
   }

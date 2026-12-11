@@ -47,6 +47,19 @@ async function setDistance(page,value) {
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 }
 
+async function selectArmPose(page,pose) {
+  assert.deepEqual(await page.select('#armPose',pose),[pose]);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const text = await page.$eval('#armInfo',el => el.textContent.trim());
+  assert.match(text,/\d/,'Arm pose needs a numeric readout: '+pose);
+  return text;
+}
+
+async function assertArmPose(page,pose,text) {
+  assert.equal(await page.$eval('#armPose',el => el.value),pose,'Arm pose selection changed');
+  assert.equal(await page.$eval('#armInfo',el => el.textContent.trim()),text,'Arm pose readout changed');
+}
+
 async function inspectCanvas(page) {
   const canvas = await page.$('canvas');
   assert.ok(canvas,'WebGL canvas missing');
@@ -98,14 +111,31 @@ async function main() {
     await page.evaluate(() => document.fonts.ready);
     const desktop = await inspectCanvas(page);
     if (process.env.SCREENSHOT) await page.screenshot({path:process.env.SCREENSHOT});
-    if (process.env.VEHICLE_SCREENSHOT) {
+    const poseIds = ['stowed','right-low','right-high','left-low','left-high'];
+    const listedPoses = await page.$$eval('#armPose option',options => options.map(o => o.value));
+    assert.deepEqual(listedPoses.sort(),[...poseIds].sort());
+    const armReadouts = {};
+    for (const pose of poseIds) armReadouts[pose] = await selectArmPose(page,pose);
+    for (const side of ['left','right']) {
+      const angles = pose => armReadouts[pose].match(/[-+−]?\d+(?:\.\d+)?/g);
+      assert.notDeepEqual(angles(side+'-low'),angles(side+'-high'),'Upper and lower arm positions need distinct readouts');
+    }
+    if (process.env.VEHICLE_SCREENSHOT || process.env.STOW_SCREENSHOT) {
       await page.click('[data-preset="vehicle"]');
-      await page.click('#showCells');
-      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      await page.screenshot({path:process.env.VEHICLE_SCREENSHOT});
-      await page.click('#showCells');
+      const showCells = await page.$eval('#showCells',el => el.checked);
+      if (showCells) await page.click('#showCells');
+      if (process.env.VEHICLE_SCREENSHOT) {
+        await selectArmPose(page,'right-low');
+        await page.screenshot({path:process.env.VEHICLE_SCREENSHOT});
+      }
+      if (process.env.STOW_SCREENSHOT) {
+        await selectArmPose(page,'stowed');
+        await page.screenshot({path:process.env.STOW_SCREENSHOT});
+      }
+      if (showCells) await page.click('#showCells');
       await page.click('[data-preset="overview"]');
     }
+    await selectArmPose(page,'left-high');
     const sensors = await page.$$('#sensors input[type="checkbox"]');
     assert.ok(sensors.length >= 2, 'Expected independently switchable sensor layers');
     const toggleSensors = async enabled => {
@@ -126,10 +156,12 @@ async function main() {
       await page.select('#scene','factory');
       await page.waitForFunction(() => !/SOSSIM|中控/.test(document.querySelector('#source').textContent)
         && Number(document.querySelector('#overlap').textContent.replace(/[,，]/g,'')) > 0);
+      await assertArmPose(page,'left-high',armReadouts['left-high']);
     }
     const initialDistance = await page.$eval('#distance',el => Number(el.value));
     await page.click('#next');
     await page.waitForFunction(previous => Number(document.querySelector('#distance').value) !== previous,{},initialDistance);
+    await assertArmPose(page,'left-high',armReadouts['left-high']);
     await page.click('#play');
     const playing = await page.$eval('#distance',el => Number(el.value));
     await page.waitForFunction(previous => Number(document.querySelector('#distance').value) !== previous,{},playing);
@@ -162,7 +194,11 @@ async function main() {
     await page.waitForFunction(() => Number(document.getElementById('loaded').textContent.replace(/[^\d.]/g,'')) === 1
       && document.body.innerText.includes('SOSSIM'));
     assert.equal((await metrics(page)).loaded,1);
+    await assertArmPose(page,'left-high',armReadouts['left-high']);
     await page.setViewport({width:390,height:844,deviceScaleFactor:1,isMobile:true,hasTouch:true});
+    // Changing mobile emulation can reload the document; wait for the WASM scene again.
+    await page.waitForFunction(() => document.querySelector('#canvas canvas')
+      && Number(document.getElementById('loaded')?.textContent?.replace(/[^\d.]/g,'')) > 0);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const layout = await page.evaluate(() => ({docWidth:document.documentElement.scrollWidth,width:innerWidth,
       canvasWidth:document.querySelector('canvas').getBoundingClientRect().width}));
@@ -170,7 +206,7 @@ async function main() {
     const mobile = await inspectCanvas(page);
     assert.deepEqual(faults,[]);
     assert.deepEqual(failed,[]);
-    console.log(JSON.stringify({mode:process.env.STAGE_DIR?'staged':'https',url:page.url(),initial,end,peak,desktop,mobile,layout}));
+    console.log(JSON.stringify({mode:process.env.STAGE_DIR?'staged':'https',url:page.url(),initial,end,peak,armReadouts,desktop,mobile,layout}));
   } finally {
     if (browser) await browser.close();
     fs.rmSync(temp,{recursive:true,force:true});

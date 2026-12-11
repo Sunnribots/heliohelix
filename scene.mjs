@@ -1,3 +1,5 @@
+import {normalizeArm} from './arm-geometry.mjs';
+
 // Metres and radians throughout. X points forward, Y left and Z up in the vehicle frame.
 const radians = degrees => degrees * Math.PI / 180;
 const vehicleTemplate = {id: 'double-bow', name: '双前弓清洗车', length: 6.4, width: 2.5, height: 2.85};
@@ -44,11 +46,13 @@ export function routePose(route, meters = 0) {
   return lastPose ?? {x: route[0].x, y: route[0].y, z: heightOf(route[0]), yaw: 0};
 }
 
-function checkedVehicle(extras = {}) {
-  const vehicle = {...vehicleTemplate, ...extras};
+function checkedVehicle(extras = {}, overrides = {}) {
+  const vehicle = {...vehicleTemplate, ...extras, ...overrides};
+  if (isRecord(extras.arm) && isRecord(overrides.arm)) vehicle.arm = {...extras.arm, ...overrides.arm};
   for (const field of ['width','height','length']) {
     if (!Number.isFinite(vehicle[field]) || vehicle[field] <= 0 || vehicle[field] > 100) throw new Error('车型模板的长、宽、高需大于零且不超过 100 米');
   }
+  vehicle.arm = normalizeArm(vehicle.arm);
   return vehicle;
 }
 
@@ -105,14 +109,15 @@ export function createDemo() {
   const mirrors = [];
   for (let i = 0; i < 8; i++) {
     const pos = routePose(route, i * 22 + 7);
-    const side = i % 2 ? -1 : 1;
+    const side = i % 2 ? 1 : -1;
     const heading = pos.yaw + side * Math.PI / 2;
-    const lateral = 6.0 + i % 3;
+    // The first template panel lets the right-side roller enter the mirror's voxel layer at 7 m.
+    const lateral = i === 0 ? 3.60 : 6.0 + i % 3;
     mirrors.push({id: 'HX-M' + String(i+1).padStart(2, '0'), ...mirrorTemplate,
       x: pos.x + lateral * Math.cos(heading), y: pos.y + lateral * Math.sin(heading),
-      azimuth: heading + Math.PI, tilt: radians([62,69,55][i%3])});
+      azimuth: heading + Math.PI, tilt: radians(i === 0 ? 80 : [62,69,55][i%3])});
   }
-  return {schema: 'heliohelix.scene.v1', name: '厂内试验镜道', source: '演示布局 · 构型尺寸为估算值',
+  return {schema: 'heliohelix.scene.v1', name: '厂内试验镜道', source: '演示厂区 · 双前弓轮式车身模板 · Rev C 机械臂',
     vehicle: checkedVehicle(), sensors: checkedSensors(frontSensors), route, mirrors,
     road: {id: 'test-lane', width: 6, oneWay: false, role: 'aisle'},
     provenance: {kind: 'template', origin: {x: 0, y: 0}, positioned: mirrors.length}};
@@ -131,7 +136,7 @@ export function importScene(doc, options = {}) {
     if (!doc.mirrors.every(validPoint)) throw new Error('场景镜面缺少有效的米制坐标');
     return {schema: 'heliohelix.scene.v1', name: String(doc.name || '自定义试验场景'),
       source: String(doc.source || '本地场景文件'), provenance: doc.provenance ?? {kind: 'native'},
-      vehicle: checkedVehicle({...doc.vehicle, ...config.vehicle}), sensors: checkedSensors(config.sensors ?? doc.sensors ?? frontSensors),
+      vehicle: checkedVehicle(doc.vehicle, config.vehicle), sensors: checkedSensors(config.sensors ?? doc.sensors ?? frontSensors),
       road: doc.road ?? {id: 'local-route', oneWay: false}, route: checkedRoute(doc.route),
       mirrors: checkedMirrors(doc.mirrors, config.mirrorDefaults, config.mirrorOverrides ?? {}, {x: 0, y: 0})};
   }
@@ -141,8 +146,7 @@ export function importScene(doc, options = {}) {
   }
   const selectedVehicle = config.vehicleId ? snapshot.vehicles?.find(v => v.id === config.vehicleId) : null;
   if (config.vehicleId && !selectedVehicle) throw new Error('快照中找不到指定车辆');
-  const vehicle = checkedVehicle({...selectedVehicle, ...(Number.isFinite(selectedVehicle?.width_m) ? {width: selectedVehicle.width_m} : {}),
-    ...config.vehicle});
+  const vehicle = checkedVehicle({...selectedVehicle, ...(Number.isFinite(selectedVehicle?.width_m) ? {width: selectedVehicle.width_m} : {})}, config.vehicle);
   const siteId = config.siteId ?? snapshot.site_id;
   const roads = geometry.roads.filter(r => r && r.enabled !== false && (!siteId || r.site_id === siteId)
     && !(Number.isFinite(r.width_m) && r.width_m < vehicle.width)
