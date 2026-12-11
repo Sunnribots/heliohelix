@@ -80,7 +80,8 @@ test('Rev C C_02 nominal low and high band endpoints match the rounded H/S table
   }
 });
 test('wheeled photo stow raises the mast, holds the boom high and aligns the hood over the tank', () => {
-  const truck=createDemo().vehicle;
+  // Reproduce the quoted original vehicle photographs with its 5.30 m installed brush.
+  const truck={...createDemo().vehicle,arm:normalizeArm()};
   const p=armPose(truck,'stowed'), tank=truck.tank;
   const front=tank.x+tank.length/2, rear=tank.x-tank.length/2;
   assert.ok(p.base.x > front && p.base.x < 1.85); // between tank front and cab rear
@@ -150,5 +151,24 @@ test('vehicle and side presets keep the full raised working head in desktop and 
           [aspect,preset,mode,screen.toArray()].join(' '));
       }
     }
+  }
+});
+
+test('wrist tracks requested face tilt and centre while the telescopic pin geometry stays rigid',()=>{
+  const truck=createDemo().vehicle;
+  for(const side of ['left','right']) {
+    const pose=armPose(truck,side+'-low',.32,{panelTilt:1.02,centerZ:2.48});
+    close(pose.brushCenter.z,2.48);
+    close(pose.axis.z,Math.sin(1.02));
+    close(distance(pose.brushA,pose.brushB),3.70);
+    close(distance(pose.shoulder,pose.wrist),truck.arm.pinLength+.32);
+    const rotated=armPose(truck,side+'-low',.32,{panelTilt:1.02,centerZ:2.48,headYaw:.32});
+    close(rotated.headYaw,.32);
+    assert.ok(Math.abs(rotated.inward.x)>.2);
+    close(distance(rotated.brushCenter,rotated.brushMount),truck.arm.mountLead);
+    close(distance(rotated.brushA,rotated.brushB),3.70);
+    const limited=armPose(truck,side+'-low',.32,{panelTilt:1.02,centerZ:200});
+    assert.ok(limited.brushCenter.z < 10);
+    close(distance(limited.shoulder,limited.wrist),truck.arm.pinLength+.32);
   }
 });

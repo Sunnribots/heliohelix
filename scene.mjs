@@ -6,6 +6,84 @@ import {normalizeArm} from './arm-geometry.mjs';
 const radians = degrees => degrees * Math.PI / 180;
 const vehicleTemplate = {id: 'double-bow', name: '双前弓六驱清洗卡车', ...TRUCK_SIZE};
 const mirrorTemplate = {width: 5.2, height: 3.2, z: 2.55, azimuth: -Math.PI / 2, tilt: radians(62)};
+// Keep the legacy generic fallback for geometry-only snapshots. Field coordinates alone
+// cannot distinguish the two hardware types used by the Delingha 10 MW plant.
+const referenceMirrors = {
+  large: {width:5.8,height:3.5,z:2.55,cols:2,rows:2},
+  small: {width:1.6,height:1.2,z:1.70,cols:1,rows:1}
+};
+const formatSource = 'https://www.heliocon.org/resources/heliostat_database/SUPCON_China.html';
+const largeFormatSource = 'https://docs.nlr.gov/docs/fy22osti/83041.pdf#page=26';
+const trialTerrain = {kind:'synthetic-dirt',amplitudeM:.035,source:'合成砂土地表，非现场测绘'};
+
+export function groundHeight(scene,x,y) {
+  const grid=scene.terrain;
+  if (grid?.kind==='height-grid') {
+    const col=(x-grid.originX)/grid.spacingM,row=(y-grid.originY)/grid.spacingM;
+    const width=grid.heights[0].length,height=grid.heights.length;
+    if(col<0 || row<0 || col>width-1 || row>height-1) return null;
+    const i=Math.min(width-2,Math.floor(col)),j=Math.min(height-2,Math.floor(row));
+    const u=col-i,v=row-j;
+    let z=0;
+    for(const [di,dj,weight] of [[0,0,(1-u)*(1-v)],[1,0,u*(1-v)],[0,1,(1-u)*v],[1,1,u*v]]) {
+      if(weight===0) continue;
+      const sample=grid.heights[j+dj][i+di];
+      if(sample===null) return null;
+      z+=weight*sample;
+    }
+    return z;
+  }
+  if (grid?.kind !== 'synthetic-dirt') return 0;
+  return (scene.terrain.amplitudeM ?? trialTerrain.amplitudeM) *
+    (.50*Math.sin(x*.65+y*.36) + .32*Math.sin(x*.32-y*.73) + .18*Math.sin(y*1.21-x*.94));
+}
+
+// Fit a plane to the heights under the configured wheel contact positions. The
+// RMS residual measures local unevenness independently of a uniform grade.
+export function terrainPose(scene,pose) {
+  const unknown=()=>({...pose,pitch:0,roll:0,roughnessM:null});
+  if (!scene.terrain) return unknown();
+  const c=Math.cos(pose.yaw),s=Math.sin(pose.yaw), contacts=scene.vehicle.wheels.map(({x,y})=>
+    ({x,y,z:groundHeight(scene,pose.x+c*x-s*y,pose.y+s*x+c*y)}));
+  if(contacts.some(p=>!Number.isFinite(p.z))) return unknown();
+  const mean=k=>contacts.reduce((sum,p)=>sum+p[k],0)/contacts.length;
+  const cx=mean('x'),cy=mean('y'),cz=mean('z');
+  let xx=0,yy=0,xy=0,xz=0,yz=0;
+  for(const p of contacts) {
+    const x=p.x-cx,y=p.y-cy,z=p.z-cz;
+    xx+=x*x; yy+=y*y; xy+=x*y; xz+=x*z; yz+=y*z;
+  }
+  const det=xx*yy-xy*xy;
+  const a=det>1e-10 ? (yy*xz-xy*yz)/det : xx>1e-10 ? xz/xx : 0;
+  const b=det>1e-10 ? (xx*yz-xy*xz)/det : yy>1e-10 && xx<1e-10 ? yz/yy : 0;
+  const z=cz-a*cx-b*cy;
+  const sum=contacts.reduce((total,p)=>total+(p.z-z-a*p.x-b*p.y)**2,0);
+  return {...pose,z,pitch:Math.atan(a),roll:Math.atan2(b,Math.hypot(1,a)),roughnessM:Math.sqrt(sum/contacts.length)};
+}
+
+function checkedTerrain(spec) {
+  if(spec.kind==='height-grid') {
+    const {originX,originY,spacingM,heights}=spec;
+    if (![originX,originY,spacingM].every(Number.isFinite) || spacingM<=0 ||
+      !Array.isArray(heights) || heights.length<2 || heights.length>256 ||
+      !Array.isArray(heights[0]) || heights[0].length<2 || heights[0].length>256 ||
+      !heights.every(row=>Array.isArray(row) && row.length===heights[0].length &&
+        row.every(z=>z===null || Number.isFinite(z)&&Math.abs(z)<worldExtent)))
+      throw Error('高程网格需提供局部原点、正数间距和 2 至 256 行列的米制高程，空测点填 null');
+    return {...spec,heights:heights.map(row=>row.slice())};
+  }
+  if (spec.kind !== 'synthetic-dirt') throw Error('未知地表模型');
+  const amplitudeM=spec.amplitudeM??trialTerrain.amplitudeM;
+  if (!Number.isFinite(amplitudeM) || amplitudeM<0 || amplitudeM>.5) throw Error('试验地形振幅需为 0 至 0.5 米');
+  return {...spec,amplitudeM};
+}
+
+function interactionOptions(ids) {
+  if (ids===undefined) return {};
+  if (!Array.isArray(ids) || ids.some(id=>typeof id!=='string')) throw Error('交互配置需为模块编号数组');
+  return {interactions:[...new Set(ids)]};
+}
+
 const frontSensors = truckSensors(vehicleTemplate);
 
 function dockingFor(vehicle, config) {
@@ -44,7 +122,7 @@ export function routePose(route, meters = 0) {
   return lastPose ?? {x: route[0].x, y: route[0].y, z: heightOf(route[0]), yaw: 0};
 }
 
-function checkedVehicle(extras = {}, overrides = {}) {
+function checkedVehicle(extras = {}, overrides = {}, mirrors = []) {
   const vehicle = {...vehicleTemplate, ...extras, ...overrides};
   for (const part of ['arm','tank','drive','battery','chargePort']) {
     if (isRecord(extras[part]) && isRecord(overrides[part])) vehicle[part]={...extras[part],...overrides[part]};
@@ -52,7 +130,27 @@ function checkedVehicle(extras = {}, overrides = {}) {
   for (const field of ['width','height','length']) {
     if (!Number.isFinite(vehicle[field]) || vehicle[field] <= 0 || vehicle[field] > 100) throw new Error('车型模板的长、宽、高需大于零且不超过 100 米');
   }
-  vehicle.arm = normalizeArm(vehicle.arm);
+  const arm=vehicle.arm, fit=arm?.brushFit;
+  if(fit && !Object.hasOwn(overrides.arm??{},'brushLength')) {
+    const reference=mirrors.find(m=>m.id===fit.mirrorId);
+    const margin=fit.edgeMarginM ?? .10;
+    if (!reference || !Number.isFinite(margin) || margin<0 || margin>1) throw Error('拟配刷长需指定有效镜号及 0 至 1 米的单边余量');
+    const fitted={...arm,brushLength:reference.height+2*margin};
+    // These dependent dimensions describe the installed head; recompute them on a refit.
+    for(const key of ['guardLength','headLength','mountLead','lowCenterZ','highCenterZ']) {
+      if(!Object.hasOwn(overrides.arm??{},key)) delete fitted[key];
+    }
+    vehicle.arm=normalizeArm(fitted);
+  } else {
+    if (fit && Object.hasOwn(overrides.arm??{},'brushLength')) {
+      vehicle.arm={...arm};
+      delete vehicle.arm.brushFit;
+      for(const key of ['guardLength','headLength','mountLead','lowCenterZ','highCenterZ']) {
+        if(!Object.hasOwn(overrides.arm,key)) delete vehicle.arm[key];
+      }
+    }
+    vehicle.arm = normalizeArm(vehicle.arm);
+  }
   return normalizeTruck(vehicle);
 }
 
@@ -104,7 +202,9 @@ function checkedRoute(rows, relative = true) {
   return rows.map(p => ({x: p.x, y: p.y, ...(p.z === undefined ? {} : {z: p.z})}));
 }
 
-export function createDemo() {
+export function createDemo(format='large') {
+  if (!Object.hasOwn(referenceMirrors,format)) throw Error('未知试验镜型');
+  const mirrorShape=referenceMirrors[format];
   const route = [{x: -48, y: 0}, {x: -8, y: 0}, {x: 32, y: 0}, {x: 58, y: 3}, {x: 90, y: 3}, {x: 117.5, y: -2}];
   const mirrors = [];
   for (let i = 0; i < 8; i++) {
@@ -113,17 +213,18 @@ export function createDemo() {
     const heading = pos.yaw + side * Math.PI / 2;
     // The first template panel lets the right-side roller enter the mirror's voxel layer at 7 m.
     const lateral = i === 0 ? 3.60 : 6.0 + i % 3;
-    mirrors.push({id: 'HX-M' + String(i+1).padStart(2, '0'), ...mirrorTemplate,
+    mirrors.push({id: 'HX-M' + String(i+1).padStart(2, '0'), ...mirrorTemplate,...mirrorShape,
       x: pos.x + lateral * Math.cos(heading), y: pos.y + lateral * Math.sin(heading),
       azimuth: heading + Math.PI, tilt: radians(i === 0 ? 80 : [62,69,55][i%3])});
   }
-  const vehicle=checkedVehicle();
+  const vehicle=checkedVehicle({arm:{brushFit:{mirrorId:mirrors[0].id,edgeMarginM:.10}}},{},mirrors);
   const sensors=checkedSensors(truckSensors(vehicle));
   vehicle.transportWidth=transportWidth(vehicle,sensors);
   return {schema: 'heliohelix.scene.v1', name: '厂内试验镜道', source: '演示厂区 · 三轴六驱清洗卡车',
     vehicle, docking:dockingFor(vehicle), sensors, route, mirrors,
-    road: {id: 'test-lane', width: 6, oneWay: false, role: 'aisle'},
-    provenance: {kind: 'template', origin: {x: 0, y: 0}, positioned: mirrors.length}};
+    road: {id: 'test-lane', width: 6, oneWay: false, role: 'aisle',surface:'unpaved'}, terrain:{...trialTerrain},
+    provenance: {kind: 'template', origin: {x: 0, y: 0}, positioned: mirrors.length,mirrorFormat:format,
+      mirrorSizeSource:format==='large'?largeFormatSource:formatSource}};
 }
 
 export default createDemo;
@@ -137,15 +238,27 @@ export function importScene(doc, options = {}) {
   const config = {...doc.heliohelix, ...options};
   if (Array.isArray(doc.route) && Array.isArray(doc.mirrors)) {
     if (!doc.mirrors.every(validPoint)) throw new Error('场景镜面缺少有效的米制坐标');
-    const vehicle=checkedVehicle(doc.vehicle,config.vehicle);
+    const mirrors=checkedMirrors(doc.mirrors,config.mirrorDefaults,config.mirrorOverrides ?? {},{x:0,y:0});
+    // A generated trial scene may be edited to remove every mirror. Keep the last installed
+    // brush in that case, unless the user explicitly requested a refit.
+    let original=doc.vehicle;
+    if(original?.arm?.brushFit && !mirrors.length && !config.vehicle?.arm?.brushFit) {
+      const arm={...original.arm};
+      delete arm.brushFit;
+      original={...original,arm};
+    }
+    if (original?.arm===undefined && config.vehicle?.arm===undefined && Number.isFinite(doc.mirrors[0]?.height)) {
+      original={...original,arm:{brushFit:{mirrorId:mirrors[0].id,edgeMarginM:.10}}};
+    }
+    const vehicle=checkedVehicle(original,config.vehicle,mirrors);
     const sensors=checkedSensors(config.sensors ?? doc.sensors ?? truckSensors(vehicle));
     vehicle.transportWidth=transportWidth(vehicle,sensors);
     return {schema: 'heliohelix.scene.v1', name: String(doc.name || '自定义试验场景'),
       source: String(doc.source || '本地场景文件'), provenance: doc.provenance ?? {kind: 'native'},
       vehicle, docking:dockingFor(vehicle,config.docking === undefined ? doc.docking : config.docking),
-      sensors,
-      road: doc.road ?? {id: 'local-route', oneWay: false}, route: checkedRoute(doc.route),
-      mirrors: checkedMirrors(doc.mirrors, config.mirrorDefaults, config.mirrorOverrides ?? {}, {x: 0, y: 0})};
+      ...interactionOptions(config.interactions ?? doc.interactions ?? vehicle.interactions),
+      ...(config.terrain??doc.terrain ? {terrain:checkedTerrain(config.terrain??doc.terrain)} : {}),sensors,mirrors,
+      road: doc.road ?? {id: 'local-route', oneWay: false}, route: checkedRoute(doc.route)};
   }
   if (!Array.isArray(geometry.mirrors) || !Array.isArray(geometry.roads)) throw new Error('快照需包含 mirrors 和 roads 数组');
   if (geometry.mirrors.some(Array.isArray) || geometry.roads.some(Array.isArray)) {
@@ -153,10 +266,15 @@ export function importScene(doc, options = {}) {
   }
   const selectedVehicle = config.vehicleId ? snapshot.vehicles?.find(v => v.id === config.vehicleId) : null;
   if (config.vehicleId && !selectedVehicle) throw new Error('快照中找不到指定车辆');
-  const vehicle = checkedVehicle({...selectedVehicle, ...(Number.isFinite(selectedVehicle?.width_m) ? {width: selectedVehicle.width_m} : {})}, config.vehicle);
+  const siteId = config.siteId ?? snapshot.site_id;
+  // Road eligibility needs the vehicle transport width before the chosen road gives us the local origin.
+  const originalVehicle={...selectedVehicle, ...(Number.isFinite(selectedVehicle?.width_m) ? {width: selectedVehicle.width_m} : {})};
+  const fitId=config.vehicle?.arm?.brushFit?.mirrorId ?? originalVehicle.arm?.brushFit?.mirrorId;
+  const reference=fitId && geometry.mirrors.find(m=>m?.id===fitId && (!siteId || m.site_id===siteId) && validPoint(m));
+  const fitMirrors=reference ? [{...mirrorTemplate,...config.mirrorDefaults,...reference,...config.mirrorOverrides?.[fitId]}] : [];
+  const vehicle = checkedVehicle(originalVehicle,config.vehicle,fitMirrors);
   const sensors=checkedSensors(config.sensors ?? truckSensors(vehicle));
   vehicle.transportWidth=transportWidth(vehicle,sensors);
-  const siteId = config.siteId ?? snapshot.site_id;
   const roads = geometry.roads.filter(r => r && r.enabled !== false && (!siteId || r.site_id === siteId)
     && !(Number.isFinite(r.width_m) && r.width_m < vehicle.transportWidth)
     && Array.isArray(r.points) && r.points.length > 1 && r.points.every(validPoint) && routeLength(r.points) > 0);
@@ -180,9 +298,10 @@ export function importScene(doc, options = {}) {
   const version = snapshot.baseline_id ?? snapshot.version?.version_id ?? snapshot.layout?.id ?? snapshot.geometry_revision ?? null;
   return {schema: 'heliohelix.scene.v1', name: String(snapshot.project?.name || 'SOSSIM 镜场'),
     source: ['SOSSIM', snapshot.geometry_revision == null ? '' : 'DT V' + snapshot.geometry_revision, road.key || road.id, '三维姿态为模板'].filter(Boolean).join(' · '),
+    ...interactionOptions(config.interactions ?? snapshot.interactions ?? vehicle.interactions),...(config.terrain ? {terrain:checkedTerrain(config.terrain)} : {}),
     vehicle, docking:dockingFor(vehicle,config.docking), sensors, route, mirrors,
     road: {id: road.id, key: road.key, width: road.width_m, oneWay: road.one_way === true, role: road.role,
-      siteId: field, evidence: road.evidence ?? null, from: road.from, to: road.to},
+      siteId: field, surface: road.surface, evidence: road.evidence ?? null, from: road.from, to: road.to},
     provenance: {kind: 'sossim', baselineId: snapshot.baseline_id ?? null, snapshotId: snapshot.snapshot_id ?? null, slice: snapshot.scene_slice ?? null, geometryRevision: snapshot.geometry_revision ?? null,
       projectId: snapshot.project?.id ?? null, version, siteId: field, anchor: snapshot.anchor ?? null, origin,
       unpositioned: fieldRows.length - placed.length, positioned: placed.length, defaults: '未提供的三维参数采用双弓演示模板'}};

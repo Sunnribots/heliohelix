@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import createDemo, {importScene, routeLength, routePose} from './scene.mjs';
+import createDemo, {groundHeight, importScene, routeLength, routePose,terrainPose} from './scene.mjs';
 
 const road = (id, siteId, points, extra = {}) => ({id, site_id: siteId, points, width_m: 5, enabled: true, ...extra});
 const p = (x, y) => ({x, y});
@@ -25,7 +25,7 @@ function snapshot() {
 
 test('factory route starts in a local, overlapping, sparsely populated mirror sector', () => {
   const a = createDemo(), b = createDemo();
-  assert.equal(a.sensors.length, 3);
+  assert.equal(a.sensors.length, 5);
   assert.equal(a.provenance.kind, 'template');
   const activeAt = pose => a.mirrors.filter(m => Math.hypot(m.x-pose.x,m.y-pose.y) <= 50);
   const start = activeAt(routePose(a.route, 0)), finish = activeAt(routePose(a.route, routeLength(a.route)));
@@ -91,4 +91,59 @@ test('rejects extreme FOV, work volume, world positions and panel sizes before r
   assert.throws(() => importScene({...demo,mirrors:[{...demo.mirrors[0],x:1e12}]}), /坐标范围/);
   assert.throws(() => importScene({...demo,mirrors:[{...demo.mirrors[0],height:1e9}]}), /尺寸或姿态/);
   assert.throws(() => importScene({...demo,route:[p(0,0),p(17000,0)]}), /路线/);
+});
+
+test('native and SOSSIM load a vehicle recipe; explicit scene opt-out takes precedence',()=>{
+  const doc=createDemo();
+  doc.vehicle.interactions=['terrain','nextMirror'];
+  assert.deepEqual(importScene(doc).interactions,doc.vehicle.interactions);
+  assert.deepEqual(importScene({...doc,interactions:[]}).interactions,[]);
+  assert.equal(importScene(snapshot()).interactions,undefined);
+  const saved={snapshot:snapshot(),heliohelix:{vehicle:{interactions:['terrain']}}};
+  assert.deepEqual(importScene(saved).interactions,['terrain']);
+  assert.deepEqual(importScene(saved,{interactions:[]}).interactions,[]);
+});
+
+test('brush is selected at load against face height and a configurable margin',()=>{
+  for(const [type,height,width,brush] of [['small',1.2,1.6,1.4],['large',3.5,5.8,3.7]]) {
+    const demo=createDemo(type);
+    assert.equal(demo.mirrors[0].height,height);
+    assert.equal(demo.mirrors[0].width,width);
+    assert.ok(Math.abs(demo.vehicle.arm.brushLength-brush)<1e-10);
+    assert.equal(importScene(demo).vehicle.arm.brushLength, demo.vehicle.arm.brushLength);
+    const custom=importScene(demo,{vehicle:{arm:{brushFit:{mirrorId:demo.mirrors[1].id,edgeMarginM:.05}}},
+      mirrorOverrides:{[demo.mirrors[1].id]:{height:2.7}}});
+    assert.ok(Math.abs(custom.vehicle.arm.brushLength-2.8)<1e-10);
+    assert.equal(custom.mirrors[0].height,height);
+    const fixed=importScene(demo,{vehicle:{arm:{brushLength:2.5}}});
+    assert.equal(importScene(fixed).vehicle.arm.brushLength,2.5);
+  }
+});
+
+test('dirt template samples the wheel footprint independently of the previous pose',()=>{
+  const scene=createDemo(), pose={x:7,y:2,yaw:1.2,z:0};
+  const terrain=terrainPose(scene,pose);
+  assert.deepEqual(terrain,terrainPose(scene,terrain));
+  assert.ok(terrain.roughnessM>0);
+  assert.ok(Math.abs(terrain.pitch)+Math.abs(terrain.roll)>.0001);
+  assert.equal(groundHeight(importScene(snapshot()),1,2),0);
+  assert.equal(terrainPose(importScene(snapshot()),{...pose,z:7}).z,7);
+  assert.equal(terrainPose(importScene(snapshot()),pose).roughnessM,null);
+});
+
+test('survey height grid interpolates local metres and keeps gaps and exterior samples unknown',()=>{
+  const data=createDemo();
+  const grid={kind:'height-grid',originX:-10,originY:-10,spacingM:10,
+    heights:[[0,1,2],[2,3,4],[4,5,null]]};
+  const scene=importScene({...data,terrain:grid});
+  assert.equal(groundHeight(scene,-5,-5),1.5);
+  assert.equal(groundHeight(scene,10,-10),2);
+  assert.equal(groundHeight(scene,-10,10),4);
+  assert.equal(groundHeight(scene,5,5),null);
+  assert.equal(groundHeight(scene,10.001,-10),null);
+  const fit=terrainPose(scene,{x:-5,y:-5,z:0,yaw:0});
+  assert.ok(Math.abs(fit.z-1.5)<1e-8 && fit.roughnessM<1e-10);
+  const outside=terrainPose(scene,{x:-10,y:-10,z:0,yaw:0});
+  assert.equal(outside.roughnessM,null);
+  assert.throws(()=>importScene({...data,terrain:{...grid,heights:[[1,2],[1]]}}),/高程网格/);
 });

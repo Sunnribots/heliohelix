@@ -1,4 +1,5 @@
 import {armPose} from './arm-geometry.mjs';
+import {localToWorld,vehicleFrame} from './truck.mjs';
 
 /** World axes are east/forward X, left Y, up Z, all distances in metres. */
 export const MIRROR_RADIUS = 50;
@@ -47,11 +48,13 @@ function intersectionTester(vertices, faceNormals, edges) {
 }
 
 function frustum(sensor, pose) {
-  const cy = Math.cos(pose.yaw), sy = Math.sin(pose.yaw);
-  const origin = [pose.x + cy*sensor.x - sy*sensor.y, pose.y + sy*sensor.x + cy*sensor.y, pose.z + sensor.z];
-  const yaw = pose.yaw + sensor.yaw, pitch = sensor.pitch;
-  const forward = [Math.cos(yaw)*Math.cos(pitch), Math.sin(yaw)*Math.cos(pitch), Math.sin(pitch)];
-  const left = [-Math.sin(yaw), Math.cos(yaw), 0];
+  const body=vehicleFrame(pose);
+  const {x,y,z}=localToWorld(sensor,pose,body);
+  const origin=[x,y,z];
+  const rotate=({x,y,z})=>['x','y','z'].map(k=>x*body.forward[k]+y*body.left[k]+z*body.up[k]);
+  const yaw=sensor.yaw,pitch=sensor.pitch;
+  const forward=rotate({x:Math.cos(yaw)*Math.cos(pitch), y:Math.sin(yaw)*Math.cos(pitch), z:Math.sin(pitch)});
+  const left=rotate({x:-Math.sin(yaw),y:Math.cos(yaw),z:0});
   const up = cross(forward, left);
   const halfW = sensor.range * Math.tan(sensor.hfov / 2);
   const halfH = sensor.range * Math.tan(sensor.vfov / 2);
@@ -81,6 +84,58 @@ function mirrorLeafKeys(mirror) {
         keys.push(pack(i,j,k));
     }
   return keys;
+}
+
+// Both the feedback scheduler and the display consume the same registered
+// surface leaves and frustum-vs-voxel test. A control tick does not need to
+// rebuild the arm, visible mesh or the octree's empty-space sensor layers.
+export class MirrorObservation {
+  constructor(sensors) {
+    this.sensors=sensors;
+    this.leaves=new Map();
+    this.fieldCache=null;
+  }
+
+  retain(admitted) {
+    for(const id of this.leaves.keys()) if(!admitted.has(id))this.leaves.delete(id);
+  }
+
+  leavesFor(m) {
+    let leaves=this.leaves.get(m.id);
+    if(!leaves) {
+      leaves=mirrorLeafKeys(m);
+      this.leaves.set(m.id,leaves);
+    }
+    return leaves;
+  }
+
+  fields(pose,mask) {
+    const prev=this.fieldCache;
+    if(prev && prev.mask===mask && ['x','y','z','yaw','pitch','roll'].every(k=>(pose[k]??0)===prev.pose[k]))return prev.tests;
+    const normalized={x:pose.x,y:pose.y,z:pose.z??0,yaw:pose.yaw??0,pitch:pose.pitch??0,roll:pose.roll??0};
+    const tests=this.sensors.map((sensor,i)=>mask & (1<<i) ? frustum(sensor,normalized) : null);
+    this.fieldCache={pose:normalized,mask,tests};
+    return tests;
+  }
+
+  sense(pose,nearMirrors,sensorMask=(1<<this.sensors.length)-1) {
+    const near=Array.from(nearMirrors).filter(m=>(m.x-pose.x)**2+(m.y-pose.y)**2<=MIRROR_RADIUS**2);
+    this.retain(new Set(near.map(m=>m.id)));
+    if(!sensorMask || !near.length)return [];
+    const tests=this.fields(pose,sensorMask).filter(Boolean);
+    return near.filter(m=>{
+      // Every centre of an occupied leaf lies inside this conservative cube.
+      const half=Math.hypot(m.width,m.height)/2+RESOLUTION;
+      const candidates=tests.filter(test=>test(m.x,m.y,m.z,half));
+      if(!candidates.length)return false;
+      for(const key of this.leavesFor(m)) {
+        const [i,j,k]=unpack(key);
+        const x=centre(i,RESOLUTION),y=centre(j,RESOLUTION),z=centre(k,RESOLUTION);
+        if(candidates.some(test=>test(x,y,z,RESOLUTION/2)))return true;
+      }
+      return false;
+    });
+  }
 }
 
 function keysAtDepths(leaves) {
@@ -120,8 +175,11 @@ function segmentHitsBox(start, delta, x,y,z, half) {
 }
 
 function armRegistration(arm, pose) {
-  const cos = Math.cos(pose.yaw), sin = Math.sin(pose.yaw);
-  const world = p => [pose.x + cos*p.x - sin*p.y,pose.y + sin*p.x + cos*p.y,pose.z + p.z];
+  const body=vehicleFrame(pose);
+  const world = p => {
+    const {x,y,z}=localToWorld(p,pose,body);
+    return [x,y,z];
+  };
   const index = levels();
   const segments = [
     [arm.base,arm.shoulder,arm.mastRadius,1],
@@ -155,6 +213,7 @@ export class Engine {
     this.vehicle = vehicle;
     this.armCache = null;
     this.sensors = sensors;
+    this.observer = new MirrorObservation(sensors);
     this.occupancy = occupancy;
     this.occupancy?.reset(RESOLUTION);
     if (sensors.length > 8 || !sensors.every(s =>
@@ -206,23 +265,25 @@ export class Engine {
     }
   }
 
-  step({x,y,z=0,yaw=0}, {sensorMask = (1 << this.sensors.length) - 1, armMode = 'right-low',armExtensionM = 0} = {}) {
-    if (![x,y,z].every(inWorld) || !Number.isFinite(yaw)) throw new RangeError('车辆位姿超出本地八叉树范围');
-    const started = clock(), pose = {x,y,z,yaw};
+  step({x,y,z=0,yaw=0,pitch=0,roll=0}, {sensorMask = (1 << this.sensors.length) - 1, armMode = 'right-low',armExtensionM = 0,armAim = null} = {}) {
+    if (![x,y,z].every(inWorld) || ![yaw,pitch,roll].every(Number.isFinite)) throw new RangeError('车辆位姿超出本地八叉树范围');
+    const started = clock(), pose = {x,y,z,yaw,pitch,roll};
     const mirrors = this.near(x,y);
     let armIndex;
     if (this.vehicle?.arm != null) {
       const cached = this.armCache;
-      const arm=armPose(this.vehicle,armMode,armExtensionM);
+      const arm=armPose(this.vehicle,armMode,armExtensionM,armAim);
       if (!cached || cached.x !== x || cached.y !== y || cached.z !== z || cached.yaw !== yaw
+        || cached.pitch !== pitch || cached.roll !== roll || cached.axisZ !== arm.axis.z || cached.headYaw !== arm.headYaw || cached.centerZ !== arm.brushCenter.z
         || cached.mode !== armMode || cached.extensionM !== arm.extensionM) {
-        this.armCache = {...pose,mode:armMode,extensionM:arm.extensionM,index:armRegistration(arm,pose)};
+        this.armCache = {...pose,axisZ:arm.axis.z,headYaw:arm.headYaw,centerZ:arm.brushCenter.z,mode:armMode,extensionM:arm.extensionM,index:armRegistration(arm,pose)};
       }
       armIndex = this.armCache.index;
     }
     // Stage new geometry before mutating the current scene.
+    this.observer.retain(mirrors);
     const newMirrors = [];
-    for (const [id, m] of mirrors) if (!this.active.has(id)) newMirrors.push([id, keysAtDepths(mirrorLeafKeys(m))]);
+    for (const [id, m] of mirrors) if (!this.active.has(id)) newMirrors.push([id, keysAtDepths(this.observer.leavesFor(m))]);
     let removed = 0, voxelized = 0;
     for (const [id, keys] of this.active) if (!mirrors.has(id)) {
       this.registerMirror(id, keys, false);
@@ -235,7 +296,7 @@ export class Engine {
       voxelized += keys[MAX_DEPTH].length;
     }
     const geometryMs = clock() - started;
-    const sensors = this.sensors.map(sensor => frustum(sensor,pose));
+    const sensors = this.observer.fields(pose,sensorMask);
     const cells = [], fields = levels(), depthCounts = {};
     let overlap = 0, interference = 0, armMirror = 0, visited = 0, fieldTests = 0;
     const visit = (depth, i, j, k, possible) => {

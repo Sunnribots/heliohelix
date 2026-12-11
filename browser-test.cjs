@@ -116,6 +116,61 @@ async function verifyTelescope(page) {
   return {retracted:zero.readout,extended:full.readout,changedPixels};
 }
 
+async function loadConfiguredVehicle(page) {
+  await page.waitForFunction(()=>document.querySelector('#vehicleSetup').open && !document.querySelector('#loadVehicle').disabled);
+  await page.click('#loadVehicle');
+  await page.waitForFunction(()=>!document.querySelector('#vehicleSetup').open && !document.querySelector('#workbench').hidden);
+}
+
+async function setInteractions(page,ids) {
+  if(!await page.$eval('#vehicleSetup',el=>el.open)) await page.click('#vehicleSetup summary');
+  for(const input of await page.$$('#interactionOptions input')) {
+    const option=await input.evaluate(e=>({id:e.value,checked:e.checked}));
+    if(option.checked!==ids.includes(option.id)) await input.click();
+  }
+}
+
+async function verifyInteractions(page) {
+  const options=await page.$$eval('#interactionOptions input',inputs=>inputs.map(el=>el.value));
+  assert.equal(new Set(options).size,8);
+  await setInteractions(page,[]);
+  await loadConfiguredVehicle(page);
+  assert.equal(await page.$eval('#trialRun',el=>el.disabled),true);
+  assert.equal(await page.$eval('#play',el=>el.disabled),false);
+  await setInteractions(page,['armParallel']);
+  await loadConfiguredVehicle(page);
+  await page.click('#trialRun');
+  await page.waitForFunction(()=>parseFloat(document.querySelector('#trialTime').textContent)>.1);
+  assert.equal(await page.$eval('#trialWaiting',el=>el.hidden),false);
+  assert.deepEqual(await page.$$eval('#trialIterations div',rows=>rows.map(row=>row.dataset.module)),['armParallel']);
+  assert.equal(await page.$eval('#distance',el=>el.valueAsNumber),0);
+  assert.equal(await page.$eval('#trialCoverage',el=>el.value),0);
+  await page.click('#trialReset');
+  await setInteractions(page,options);
+  await page.select('#scene','factory-small');
+  await loadConfiguredVehicle(page);
+  assert.match(await page.$eval('#armInfo',el=>el.textContent),/有效刷长 1\.40 m/);
+  await page.select('#scene','factory');
+  await loadConfiguredVehicle(page);
+  await page.select('#trialRate','10');
+  await page.click('#trialRun');
+  // Exercise actual WebGL UI state fed by the same fixed-step controller as the OctoMap.
+  await page.waitForFunction(()=>parseFloat(document.querySelector('#trialCompleted').textContent)>=2,{timeout:120000});
+  await page.click('#trialRun');
+  const paused=await page.$eval('#trialTime',el=>el.textContent);
+  await new Promise(resolve=>setTimeout(resolve,250));
+  assert.equal(await page.$eval('#trialTime',el=>el.textContent),paused);
+  const mirrors=await page.$eval('#trialCompleted',el=>el.title.split('、'));
+  assert.equal(new Set(mirrors).size,mirrors.length);
+  assert.ok(mirrors.length>=2);
+  assert.equal(await page.$eval('#distance',el=>el.disabled),true);
+  assert.match(await page.$eval('#trialArea',el=>el.textContent),/累计 [1-9]\d*\.\d+ m²/);
+  await page.click('#trialReset');
+  assert.equal(await page.$eval('#distance',el=>el.disabled),false);
+  assert.equal(await page.$eval('#distance',el=>el.valueAsNumber),0);
+  return {mirrors,paused};
+}
+
 async function inspectCanvas(page) {
   const canvas = await page.$('canvas');
   assert.ok(canvas,'WebGL canvas missing');
@@ -159,6 +214,9 @@ async function main() {
     await page.setViewport({width:1440,height:900,deviceScaleFactor:1});
     const response = await page.goto(base.href,{waitUntil:'domcontentloaded'});
     assert.equal(response.status(),200);
+    await page.waitForFunction(()=>document.querySelectorAll('#interactionOptions input:checked').length===8);
+    assert.equal(await page.$('#canvas canvas'),null,'Vehicle is configured before allocating the 3-D scene');
+    await loadConfiguredVehicle(page);
     await page.waitForFunction(() => Number(document.getElementById('loaded')?.textContent?.replace(/[^\d.]/g,'')) > 0)
       .catch(e => {throw new Error(e.message+'; page=' + page.url() + '; faults='+JSON.stringify(faults)+'; resources='+JSON.stringify([...responses]));});
     const initial = await metrics(page);
@@ -168,8 +226,8 @@ async function main() {
     const desktop = await inspectCanvas(page);
     if(publicDemo) {
       assert.equal(await page.$eval('body',el=>el.dataset.edition),'public');
-      assert.deepEqual(await page.$$eval('#scene option',options=>options.map(el=>el.value)),['factory']);
-      assert.match(await page.$eval('.sources #play',el=>el.textContent),/运行镜道推演/);
+      assert.deepEqual(await page.$$eval('#scene option',options=>options.map(el=>el.value)),['factory','factory-small']);
+      assert.match(await page.$eval('#trialRun',el=>el.textContent),/运行镜道推演/);
       assert.match(await page.title(),/系统建模/);
       assert.ok(!responses.has(base.pathname+'delingha.json'));
     }
@@ -184,7 +242,8 @@ async function main() {
       await (await page.$('#canvas')).screenshot({path:process.env.TRUCK_SIDE});
       await page.click('[data-preset="vehicle"]');
     }
-    assert.match(await page.$eval('#armInfo',el=>el.textContent),/有效刷长 5\.30 m · 总成 6\.10 m/);
+    assert.match(await page.$eval('#armInfo',el=>el.textContent),/有效刷长 3\.70 m · 总成/);
+    const interactions=await verifyInteractions(page);
     const telescope=await verifyTelescope(page);
     const poseIds = ['stowed','right-low','right-high','left-low','left-high'];
     const listedPoses = await page.$$eval('#armPose option',options => options.map(o => o.value));
@@ -233,10 +292,12 @@ async function main() {
     if (process.env.STAGE_DIR && !publicDemo) {
       await measureExtension(page,'End');
       await page.select('#scene','delingha');
+      await loadConfiguredVehicle(page);
       await page.waitForFunction(() => /SOSSIM|中控/.test(document.querySelector('#source').textContent));
       assert.equal(responses.get(base.pathname + 'delingha.json'),200,'Staged SOSSIM field snapshot was not loaded');
       assert.equal((await readExtension(page)).value,0);
       await page.select('#scene','factory');
+      await loadConfiguredVehicle(page);
       await page.waitForFunction(() => !/SOSSIM|中控/.test(document.querySelector('#source').textContent)
         && Number(document.querySelector('#overlap').textContent.replace(/[,，]/g,'')) > 0);
       await assertArmPose(page,'left-high',armReadouts['left-high']);
@@ -308,29 +369,42 @@ async function main() {
     }
     assert.ok(peak > 0,'No sensor/heliostat co-registration on the route');
     const fixture = path.join(temp,'sossim.json');
-    fs.writeFileSync(fixture,JSON.stringify({project:{id:'demo-test',name:'导入测试'},baseline_id:'test',
+    fs.writeFileSync(fixture,JSON.stringify({heliohelix:{interactions:['ground']},project:{id:'demo-test',name:'导入测试'},baseline_id:'test',
       geometry:{roads:[{id:'r',key:'r',points:[{x:12,y:8},{x:100,y:8}],width_m:8}],
         mirrors:[{id:'m-one',x:20,y:9,road:'r'},{id:'m-far',x:112,y:12,road:'r'}]}}));
     await (await page.$('#file')).uploadFile(fixture);
+    await loadConfiguredVehicle(page);
     await page.waitForFunction(() => Number(document.getElementById('loaded').textContent.replace(/[^\d.]/g,'')) === 1
       && document.body.innerText.includes('SOSSIM'));
     assert.equal((await metrics(page)).loaded,1);
-    await assertArmPose(page,'left-high',armReadouts['left-high']);
+    assert.deepEqual(await page.$$eval('#interactionOptions input:checked',rows=>rows.map(el=>el.value)),['ground']);
+    assert.equal(await page.$eval('#armPose',el=>el.value),'left-high');
     await measureExtension(page,'End');
     const fixedFixture=path.join(temp,'fixed-arm.json');
-    fs.writeFileSync(fixedFixture,JSON.stringify({name:'固定臂验收',vehicle:{
+    fs.writeFileSync(fixedFixture,JSON.stringify({name:'固定臂验收',interactions:[],vehicle:{
       arm:{reference:'SRB-GA-001 Rev C · C_01 / C_02 / C_03',pinLength:3.53}},
       route:[{x:0,y:0},{x:20,y:0}],mirrors:[{id:'fixed-arm-panel',x:5,y:4}]}));
     await (await page.$('#file')).uploadFile(fixedFixture);
+    await loadConfiguredVehicle(page);
     await page.waitForFunction(()=>document.querySelector('#source').textContent.includes('固定臂验收'));
     const fixed=await readExtension(page);
+    assert.equal(await page.$eval('#trialRun',el=>el.disabled),true);
     assert.equal(fixed.value,0);
     assert.equal(fixed.disabled,true);
+    const badFixture=path.join(temp,'invalid.json');
+    fs.writeFileSync(badFixture,'{');
+    await (await page.$('#file')).uploadFile(badFixture);
+    await page.waitForFunction(()=>!document.querySelector('#message').hidden && !document.querySelector('#loadVehicle').disabled);
+    assert.equal(await page.$eval('#scene',el=>el.value),'import');
+    assert.match(await page.$eval('#source',el=>el.textContent),/固定臂验收/);
     await page.select('#scene','factory');
+    await loadConfiguredVehicle(page);
     await page.waitForFunction(()=>!document.querySelector('#armExtension').disabled &&
       document.querySelector('#source').textContent.includes('厂内试验镜道'));
     await page.setViewport({width:390,height:844,deviceScaleFactor:1,isMobile:true,hasTouch:true});
-    // Changing mobile emulation can reload the document; wait for the WASM scene again.
+    // Changing mobile emulation can reload the document and return to the picker.
+    await page.waitForSelector('#loadVehicle');
+    if(await page.$eval('#workbench',el=>el.hidden)) await loadConfiguredVehicle(page);
     await page.waitForFunction(() => document.querySelector('#canvas canvas')
       && Number(document.getElementById('loaded')?.textContent?.replace(/[^\d.]/g,'')) > 0);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -340,7 +414,7 @@ async function main() {
     const mobile = await inspectCanvas(page);
     assert.deepEqual(faults,[]);
     assert.deepEqual(failed,[]);
-    console.log(JSON.stringify({mode:process.env.STAGE_DIR?'staged':'https',url:page.url(),initial,end,peak,armReadouts,telescope,desktop,mobile,layout}));
+    console.log(JSON.stringify({mode:process.env.STAGE_DIR?'staged':'https',url:page.url(),initial,end,peak,armReadouts,interactions,telescope,desktop,mobile,layout}));
   } finally {
     if (browser) await browser.close();
     fs.rmSync(temp,{recursive:true,force:true});

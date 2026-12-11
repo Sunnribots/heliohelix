@@ -1,6 +1,7 @@
 import * as THREE from './vendor/three.module.min.js';
-import {truckScale,wheelTravel} from './truck.mjs';
+import {truckScale,wheelTravel,bowTube,BOW_TUBE_RADIUS} from './truck.mjs';
 import {armPose} from './arm-geometry.mjs';
+import {groundHeight} from './scene.mjs';
 
 const TAU = 2 * Math.PI;
 const Z = new THREE.Vector3(0, 0, 1);
@@ -133,8 +134,7 @@ function frontBows(body,p) {
   // rather than short loops hidden by the cab. The middle bracket carries the sensor.
   for(const side of [-1,1]){
     const v=(x,y,z)=>V(x,side*y,z);
-    tube(body,p.steel,[v(4.44,1.46,.67),v(4.45,1.52,.86),v(4.44,1.53,1.54),
-      v(4.42,1.53,2.38),v(4.39,1.53,3.42),v(4.34,1.52,3.79),v(4.26,1.51,3.98)],.047);
+    tube(body,p.steel,bowTube(side).map(point=>V(point.x,point.y,point.z)),BOW_TUBE_RADIUS);
     rod(body,p.trim,v(4.44,1.50,.81),v(4.44,1.53,1.70),.052);
     for(const z of [.86,1.03,3.53,3.69]) rod(body,p.amber,v(z>3?4.37:4.44,1.52,z),v(z>3?4.36:4.44,1.52,z+.095),.056);
     for (const [mountX,z,probeX] of [[3.96,1.17,4.44],[3.79,2.38,4.42],[3.61,3.34,4.39]]) {
@@ -410,6 +410,7 @@ function workingArm(g) {
   const head=new THREE.Group();
   head.name='cleaning-head'; group.add(head);
   const rollerAxis=v(g.axis), inward=v(g.inward), side=rollerAxis.clone().cross(inward);
+  const initialHead=new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(rollerAxis,inward,side)).invert();
   const radius=g.brushRadius, backing=radius*1.14, rear=offset(v(g.brushMount),inward,backing);
   const endA=v(g.shellA), endB=v(g.shellB);
   const backA=offset(endA,inward,backing), backB=offset(endB,inward,backing);
@@ -451,7 +452,9 @@ function workingArm(g) {
     const lateral=V(-Math.sin(pose.yaw),Math.cos(pose.yaw),0);
     boom.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(axis,lateral,axis.clone().cross(lateral)));
     slider.position.x=pose.pinDistanceM;
-    head.position.copy(newWrist).sub(w);
+    const headAxis=v(pose.axis),headNormal=v(pose.inward);
+    head.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(headAxis,headNormal,headAxis.clone().cross(headNormal))).multiply(initialHead);
+    head.position.copy(newWrist).sub(w.clone().applyQuaternion(head.quaternion));
     const liftEnd=liftPin.clone().applyQuaternion(boom.quaternion).add(p);
     const lineLength=liftBase.distanceTo(liftEnd);
     const barrelLength=Math.min(Math.max(.1,(p.z-base.z)*.41),lineLength*.9);
@@ -500,35 +503,84 @@ function sensorNode(sensor, frustumGroup) {
   return node;
 }
 
-function routeRibbon(scene, route, width) {
-  const verts = [];
-  const centerDash = [];
-  const perimeter = [];
-  let chainage = 0;
-  for (let i=1;i<route.length;i++) {
-    const a = V(route[i-1].x,route[i-1].y,0), b = V(route[i].x,route[i].y,0);
-    const delta=b.clone().sub(a), len=delta.length();
-    if (len<.01) continue;
-    const d=delta.multiplyScalar(1/len), n=V(-d.y,d.x,0);
-    const corners=[a.clone().addScaledVector(n,-width/2),b.clone().addScaledVector(n,-width/2),
-      b.clone().addScaledVector(n,width/2),a.clone().addScaledVector(n,width/2)];
-    for(const j of [0,1,2,0,2,3]) verts.push(corners[j].x,corners[j].y,.015);
-    for (const sign of [-1,1]) {
-      const off=n.clone().multiplyScalar(sign*(width/2-.2));
-      perimeter.push(a.clone().add(off).setZ(.036),b.clone().add(off).setZ(.036));
+// Nominal aisle on dirt is a compacted surface. Tire tracks and surface colour
+// follow the same synthetic height function used to sample the six wheel contacts.
+function routeRibbon(scene,config) {
+  const route=config.route, width=config.road?.width ?? 6;
+  const paved=['asphalt','paved'].includes(config.road?.surface);
+  const verts=[],colors=[];
+  const strips=paved ? [-.5,.5] : [-.5,-.24,-.16,.16,.24,.5];
+  const surface=['#b6a58a','#aa997c','#bbab8e','#aa997c','#b6a58a'].map(c=>new THREE.Color(c));
+  const pavedColor=new THREE.Color(0x758181);
+  for(let i=1;i<route.length;i++) {
+    const a=route[i-1],b=route[i],dx=b.x-a.x,dy=b.y-a.y,length=Math.hypot(dx,dy);
+    if(length<.01) continue;
+    const count=Math.min(4096,Math.ceil(length/1.2));
+    const point=(t,s)=>{
+      const x=a.x+t*dx-s*width*dy/length, y=a.y+t*dy+s*width*dx/length;
+      const level=groundHeight(config,x,y);
+      return level===null ? null : [x,y,level+.013];
+    };
+    for(let n=0;n<count;n++) for(let k=0;k<strips.length-1;k++) {
+      const lo=strips[k],hi=strips[k+1], from=n/count, to=(n+1)/count;
+      const corners=[point(from,lo),point(to,lo),point(to,hi),point(from,hi)];
+      if(corners.some(p=>p===null)) continue;
+      const color=paved ? pavedColor : surface[k];
+      for(const j of [0,1,2,0,2,3]) {
+        verts.push(...corners[j]); colors.push(color.r,color.g,color.b);
+      }
     }
-    for(let t=Math.floor(chainage/5)*5;t<chainage+len;t+=5) {
-      const u=Math.max(0,t-chainage),v=Math.min(len,t+1.7-chainage);
-      if(v>u) centerDash.push(a.clone().addScaledVector(d,u).setZ(.037),a.clone().addScaledVector(d,v).setZ(.037));
-    }
-    chainage+=len;
   }
-  const geometry=new THREE.BufferGeometry();
-  geometry.setAttribute('position',new THREE.Float32BufferAttribute(verts,3));
-  geometry.computeVertexNormals();
-  mesh(scene,geometry,material(0x627278,.02));
-  line(scene,centerDash,new THREE.LineBasicMaterial({color:0xe1dfc8}),true);
-  line(scene,perimeter,new THREE.LineBasicMaterial({color:0xb9c7c5}),true);
+  const geo=new THREE.BufferGeometry();
+  geo.setAttribute('position',new THREE.Float32BufferAttribute(verts,3));
+  geo.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
+  geo.computeVertexNormals();
+  mesh(scene,geo,new THREE.MeshStandardMaterial({vertexColors:true,roughness:.99}));
+}
+
+function buildGround(scene,config,x0,y0) {
+  const grid=config.terrain;
+  if(grid?.kind==='height-grid') {
+    // Sample the same bilinear patches at their corners, edge midpoints and centre.
+    // A gap in the survey is also a gap in the rendered surface.
+    const rows=grid.heights.length,cols=grid.heights[0].length;
+    const verts=[],indices=[];
+    const stride=2*cols-1;
+    for(let j=0;j<2*rows-1;j++) for(let i=0;i<stride;i++) {
+      const x=grid.originX+i*grid.spacingM/2,y=grid.originY+j*grid.spacingM/2;
+      const z=groundHeight(config,x,y);
+      verts.push(x,y,z??0);
+      if(i===0 || j===0) continue;
+      const bx=Math.floor((i-1)/2),by=Math.floor((j-1)/2);
+      if([grid.heights[by][bx],grid.heights[by][bx+1],grid.heights[by+1][bx],grid.heights[by+1][bx+1]].includes(null))continue;
+      const k=j*stride+i;
+      indices.push(k-stride-1,k-stride,k,k-stride-1,k,k-1);
+    }
+    const geo=new THREE.BufferGeometry();
+    geo.setAttribute('position',new THREE.Float32BufferAttribute(verts,3));
+    geo.setIndex(indices); geo.computeVertexNormals();
+    mesh(scene,geo,material(0xc2b396,0,1));
+    routeRibbon(scene,config);
+    return;
+  }
+  mesh(scene,new THREE.PlaneGeometry(4400,4400),material(0xb6a78f,0,1),x0,y0,-.65).renderOrder=-10;
+  // Fixed vertex budget, independent of field size. Imported, unmeasured terrain is level.
+  const size=config.terrain?.kind==='synthetic-dirt'?350:4400;
+  const segments=size===350?240:1;
+  const terrain=new THREE.PlaneGeometry(size,size,segments,segments);
+  const positions=terrain.attributes.position;
+  const colors=new Float32Array(positions.count*3);
+  const base=new THREE.Color('#c2b396');
+  for(let i=0;i<positions.count;i++) {
+    const x=positions.getX(i)+x0,y=positions.getY(i)+y0;
+    const variation=1+.025*(Math.sin(x*1.3+y*.8)+Math.cos(x*.7-y*1.4));
+    positions.setZ(i,groundHeight(config,x,y)-.008);
+    colors[i*3]=base.r*variation; colors[i*3+1]=base.g*variation; colors[i*3+2]=base.b*variation;
+  }
+  terrain.setAttribute('color',new THREE.BufferAttribute(colors,3));
+  terrain.computeVertexNormals();
+  mesh(scene,terrain,new THREE.MeshStandardMaterial({vertexColors:true,roughness:1}),x0,y0,0);
+  routeRibbon(scene,config);
 }
 
 function buildShed(scene,p) {
@@ -547,7 +599,7 @@ function buildShed(scene,p) {
   for(const y of [-2.7,2.7]) box(group,material(0xd3a357),.22,.22,2.3,3.05,y,1.15);
 }
 
-function mirrorNode(m, cache) {
+function mirrorNode(m, cache,footZ) {
   const group=new THREE.Group();
   group.position.set(m.x,m.y,0);
   const c=Math.cos(m.azimuth),s=Math.sin(m.azimuth),ct=Math.cos(m.tilt),st=Math.sin(m.tilt);
@@ -557,18 +609,22 @@ function mirrorNode(m, cache) {
   panel.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(V(-s,c,0),V(-c*ct,-s*ct,st),V(c*st,s*st,ct)));
   const w=m.width,h=m.height;
   group.add(panel);
-  mesh(panel,cache.unitCube,cache.frame).scale.set(w+.055,h+.055,.10);
-  const face=mesh(panel,cache.unitCube,cache.face,0,0,.065);
+  mesh(panel,cache.unitCube,cache.frame,0,0,-.075).scale.set(w+.055,h+.055,.10);
+  const face=mesh(panel,cache.unitCube,cache.face,0,0,-.0125);
   face.scale.set(w,h,.025);
-  const cols=Math.max(1,Math.round(w/1.5)), rows=Math.max(1,Math.round(h/1.5));
+  const cols=Math.min(50,Math.max(1,m.cols??Math.round(w/1.5))), rows=Math.min(50,Math.max(1,m.rows??Math.round(h/1.5)));
   const joints=[];
-  for(let i=1;i<cols;i++) joints.push(V(-w/2+i*w/cols,-h/2,.081),V(-w/2+i*w/cols,h/2,.081));
-  for(let i=1;i<rows;i++) joints.push(V(-w/2,-h/2+i*h/rows,.081),V(w/2,-h/2+i*h/rows,.081));
+  for(let i=1;i<cols;i++) joints.push(V(-w/2+i*w/cols,-h/2,.008),V(-w/2+i*w/cols,h/2,.008));
+  for(let i=1;i<rows;i++) joints.push(V(-w/2,-h/2+i*h/rows,.008),V(w/2,-h/2+i*h/rows,.008));
   line(panel,joints,cache.joint,true);
-  const pole=mesh(group,cache.post,cache.frame,0,0,Math.max(.02,m.z*.5));
-  pole.scale.set(1,1,Math.max(.04,m.z));
-  const footing=mesh(group,cache.unitCube,cache.foot,0,0,.09);
+  const poleHeight=Math.max(.04,m.z-footZ);
+  const pole=mesh(group,cache.post,cache.frame,0,0,footZ+poleHeight*.5);
+  pole.scale.set(1,1,poleHeight);
+  const footing=mesh(group,cache.unitCube,cache.foot,0,0,footZ+.09);
   footing.scale.set(.67,.67,.18);
+  const washed=new THREE.Group();
+  panel.add(washed);
+  group.userData={washed,face,width:w,height:h};
   return group;
 }
 
@@ -651,15 +707,7 @@ export class YardView {
     }
 
     const x0=this.pose.x,y0=this.pose.y;
-    const plane=mesh(this.scene,new THREE.PlaneGeometry(4400,4400),material(0xa2afae,0,.97),x0,y0,-.012);
-    plane.renderOrder=-10;
-    const grid=new THREE.GridHelper(500,100,0x718281,0x7f9290);
-    grid.rotation.x=Math.PI/2;
-    grid.position.set(x0,y0,.002);
-    grid.material.transparent=true;
-    grid.material.opacity=.48;
-    this.scene.add(grid);
-    routeRibbon(this.scene,this.route,config.road?.width ?? 6);
+    buildGround(this.scene,config,x0,y0);
     // Place the decorative factory shed outside the vehicle inspection sightlines.
     if(config.provenance?.kind==='template') buildShed(this.scene,{x:x0-28,y:y0+24});
     else if(config.dock && Number.isFinite(config.dock.x) && Number.isFinite(config.dock.y)) buildShed(this.scene,config.dock);
@@ -676,7 +724,8 @@ export class YardView {
     const post=new THREE.CylinderGeometry(.115,.14,1,10);
     post.rotateX(Math.PI/2);
     this.mirrorAssets={
-      face:material(0x7da4b3,.38,.25),frame:material(0x66797a,.42),foot:material(0x9b9c91),
+      washedFace:material(0x83c5d8,.52,.19),targetFace:material(0xafb4aa,.26,.44),swath:new THREE.PlaneGeometry(1,1),
+      face:material(0x8e9e9d,.26,.44),frame:material(0x66797a,.42),foot:material(0x9b9c91),
       joint:new THREE.LineBasicMaterial({color:0xbacdd0}), post,unitCube:new THREE.BoxGeometry(1,1,1)
     };
     this.sharedMirrorAssets=new Set(Object.values(this.mirrorAssets));
@@ -698,11 +747,10 @@ export class YardView {
     this.resize();
   }
 
-  setArmPose(mode,extensionM=0) {
-    if(this.armMode===mode && (this.armGeometry?.extensionM ?? 0)===extensionM) return;
-    const g=armPose(this.config.vehicle,mode,extensionM);
+  setArmPose(mode,extensionM=0,aim=null) {
+    const g=armPose(this.config.vehicle,mode,extensionM,aim);
     if(g && this.armMode===mode && this.arm) {
-      if(this.armGeometry.extensionM===g.extensionM) return;
+      if(this.armGeometry.extensionM===g.extensionM && this.armGeometry.axis.z===g.axis.z && this.armGeometry.headYaw===g.headYaw && this.armGeometry.brushCenter.z===g.brushCenter.z) return;
       this.arm.userData.setExtension(g);
     } else {
       if(this.arm) {this.vehicle.remove(this.arm);disposeTree(this.arm);}
@@ -869,7 +917,7 @@ export class YardView {
     this.onPick(null);
   }
 
-  syncMirrors(items) {
+  syncMirrors(items,cleaning) {
     const ids=new Set(items.map(m=>m.id));
     for(const [id,node] of this.mirrors) if(!ids.has(id)) {
       this.mirrorGroup.remove(node);
@@ -877,9 +925,24 @@ export class YardView {
       this.mirrors.delete(id);
     }
     for (const m of items) if(!this.mirrors.has(m.id)) {
-      const node=mirrorNode(m,this.mirrorAssets);
+      const node=mirrorNode(m,this.mirrorAssets,groundHeight(this.config,m.x,m.y)??0);
       this.mirrors.set(m.id,node);
       this.mirrorGroup.add(node);
+    }
+    const visibleCounts=new Map();
+    for(const strip of cleaning?.swaths??[]) {
+      const data=this.mirrors.get(strip.mirrorId)?.userData;
+      if(!data) continue;
+      const i=visibleCounts.get(strip.mirrorId)??0;
+      const piece=data.washed.children[i]??mesh(data.washed,this.mirrorAssets.swath,this.mirrorAssets.washedFace);
+      piece.visible=true;
+      piece.position.set(data.width*((strip.u1+strip.u0)/2-.5),data.height*((strip.v1+strip.v0)/2-.5),.004);
+      piece.scale.set(data.width*(strip.u1-strip.u0),data.height*(strip.v1-strip.v0),1);
+      visibleCounts.set(strip.mirrorId,i+1);
+    }
+    for(const [id,{userData:data}] of this.mirrors) {
+      data.face.material=cleaning?.targetId===id ? this.mirrorAssets.targetFace : this.mirrorAssets.face;
+      for(let i=visibleCounts.get(id)??0;i<data.washed.children.length;i++) data.washed.children[i].visible=false;
     }
   }
 
@@ -937,14 +1000,14 @@ export class YardView {
     }
     this.lastWheelPose={...next};
     this.vehicle.position.set(next.x,next.y,next.z||0);
-    this.vehicle.rotation.z=next.yaw;
+    this.vehicle.rotation.set(next.roll??0,-(next.pitch??0),next.yaw,'ZYX');
     this.ring.position.set(next.x,next.y,next.z||0);
     this.ring.visible=options.showRadius!==false;
     this.frustums.visible=options.showFrustums!==false;
     const enabled=options.sensorMask ?? ((1 << this.config.sensors.length)-1);
     this.frustums.children.forEach((coverage,i)=>{coverage.visible=Boolean(enabled & (1 << i));});
     this.mirrorGroup.visible=options.showMirrors!==false;
-    this.syncMirrors(frame.mirrors);
+    this.syncMirrors(frame.mirrors,options.cleaning);
     this.syncVoxels(frame.cells,options);
     this.updateCamera();
   }

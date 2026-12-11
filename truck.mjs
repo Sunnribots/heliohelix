@@ -3,6 +3,14 @@
 export const TRUCK_SIZE = Object.freeze({length:9.6,width:2.55,height:3.45});
 const rad = degrees => degrees * Math.PI / 180;
 
+// Reference truck coordinates, shared by the rendered front probes and contact sensing.
+export const BOW_TUBE_RADIUS = .047;
+const bowProfile = [[4.44,1.46,.67],[4.45,1.52,.86],[4.44,1.53,1.54],
+  [4.42,1.53,2.38],[4.39,1.53,3.42],[4.34,1.52,3.79],[4.26,1.51,3.98]];
+export function bowTube(side, scale={x:1,y:1,z:1}) {
+  return bowProfile.map(([x,y,z])=>({x:x*scale.x,y:side*y*scale.y,z:z*scale.z}));
+}
+
 function measured(value, keys, label) {
   if (!value || typeof value !== 'object' || !keys.every(k => Number.isFinite(value[k]))) {
     throw Error('车辆'+label+'参数无效');
@@ -19,6 +27,25 @@ export function truckScale(v) {
   return {x:v.length/TRUCK_SIZE.length,y:v.width/TRUCK_SIZE.width,z:v.height/TRUCK_SIZE.height};
 }
 
+// Right-handed vehicle frame. Positive pitch raises the nose, positive roll the left side.
+export function vehicleFrame({yaw=0,pitch=0,roll=0}) {
+  const c=Math.cos(yaw), s=Math.sin(yaw), cp=Math.cos(pitch), sp=Math.sin(pitch);
+  const cr=Math.cos(roll), sr=Math.sin(roll);
+  return {
+    forward:{x:c*cp, y:s*cp, z:sp},
+    left:{x:-s*cr-c*sp*sr, y:c*cr-s*sp*sr, z:cp*sr},
+    up:{x:s*sr-c*sp*cr, y:-c*sr-s*sp*cr, z:cp*cr}
+  };
+}
+
+export function localToWorld(p,pose,{forward,left,up}=vehicleFrame(pose)) {
+  return {
+    x:pose.x+p.x*forward.x+p.y*left.x+p.z*up.x,
+    y:pose.y+p.x*forward.y+p.y*left.y+p.z*up.y,
+    z:(pose.z??0)+p.x*forward.z+p.y*left.z+p.z*up.z
+  };
+}
+
 export function truckSensors(vehicle) {
   const s=truckScale(vehicle);
   const make=(id,label,x,y,z,yaw,pitch,hfov,vfov,range,color) =>
@@ -26,7 +53,9 @@ export function truckSensors(vehicle) {
   return [
     make('forward','前向感知',3.58,0,3.43,0,-7,78,29,16,'#40c5c1'),
     make('left','左弓探障',4.42,1.41,2.38,32,-8,85,35,12,'#e3a95b'),
-    make('right','右弓探障',4.42,-1.41,2.38,-32,-8,85,35,12,'#788fe6')
+    make('right','右弓探障',4.42,-1.41,2.38,-32,-8,85,35,12,'#788fe6'),
+    make('left-work','左侧镜面测距',1.48,1.15,2.50,90,0,126,86,12,'#9576b8'),
+    make('right-work','右侧镜面测距',1.48,-1.15,2.50,-90,0,126,86,12,'#739756')
   ];
 }
 
@@ -55,8 +84,8 @@ export function transportWidth(vehicle,sensors) {
 export function normalizeTruck(v) {
   const s=truckScale(v);
   // Nominal loaded mass and wheel-end drive limits for the configurable truck.
-  const drive={massKg:26000,maxWheelTorqueNm:3200,grip:.65,brakeDecelMps2:2.0,...v.drive};
-  bounds(drive,['massKg','maxWheelTorqueNm','grip','brakeDecelMps2'],'纵向驱动');
+  const drive={massKg:26000,maxWheelTorqueNm:3200,grip:.65,brakeDecelMps2:2.0,minTurnRadiusM:6,...v.drive};
+  bounds(drive,['massKg','maxWheelTorqueNm','grip','brakeDecelMps2','minTurnRadiusM'],'底盘运动');
   v.drive=drive;
   const defaultWheels=[];
   for (const [axle,x] of [3.08,-1.75,-3.17].entries()) {

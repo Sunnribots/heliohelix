@@ -184,3 +184,43 @@ test('fixed arm has no sliding-section registrations and ignores extension comma
   assert.deepEqual(after.cells,before.cells);
   assert.deepEqual(engine.query(0,0,0,0).armParts,['立柱','固定臂架','刷头']);
 });
+
+test('wrist yaw and chassis inclination refresh the registered head and sensor directions',async()=>{
+  const {createDemo}=await import('./scene.mjs');
+  const {localToWorld}=await import('./truck.mjs');
+  const {armPose}=await import('./arm-geometry.mjs');
+  const {vehicle}=createDemo();
+  const engine=new Engine({vehicle,mirrors:[],sensors:[camera('front')]});
+  const armMode='right-low',armExtensionM=.8,aim={panelTilt:1.1,centerZ:2.6};
+  engine.step(pose,{armMode,armExtensionM,armAim:aim});
+  const first=engine.armCache.index;
+  const armAim={...aim,headYaw:.5};
+  engine.step(pose,{armMode,armExtensionM,armAim});
+  assert.notEqual(engine.armCache.index,first);
+  const tilted={...pose,roll:.20,pitch:.25};
+  engine.step(tilted,{armMode,armExtensionM,armAim});
+  const arm=armPose(vehicle,armMode,armExtensionM,armAim);
+  const tip=localToWorld(arm.brushB,tilted);
+  assert.ok(engine.query(tip.x,tip.y,tip.z).armParts.includes('刷头'));
+  const axis=localToWorld({x:15,y:0,z:2},tilted);
+  assert.deepEqual(engine.query(axis.x,axis.y,axis.z).sensorIds,['front']);
+});
+
+test('control observations use the displayed registered leaf, share geometry and evict outside 50 m',()=>{
+  const sensors=[{...camera('narrow'),hfov:.03,vfov:.04,range:10},camera('rear',Math.PI)];
+  // The physical centre sits beyond this narrow sensor's cone; its registered
+  // half-metre leaf touches the sense field. An offset plane in the next leaves does not.
+  const grazed={...panel('grazed',6,.22,2.1),width:.04,height:.04};
+  const missed={...grazed,id:'missed',y:1.22};
+  const far={...grazed,id:'far',x:51,get width(){throw Error('unloaded geometry read');}};
+  const engine=new Engine({mirrors:[grazed,missed,far],sensors});
+  const objects=[grazed,missed,far];
+  assert.deepEqual(engine.observer.sense(pose,objects,1),[grazed]);
+  const frame=engine.step(pose,{sensorMask:1});
+  assert.equal(engine.active.get('grazed')[16],engine.observer.leaves.get('grazed'));
+  const registered=new Set(frame.cells.filter(c=>c.mask&&c.mirrorCount).flatMap(c=>engine.queryKey(c.key).mirrorIds));
+  assert.deepEqual([...registered],['grazed']);
+  assert.deepEqual(engine.observer.sense(pose,objects,2),[]);
+  engine.observer.sense({...pose,x:-60},objects,1);
+  assert.equal(engine.observer.leaves.size,0);
+});

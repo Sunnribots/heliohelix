@@ -71,7 +71,7 @@ function shifted(p, axis, distance) {
   return point(p.x + distance*axis.x, p.y + distance*axis.y, p.z + distance*axis.z);
 }
 
-export function armPose(vehicle, mode = 'stowed', extensionM = 0) {
+export function armPose(vehicle, mode = 'stowed', extensionM = 0, aim = null) {
   if (!ARM_MODES.includes(mode)) throw new Error('未知机械臂工位：' + mode);
   const arm = normalizeArm(vehicle.arm);
   if (!arm) return null;
@@ -80,7 +80,7 @@ export function armPose(vehicle, mode = 'stowed', extensionM = 0) {
   const pinDistanceM = arm.pinLength+extensionM;
   const base = point(arm.mountX,arm.mountY,arm.mountZ);
   const shoulder = point(base.x + arm.shoulderForward,base.y,arm.shoulderZ);
-  let wrist, brushMount, axis, pitch, yaw;
+  let wrist, brushMount, axis, pitch, yaw,headYaw=0;
   if (mode === 'stowed') {
     pitch = arm.stowPitch;
     yaw = Math.PI;
@@ -91,12 +91,21 @@ export function armPose(vehicle, mode = 'stowed', extensionM = 0) {
     brushMount = shifted(wrist,point(-axis.z,0,axis.x),arm.wristOffset);
   } else {
     const side = mode.startsWith('left') ? 1 : -1;
-    const z = mode.endsWith('high') ? arm.highCenterZ : arm.lowCenterZ;
+    const requestedTilt = aim?.panelTilt ?? arm.panelTilt;
+    const z = aim?.centerZ ?? (mode.endsWith('high') ? arm.highCenterZ : arm.lowCenterZ);
+    if (![requestedTilt,z,aim?.headYaw??0].every(Number.isFinite)) throw Error('刷头姿态设定需为有限值');
+    const panelTilt = Math.max(0,Math.min(Math.PI/2,requestedTilt));
     // The wrist supports the head off-centre. Solve the pin position from the
     // target brush-band centre, the axial offset and one panel-normal offset.
-    const normal = point(0,side * Math.sin(arm.panelTilt),-Math.cos(arm.panelTilt));
-    axis = point(0,side * Math.cos(arm.panelTilt),Math.sin(arm.panelTilt));
-    const dz = z - axis.z * arm.mountLead - normal.z * arm.wristOffset - shoulder.z;
+    // Provisional +/-35 degree wrist-yaw stops for the interaction bench.
+    headYaw=Math.max(-rad(35),Math.min(rad(35),aim?.headYaw??0));
+    const nx=-side*Math.sin(headYaw),ny=side*Math.cos(headYaw);
+    const normal = point(nx*Math.sin(panelTilt),ny*Math.sin(panelTilt),-Math.cos(panelTilt));
+    axis = point(nx*Math.cos(panelTilt),ny*Math.cos(panelTilt),Math.sin(panelTilt));
+    const minCenter = arm.guardLength/2*axis.z + 2.3*arm.brushDiameter/2;
+    const targetZ = aim ? Math.max(minCenter,z) : z;
+    const reachZ = targetZ - axis.z * arm.mountLead - normal.z * arm.wristOffset - shoulder.z;
+    const dz = Math.max(-pinDistanceM, Math.min(pinDistanceM, reachZ));
     pitch = Math.asin(dz / pinDistanceM);
     yaw = side * Math.PI / 2;
     wrist = point(shoulder.x,shoulder.y + side * Math.cos(pitch) * pinDistanceM,shoulder.z + dz);
@@ -117,7 +126,7 @@ export function armPose(vehicle, mode = 'stowed', extensionM = 0) {
   // These capsule bounds cover the pan, folded cheeks, spray bar and the outboard motor.
   const shellA = shifted(brushCenter,axis,-arm.guardLength/2), shellB = shifted(brushCenter,axis,arm.guardLength/2);
   const guardA = shifted(shellA,inward,.60*brushRadius), guardB = shifted(shellB,inward,.60*brushRadius);
-  return {mode,base,shoulder,sleeveEnd,wrist,brushMount,brushCenter,axis,pitch,yaw,inward,shellA,shellB,
+  return {mode,base,shoulder,sleeveEnd,wrist,brushMount,brushCenter,axis,pitch,yaw,headYaw,inward,shellA,shellB,
     extensionM,strokeM:arm.strokeM,pinDistanceM,innerBoomRadius:.75*arm.boomRadius,
     brushLength:arm.brushLength,guardLength:arm.guardLength,headLength:arm.headLength,
     mastRadius:arm.mastRadius, boomRadius:arm.boomRadius, wristRadius:arm.wristRadius,

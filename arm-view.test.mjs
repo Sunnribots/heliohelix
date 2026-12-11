@@ -19,7 +19,8 @@ test('the fixed sleeve, sliding stock and tool keep their geometry and follow th
     const innerTip=new Vector3(stock.geometry.parameters.width/2,0,0);
     const mouth=new Vector3(sleeve.geometry.parameters.width/2,0,0);
     for(const extension of [.72,config.vehicle.arm.strokeM,0]) {
-      view.setArmPose(mode,extension);
+      const aim=mode==='stowed' ? null : {panelTilt:1.2+extension*.07,centerZ:2.55,headYaw:extension*.3};
+      view.setArmPose(mode,extension,aim);
       assert.equal(view.arm,arm);
       assert.equal(arm.getObjectByName('cleaning-head'),head);
       assert.equal(arm.getObjectByName('sliding-boom'),stock);
@@ -27,7 +28,8 @@ test('the fixed sleeve, sliding stock and tool keep their geometry and follow th
       const g=view.armGeometry;
       assert.ok(stock.localToWorld(innerTip.clone()).distanceTo(point(g.wrist))<1e-7);
       assert.ok(sleeve.localToWorld(mouth.clone()).distanceTo(point(g.sleeveEnd))<1e-7);
-      assert.ok(head.localToWorld(point(home.brushCenter)).distanceTo(point(g.brushCenter))<1e-7);
+      for(const pin of ['brushCenter','brushA','brushB','guardA','guardB','motorEnd'])
+        assert.ok(head.localToWorld(point(home[pin])).distanceTo(point(g[pin]))<1e-7);
     }
   }
 });
