@@ -31,6 +31,9 @@ const definitions = {
     ['actual','实际伸出量',({state,arm})=>metres(state?.armExtensionM??arm?.extensionM)],
     ['velocity','伸缩速度',({state})=>Number.isFinite(state?.armExtensionVelocityMps)?state.armExtensionVelocityMps.toFixed(2)+' m/s':'—'],
     ['deployment','展开进度',({state})=>percent(state?.armDeployment)],
+    ['transfer','同侧接续',({state})=>state?.transfer?state.transfer.fromId+' → '+state.transfer.toId:(state?.transferCount??0)+' 次已完成'],
+    ['retained','转场保留伸出量',({state})=>metres(state?.transfer?.holdExtensionM)],
+    ['clearance','转场净空 / 下限',({state})=>state?.transfer?mm(state.transfer.clearanceM)+' / '+mm(state.transfer.minClearanceM):'—'],
     ['mode','作业侧位',({state,arm})=>modes[state?.armMode??arm?.mode]??'—']
   ],
   armParallel: [

@@ -234,16 +234,27 @@ export function createDemo(format='large',workSections=[{id:'yard-aisle',fromM:0
   const route = [{x: -48, y: 0}, {x: -8, y: 0}, {x: 32, y: 0}, {x: 58, y: 3}, {x: 90, y: 3}, {x: 117.5, y: -2}];
   validateWorkSections(workSections,route);
   const mirrors = [];
-  for (let i = 0; i < 8; i++) {
-    const stationM=i*22+7, pos=routePose(route,stationM);
+  const firstStationM=7, spacingM=16, mirrorCount=10;
+  const bendStartM=routeLength(route.slice(0,3));
+  for (let i=0;i<mirrorCount;i++) {
+    const stationM=firstStationM+i*spacingM, pos=routePose(route,stationM);
     const section=workSections.findLast(row=>row.fromM<=stationM);
     const side=section.mirrorSide==='left'?1:-1;
     const heading = pos.yaw + side * Math.PI / 2;
-    // Leave room for the folded arm to deploy before normal approach to the glass.
-    const lateral=i===0?4.45:5.25+(i%3)*.45;
+    const previous=mirrors.at(-1);
+    let lateral=5.25+(i%3)*.45, tiltDeg=[62,69,55][i%3];
+    if(previous?.workSection!==section.id) {
+      // Short run-in at a section entrance, including after a side change.
+      lateral=4.45;
+      tiltDeg=80;
+    } else if(previous.stationM<bendStartM && stationM>=bendStartM) {
+      // At the first bend the truck is still turning towards the wash line.
+      lateral=5.50;
+      tiltDeg=65;
+    }
     mirrors.push({id: 'HX-M' + String(i+1).padStart(2, '0'), ...mirrorTemplate,...mirrorShape,workSection:section.id,stationM,
       x: pos.x + lateral * Math.cos(heading), y: pos.y + lateral * Math.sin(heading),
-      azimuth: heading + Math.PI, tilt: radians(i === 0 ? 80 : [62,69,55][i%3])});
+      azimuth: heading + Math.PI, tilt: radians(tiltDeg)});
   }
   const vehicle=checkedVehicle({arm:{brushFit:{mirrorId:mirrors[0].id,edgeMarginM:.10}}},{},mirrors);
   const sensors=checkedSensors(truckSensors(vehicle));

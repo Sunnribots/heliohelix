@@ -1,4 +1,4 @@
-import {armPose} from './arm-geometry.mjs';
+import {armPose,armCapsules} from './arm-geometry.mjs';
 import {localToWorld,vehicleFrame} from './truck.mjs';
 
 /** World axes are east/forward X, left Y, up Z, all distances in metres. */
@@ -181,16 +181,7 @@ function armRegistration(arm, pose) {
     return [x,y,z];
   };
   const index = levels();
-  const segments = [
-    [arm.base,arm.shoulder,arm.mastRadius,1],
-    [arm.shoulder,arm.sleeveEnd,arm.boomRadius,2],
-    [arm.wrist,arm.brushMount,arm.wristRadius,2],
-    [arm.brushA,arm.brushB,arm.brushRadius,4],
-    [arm.guardA,arm.guardB,arm.guardRadius,4],
-    [arm.shellB,arm.motorEnd,arm.brushRadius*.86,4]
-  ];
-  if (arm.strokeM > 0) segments.push([arm.sleeveEnd,arm.wrist,arm.innerBoomRadius,8]);
-  for (const [a,b,radius,bit] of segments) {
+  for (const [a,b,radius,bit] of armCapsules(arm)) {
     const start = world(a), end = world(b), delta = minus(end,start);
     if (!(Number.isFinite(radius) && radius > 0)) throw new RangeError('机械臂登记半径无效');
     // Visit only octants intersected by this part's swept interval.

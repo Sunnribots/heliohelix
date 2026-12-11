@@ -214,13 +214,27 @@ async function runWash(page,ids,goal) {
   const samples=await page.evaluateHandle(()=>{
     const card=document.querySelector('[data-module="telescope"]');
     const sample=key=>card.querySelector('[data-metric="'+key+'"]').textContent.trim();
-    const history={commands:new Set(),positions:new Set(),deployments:new Set(),velocity:false,lag:false};
+    const history={commands:new Set(),positions:new Set(),deployments:new Set(),velocity:false,lag:false,
+      carryDistanceM:0,carrySamples:0,previousCarry:null};
     const capture=()=>{
       if(!card.isConnected)return;
       for(const [set,key] of [[history.commands,'target'],[history.positions,'actual'],[history.deployments,'deployment']])set.add(sample(key));
       if(Math.abs(parseFloat(sample('target'))-parseFloat(sample('actual')))>.005)history.lag=true;
       const match=sample('velocity').match(/[-+−]?\d+(?:\.\d+)?/);
       if(match && Math.abs(Number(match[0].replace('−','-')))>0)history.velocity=true;
+      // Count physical travel only after the first mirror has been completed
+      // and before the next mirror starts accumulating a new washed area.
+      const between=document.querySelector('#trialCompleted').title==='HX-M01';
+      const area=document.querySelector('#trialArea').textContent.match(/累计\s*([\d.]+)/)?.[1];
+      const meters=parseFloat(document.querySelector('[data-module="navigation"] [data-metric="meters"]').textContent);
+      const clearance=parseFloat(sample('clearance'));
+      const pose=between && area && parseFloat(sample('deployment'))>=95 && clearance>0
+        ? {area,meters} : null;
+      if(pose && history.previousCarry && pose.area===history.previousCarry.area) {
+        const travelled=pose.meters-history.previousCarry.meters;
+        if(travelled>0){history.carryDistanceM+=travelled;history.carrySamples++;}
+      }
+      history.previousCarry=pose;
     };
     capture();
     const observer=new MutationObserver(capture);
@@ -244,15 +258,17 @@ async function runWash(page,ids,goal) {
     assert.equal(await page.$eval('#trialTime',el=>el.textContent),paused);
     const completed=await page.$eval('#trialCompleted',el=>el.title.split('、').filter(Boolean));
     assert.ok(completed.length>=goal && new Set(completed).size===completed.length,JSON.stringify(completed));
-    const trace=await samples.evaluate(({history})=>({commands:[...history.commands],positions:[...history.positions],deployments:[...history.deployments],moving:history.velocity,lag:history.lag}));
+    const trace=await samples.evaluate(({history})=>({commands:[...history.commands],positions:[...history.positions],deployments:[...history.deployments],moving:history.velocity,lag:history.lag,carryDistanceM:history.carryDistanceM,carrySamples:history.carrySamples}));
     assert.ok(trace.commands.length>1 && trace.positions.length>1 && trace.deployments.length>1 && trace.moving && trace.lag,
       'The controller must visibly command and advance the arm: '+JSON.stringify(trace));
+    if(goal>=2)assert.ok(trace.carrySamples>0 && trace.carryDistanceM>1,
+      'No measured travel with a deployed arm and positive clearance after HX-M01: '+JSON.stringify(trace));
     const counts=await page.$$eval(cardSelector,nodes=>nodes.map(node=>node.querySelector('[data-count]').textContent));
     assert.ok(counts.every(value=>Number((value.match(/[\d,，]+/)?.[0]??'0').replace(/[,，]/g,''))>0),JSON.stringify(counts));
     await verifyLocked(page,ids);
     await page.click('#trialReset');
     await verifyLocked(page,ids);
-    return {paused,completed,telescopeStates:[trace.commands.length,trace.positions.length,trace.deployments.length]};
+    return {paused,completed,carryDistanceM:trace.carryDistanceM,telescopeStates:[trace.commands.length,trace.positions.length,trace.deployments.length]};
   } finally {
     await samples.evaluate(({observer})=>observer.disconnect());
     await samples.dispose();
@@ -320,7 +336,10 @@ async function exerciseConsole(page,temp,responses) {
   await unload(page);
 
   await selectModel(page,'factory-side-change');
-  await page.waitForFunction(()=>document.querySelector('#mirrorFit').textContent.includes('80 m 起在左侧作业'));
+  await page.waitForFunction(()=>{
+    const text=document.querySelector('#mirrorFit').textContent;
+    return text.includes('80 m 起在左侧作业') && text.includes('10 面镜') && text.includes('16 m');
+  });
   await choose(page,[]);
   await load(page,[]);
   assert.ok(!await visible(page,'#trialRun') || await page.$eval('#trialRun',el=>el.disabled));

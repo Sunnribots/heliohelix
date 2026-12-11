@@ -25,7 +25,8 @@ export const ARM_SERVO_DEFAULTS=Object.freeze({
   slideMassKg:240,slideStiffnessNpm:1100,slideDampingNsPm:1030,
   maxSlideForceN:120,maxSlideSpeedMps:.38,contactSpeedMps:.075,
   slewInertiaKgM2:1200,slewStiffnessNmPerRad:3600,slewDampingNmsPerRad:4150,
-  maxSlewTorqueNm:450,maxSlewRateRadS:.42,approachGapM:.14,contactHoldS:.6
+  maxSlewTorqueNm:450,maxSlewRateRadS:.42,approachGapM:.14,contactHoldS:.6,
+  transferMaxSpacingM:18,transferClearanceM:.08,transferMaxSpeedMps:.65
 });
 
 export function normalizeArm(overrides) {
@@ -165,4 +166,18 @@ export function armPose(vehicle, mode = 'stowed', extensionM = 0, aim = null) {
     mastRadius:arm.mastRadius, boomRadius:arm.boomRadius, wristRadius:arm.wristRadius,
     brushA,brushB,brushRadius,guardA,guardB,guardRadius:2.3*brushRadius,
     motorEnd:shifted(shellB,axis,arm.headLength-arm.guardLength)};
+}
+
+// Vehicle-frame capsule endpoints, radius and OctoMap registration bit.
+export function armCapsules(arm) {
+  const segments = [
+    [arm.base,arm.shoulder,arm.mastRadius,1],
+    [arm.shoulder,arm.sleeveEnd,arm.boomRadius,2],
+    [arm.wrist,arm.brushMount,arm.wristRadius,2],
+    [arm.brushA,arm.brushB,arm.brushRadius,4],
+    [arm.guardA,arm.guardB,arm.guardRadius,4],
+    [arm.shellB,arm.motorEnd,arm.brushRadius*.86,4]
+  ];
+  if (arm.strokeM > 0) segments.push([arm.sleeveEnd,arm.wrist,arm.innerBoomRadius,8]);
+  return segments;
 }

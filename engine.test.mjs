@@ -22,6 +22,23 @@ test('50 metres inclusive, correct circle in negative coordinates, immediate unl
   assert.equal(e.query(-50,0,2).mirrorCount, 0);
 });
 
+test('ten-mirror yard admits only nearby surfaces while driving between work sections',async()=>{
+  const {createDemo,routePose,routeLength}=await import('./scene.mjs');
+  const {mirrors,route}=createDemo('large',[
+    {id:'first',fromM:0,mirrorSide:'right'},{id:'second',fromM:80,mirrorSide:'left'}
+  ]);
+  const e=new Engine({mirrors,sensors:[]});
+  const check=(station,ids,added,removed)=>{
+    const sample=e.step(routePose(route,station));
+    assert.deepEqual(sample.mirrors.map(m=>m.id).sort(),ids);
+    assert.equal(sample.stats.added,added);
+    assert.equal(sample.stats.removed,removed);
+  };
+  check(0,['HX-M01','HX-M02','HX-M03'],3,0);
+  check(80,['HX-M03','HX-M04','HX-M05','HX-M06','HX-M07','HX-M08'],5,2);
+  check(routeLength(route),['HX-M08','HX-M09','HX-M10'],2,5);
+});
+
 test('far metadata does not materialize until admitted; all in range are loaded', () => {
   const near = Array.from({length:24}, (_,i) => panel(i,2,i-12));
   const far = {...panel('far',100,100), get width() { throw Error('far geometry fetched'); }};

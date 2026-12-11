@@ -23,14 +23,15 @@ function snapshot() {
   };
 }
 
-test('factory route starts in a local, overlapping, sparsely populated mirror sector', () => {
+test('factory route has ten mirror stations with local neighbourhoods at both ends', () => {
   const a = createDemo(), b = createDemo();
   assert.equal(a.sensors.length, 5);
   assert.equal(a.provenance.kind, 'template');
   const activeAt = pose => a.mirrors.filter(m => Math.hypot(m.x-pose.x,m.y-pose.y) <= 50);
   const start = activeAt(routePose(a.route, 0)), finish = activeAt(routePose(a.route, routeLength(a.route)));
-  assert.ok(start.length >= 2 && start.length < a.mirrors.length);
-  assert.ok(finish.length >= 2);
+  assert.deepEqual(a.mirrors.map(m=>m.stationM),[7,23,39,55,71,87,103,119,135,151]);
+  assert.deepEqual(start.map(m=>m.id),['HX-M01','HX-M02','HX-M03']);
+  assert.deepEqual(finish.map(m=>m.id),['HX-M08','HX-M09','HX-M10']);
   assert.ok(start.every(m => !finish.includes(m)));
   a.sensors[0].range = 5;
   assert.equal(b.sensors[0].range, 16);
@@ -148,6 +149,20 @@ test('survey height grid interpolates local metres and keeps gaps and exterior s
   assert.throws(()=>importScene({...data,terrain:{...grid,heights:[[1,2],[1]]}}),/高程网格/);
 });
 
+test('factory mirror layout provides separate poses for the first bend and a section entrance',()=>{
+  const split=[{id:'inner',fromM:0,mirrorSide:'right'},{id:'outer',fromM:80,mirrorSide:'left'}];
+  for(const size of ['large','small']) {
+    for(const [sections,lateral,tilt] of [[undefined,5.50,65],[split,4.45,80]]) {
+      const scene=createDemo(size,sections);
+      const m=scene.mirrors.find(mirror=>mirror.id==='HX-M06');
+      assert.equal(m.stationM,87);
+      const p=routePose(scene.route,m.stationM);
+      assert.ok(Math.abs(Math.hypot(m.x-p.x,m.y-p.y)-lateral)<1e-8);
+      assert.ok(Math.abs(m.tilt-tilt*Math.PI/180)<1e-8);
+    }
+  }
+});
+
 test('factory mirrors keep one working side per declared section, relative to the local tangent',()=>{
   const sections=[{id:'inner',fromM:0,mirrorSide:'right'},{id:'outer',fromM:80,mirrorSide:'left'}];
   const side=(scene,m)=>{
@@ -155,8 +170,13 @@ test('factory mirrors keep one working side per declared section, relative to th
     return Math.sign(-(m.x-p.x)*Math.sin(p.yaw)+(m.y-p.y)*Math.cos(p.yaw));
   };
   const single=createDemo(), switched=importScene({template:'factory',workSections:sections});
-  assert.deepEqual(single.mirrors.map(m=>side(single,m)),Array(8).fill(-1));
-  assert.deepEqual(switched.mirrors.map(m=>side(switched,m)),[-1,-1,-1,-1,1,1,1,1]);
+  assert.deepEqual(single.mirrors.map(m=>side(single,m)),Array(10).fill(-1));
+  assert.deepEqual(switched.mirrors.map(m=>side(switched,m)),[-1,-1,-1,-1,-1,1,1,1,1,1]);
+  for(const m of [switched.mirrors[0],switched.mirrors[5]]) {
+    const p=routePose(switched.route,m.stationM);
+    assert.ok(Math.abs(Math.hypot(m.x-p.x,m.y-p.y)-4.45)<1e-8);
+    assert.ok(Math.abs(m.tilt-80*Math.PI/180)<1e-8);
+  }
   assert.deepEqual(importScene(switched).road.workSections,sections);
   assert.throws(()=>createDemo('large',sections.slice(1)));
   assert.throws(()=>importScene({...single,road:{workSections:'inner'}}),/作业环段/);

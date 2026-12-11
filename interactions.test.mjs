@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {CleaningTrial,INTERACTIONS} from './interactions.mjs';
-import {createDemo} from './scene.mjs';
+import {createDemo,importScene} from './scene.mjs';
 import {Engine} from './engine.mjs';
+import {armPose} from './arm-geometry.mjs';
+import {localToWorld} from './truck.mjs';
 
 const all=INTERACTIONS.map(s=>s.id);
 function advance(trial,engine,n,mask) {
@@ -35,6 +37,7 @@ for(const format of ['large','small'])test('完整接触、收臂及跨镜交接
   }
   assert.equal(last.phase,'本段镜面已洗完',JSON.stringify(last));
   assert.equal(last.armMode,'stowed');
+  assert.equal(last.transferCount,9,'十面同侧镜之间应连续完成九次带臂换镜');
   assert.ok(sawApproach && sawContact && retracting);
   assert.deepEqual([...visited].sort(),scene.mirrors.map(m=>m.id).sort());
   assert.equal(last.completedIds.length,scene.mirrors.length);
@@ -186,14 +189,158 @@ test('brush settles after inertial deployment and creep before a moving cleaning
   assert.ok(firstPaint && slewing && lagged && creeping && stable);
 });
 
-test('both working sides are reachable across an explicit change of section',()=>{
-  const scene=createDemo('large',[{id:'a',fromM:0,mirrorSide:'right'},{id:'b',fromM:80,mirrorSide:'left'}]);
-  const engine=new Engine(scene),trial=new CleaningTrial(scene,all),sides=new Map();
-  let s=trial.snapshot();
-  for(let i=0;i<7000&&!s.done;i++) {
-    s=advance(trial,engine,1);
-    if(s.armMotionPhase==='稳定刷洗')sides.set(s.targetId,s.armMode);
+// Independently bound clearance to the finite reflective rectangle. Distance
+// to a rectangle changes by at most the distance travelled along the brush
+// axis, so subtracting half the sample spacing gives a conservative bound.
+function brushClearance(vehicle,state,mirror) {
+  const g=armPose(vehicle,state.armMode,state.armExtensionM,state.armControl);
+  const a=localToWorld(g.brushA,state.pose), b=localToWorld(g.brushB,state.pose);
+  const c=Math.cos(mirror.azimuth), s=Math.sin(mirror.azimuth);
+  const h=Math.cos(mirror.tilt), v=Math.sin(mirror.tilt);
+  const samples=Math.ceil(g.brushLength/.025);
+  let nearest=Infinity;
+  for(let i=0;i<=samples;i++) {
+    const t=i/samples;
+    const dx=a.x+(b.x-a.x)*t-mirror.x,dy=a.y+(b.y-a.y)*t-mirror.y,dz=a.z+(b.z-a.z)*t-mirror.z;
+    const horizontal=c*dx+s*dy;
+    const u=-s*dx+c*dy, height=-h*horizontal+v*dz, normal=v*horizontal+h*dz;
+    const du=Math.max(0,Math.abs(u)-mirror.width/2);
+    const dv=Math.max(0,Math.abs(height)-mirror.height/2);
+    nearest=Math.min(nearest,Math.hypot(du,dv,normal));
   }
-  assert.equal(s.completedIds.length,8);
-  for(const m of scene.mirrors)assert.equal(sides.get(m.id),m.workSection==='a'?'right-low':'left-low');
+  return nearest-g.brushRadius-g.brushLength/(2*samples);
+}
+
+test('同段五镜连续带净空换镜；跨段换侧和末镜完全收臂',()=>{
+  const scene=createDemo('large',[{id:'a',fromM:0,mirrorSide:'right'},{id:'b',fromM:80,mirrorSide:'left'}]);
+  const engine=new Engine(scene),trial=new CleaningTrial(scene,all);
+  const mirrors=scene.mirrors,byId=new Map(mirrors.map(m=>[m.id,m]));
+  assert.deepEqual(mirrors.map(m=>m.stationM),[7,23,39,55,71,87,103,119,135,151]);
+  assert.deepEqual(mirrors.map(m=>m.workSection),['a','a','a','a','a','b','b','b','b','b']);
+  const pairs=mirrors.slice(1).flatMap((m,i)=>m.workSection===mirrors[i].workSection?[[mirrors[i].id,m.id]]:[]);
+  const movingPairs=new Map(),washing=new Map();
+  let parkedBetweenSides=false,previous=trial.snapshot();
+  for(let i=0;i<9000 && !previous.done;i++) {
+    const current=advance(trial,engine,1);
+    const travel=Math.hypot(current.pose.x-previous.pose.x,current.pose.y-previous.pose.y);
+    if(current.completedIds.length===5 && current.armMode==='stowed' && current.armDeployment<1e-6 &&
+        current.armExtensionM<1e-6)parkedBetweenSides=true;
+    if(current.cleanedAreaM2>previous.cleanedAreaM2+1e-8) {
+      const m=byId.get(current.observedId);
+      assert.ok(m,'覆盖必须来自当前感知到的镜面');
+      assert.equal(current.armMode,m.workSection==='a'?'right-low':'left-low');
+      if(m.workSection==='b')assert.ok(parkedBetweenSides,'开始左侧作业前需完成收纳');
+      washing.set(m.id,(washing.get(m.id)??0)+current.cleanedAreaM2-previous.cleanedAreaM2);
+    }
+    const handoff=current.transfer;
+    if(handoff?.stage==='travel' && travel>1e-6) {
+      const from=byId.get(handoff.fromId),to=byId.get(handoff.toId);
+      assert.ok(from && to && current.completedIds.includes(from.id));
+      assert.equal(mirrors.indexOf(to),mirrors.indexOf(from)+1);
+      assert.equal(to.workSection,from.workSection);
+      assert.ok(current.armDeployment>.95 && current.armMode!=='stowed','在镜间保持侧向展开');
+      assert.ok(Math.abs(current.armExtensionM-handoff.holdExtensionM)<.025,'车走时主臂达到保持行程');
+      assert.ok(handoff.clearanceM>0 && handoff.clearanceM+1e-6>=handoff.minClearanceM,'接续净空须满足控制器设定');
+      for(const mirror of [from,to]) {
+        assert.ok(brushClearance(scene.vehicle,current,mirror)>0,'滚刷与镜面实体之间应有净空 '+mirror.id);
+      }
+      assert.ok(Math.abs(current.cleanedAreaM2-previous.cleanedAreaM2)<1e-8,'过渡途中不能计入刷洗面积');
+      const key=from.id+'→'+to.id;
+      movingPairs.set(key,(movingPairs.get(key)??0)+travel);
+    }
+    previous=current;
+  }
+  assert.equal(previous.done,true,previous.phase);
+  assert.deepEqual(previous.completedIds,mirrors.map(m=>m.id));
+  assert.equal(previous.transferCount,pairs.length);
+  for(const [from,to] of pairs)assert.ok(movingPairs.get(from+'→'+to)>1,'缺少实际带净空驶往下一面的过程 '+from+'→'+to);
+  for(const m of mirrors)assert.ok(Math.abs((washing.get(m.id)??0)-m.width*m.height)<1e-6,'镜面未重新完成实际接触覆盖 '+m.id);
+  assert.ok(parkedBetweenSides);
+  assert.equal(previous.armMode,'stowed');
+  assert.equal(previous.armDeployment,0);assert.equal(previous.armExtensionM,0);
+});
+
+test('同侧接续途中目标失去观测时停车收臂，恢复感知后重新刷洗',()=>{
+  const scene=createDemo();
+  scene.mirrors=scene.mirrors.slice(0,2);
+  const engine=new Engine(scene),trial=new CleaningTrial(scene,all);
+  let state=trial.snapshot();
+  for(let i=0;i<2400;i++) {
+    const previous=state;
+    state=advance(trial,engine,1);
+    if(state.transfer?.stage==='travel' && Math.hypot(state.pose.x-previous.pose.x,state.pose.y-previous.pose.y)>.005)break;
+  }
+  assert.equal(state.transfer?.stage,'travel','应在两镜之间行驶后注入观测丢失');
+  assert.deepEqual(state.completedIds,[scene.mirrors[0].id]);
+  const start={...state.pose},areaAtLoss=state.cleanedAreaM2;
+  for(let i=0;i<450;i++) {
+    state=advance(trial,engine,1,0);
+    assert.ok(Math.hypot(state.pose.x-start.x,state.pose.y-start.y)<1e-5,'目标丢失后停车');
+    assert.equal(state.cleanedAreaM2,areaAtLoss,'丢失目标时不得增加覆盖');
+    if(state.armMode==='stowed' && state.armDeployment===0 && state.armExtensionM===0)break;
+  }
+  assert.equal(state.armMode,'stowed');assert.equal(state.armDeployment,0);assert.equal(state.armExtensionM,0);
+  assert.equal(state.done,false);
+  state=advance(trial,engine,2200);
+  assert.equal(state.done,true,state.phase);
+  assert.deepEqual(state.completedIds,scene.mirrors.map(m=>m.id));
+  assert.ok(Math.abs(state.cleanedAreaM2-scene.mirrors.reduce((area,m)=>area+m.width*m.height,0))<1e-6);
+});
+
+for(const [name,limits] of [
+  ['超过接续间距',{transferMaxSpacingM:12}],
+  ['转场净空不足',{transferClearanceM:2}]
+])test(name+'的可见邻镜在收纳后单独进场',()=>{
+  const scene=createDemo();
+  scene.mirrors=scene.mirrors.slice(0,2);
+  Object.assign(scene.vehicle.arm.servo,limits);
+  const engine=new Engine(scene),trial=new CleaningTrial(scene,all);
+  let state=trial.snapshot(),parked=false;
+  for(let i=0;i<2600 && !state.done;i++) {
+    state=advance(trial,engine,1);
+    assert.equal(state.transfer,null);
+    if(state.completedIds.length===1 && state.armMode==='stowed' && state.armExtensionM===0 && state.armDeployment===0)parked=true;
+    if(state.completedIds.length===2)assert.ok(parked);
+  }
+  assert.ok(state.done);
+  assert.deepEqual(state.completedIds,scene.mirrors.map(m=>m.id));
+  assert.equal(state.transferCount,0);
+});
+
+for(const sameRoad of [true,false])test(sameRoad
+  ?'无段号和里程的 SOSSIM 镜面可按道路投影接续，只启用感知靠镜和伸缩'
+  :'导入镜面引用另一条道路时不能持臂接续',()=>{
+  const first=createDemo().mirrors[0];
+  const road={id:'road-001',key:'wash-A',site_id:'field',role:'aisle',width_m:14,
+    points:[{x:500,y:300},{x:550,y:300}]};
+  const mirrors=[7,23].map((station,i)=>({id:'import-'+i,site_id:road.site_id,
+    road:i===0 || sameRoad?road.key:'wash-B',x:500+station,y:300+first.y,z:first.z,
+    width:first.width,height:first.height,azimuth:first.azimuth,tilt:80*Math.PI/180}));
+  const scene=importScene({geometry:{roads:[road],mirrors}},{
+    roadId:road.id,vehicle:{arm:{brushFit:{mirrorId:mirrors[0].id,edgeMarginM:.1}}}
+  });
+  assert.equal(scene.provenance.kind,'sossim');
+  assert.ok(scene.mirrors.every(m=>m.stationM===undefined && m.workSection===undefined));
+  const enabled=['nextMirror','currentMirror','telescope'];
+  const trial=new CleaningTrial(scene,enabled),engine=new Engine(scene);
+  let state=trial.snapshot(),heldDistance=0,parked=false;
+  for(let i=0;i<2400 && !state.done;i++) {
+    const previous=state;
+    state=advance(trial,engine,1);
+    if(!sameRoad)assert.equal(state.transfer,null);
+    if(state.completedIds.length===1 && state.armMode==='stowed' &&
+        state.armDeployment===0 && state.armExtensionM===0)parked=true;
+    if(state.transfer?.stage==='travel' && state.armDeployment>.95 && state.armExtensionM>0) {
+      assert.ok(state.transfer.clearanceM>=state.transfer.minClearanceM);
+      assert.deepEqual(state.completedIds,[mirrors[0].id]);
+      heldDistance+=Math.hypot(state.pose.x-previous.pose.x,state.pose.y-previous.pose.y);
+    }
+  }
+  assert.deepEqual(Object.keys(state.counts).sort(),[...enabled].sort());
+  assert.ok(state.done,state.phase);
+  assert.deepEqual(state.completedIds,mirrors.map(m=>m.id));
+  assert.ok(Math.abs(state.cleanedAreaM2-2*first.width*first.height)<1e-6);
+  assert.equal(state.transferCount,sameRoad?1:0);
+  if(sameRoad)assert.ok(heldDistance>1,'两面无里程标记的镜子之间应实际保持展开行驶');
+  assert.equal(parked,!sameRoad);
 });
