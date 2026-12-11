@@ -39,3 +39,9 @@ OctoMap 1.10.0 的官方 OcTree 以 WebAssembly 存储 0.5 m 镜面占据。语�
 部署脚本 deploy/publish.py 接受已验收的源码目录、冻结切片文件和 Git 提交号。发布到独立路径，重载 Nginx，沿用 MFOSOSS 登录及德令哈场区权限。release 中 web 与 private 分开存放。发布后通过生产 HTTPS 入口核对版本与访问控制。
 
 vendor/octomap.wasm、three.js 和中文字体可离线加载。native/build-wasm.sh 使用 WASI SDK 25 和 OctoMap 1.10.0 的源码目录构建占据内核；对应许可证位于 vendor。
+
+## 官网公开演示
+
+在 ECS 运行 `python3 deploy/export_public.py <空目录>`，可将导出目录作为独立静态站点的根目录发布。访问者使用示例镜道，可直接运行或单步观察里程、活动镜数与感知重叠，切换机械臂姿态和体验维护舱充电。场景文件导入在访问者浏览器中完成。公开发布清单只收录应用模块、示例几何及运行所需的静态资源。厂内入口及德令哈镜位文件仍由工作台与场区权限控制。
+
+云端无会话浏览器验收使用 `HELIOHELIX_PUBLIC=1 node browser-test.cjs`，默认访问 https://heliohelix.sunnribot.com/ 。候选目录使用 `STAGE_DIR`，指定其他已部署 HTTPS 入口可用 `HELIOHELIX_PUBLIC_URL`。

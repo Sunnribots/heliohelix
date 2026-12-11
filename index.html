@@ -1,9 +1,9 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#132923"><title>HelioHelix · 镜道几何试验台</title><link rel="stylesheet" href="./studio.css"></head>
-<body>
+<body data-edition="workspace">
 <header class="mast"><div class="brand"><i class="mark" aria-hidden="true"></i>HelioHelix</div><span class="mastline"></span><span>镜场系统仿真</span><span class="mastend">几何与感知</span></header>
 <main>
-<div class="heading"><div><h1>镜道几何试验台</h1><div id="source">正在加载场景…</div></div><div class="sources"><label><span class="sr">场景</span><select id="scene"><option value="factory">厂内试验镜道</option><option value="delingha">德令哈中控 · SOSSIM</option></select></label><label class="filebutton">导入场景<input id="file" type="file" accept=".json,application/json"></label></div></div>
+<div class="heading"><div><h1>镜道几何试验台</h1><div id="source">正在加载场景…</div></div><div class="sources"><label><span class="sr">场景</span><select id="scene"><option value="factory">厂内试验镜道</option></select></label><label class="filebutton">导入场景<input id="file" type="file" accept=".json,application/json"></label></div></div>
 <div id="message" class="message" role="status" hidden></div>
 <div class="grid"><section class="stage">
 <div class="stagebar"><div><b class="dot"></b><strong>三维场景</strong></div><div class="views" aria-label="视角"><button data-preset="overview" aria-pressed="false">全景</button><button data-preset="vehicle" aria-pressed="true">车辆</button><button data-preset="side" aria-pressed="false">车侧</button><button data-preset="top" aria-pressed="false">俯视</button></div></div>
@@ -16,7 +16,7 @@
 <output id="extensionValue" for="armExtension"></output>
 </div>
 <div class="transport"><div class="distancehead"><strong>手动移车</strong><output id="distanceText">0 m</output></div>
-<input id="distance" type="range" min="0" max="100" step="0.1" value="0" aria-label="沿镜道移动距离"><div class="controls"><button id="play" class="primary">▶ 连续移车</button><button id="prev">退 1 m</button><button id="next">进 1 m</button><button id="repeat" class="quiet">原位刷新</button></div></div>
+<input id="distance" type="range" min="0" max="100" step="0.1" value="0" aria-label="沿镜道移动距离"><div class="controls"><button id="play" class="primary" disabled>▶ 连续移车</button><button id="prev">退 1 m</button><button id="next">进 1 m</button><button id="repeat" class="quiet">原位刷新</button></div></div>
 </section><aside>
 <section class="panel"><h2>注册场域</h2><div class="metrics"><div><label>活动定日镜</label><span><b id="loaded">—</b> 面</span></div><div><label>刷新计算</label><span><b id="refresh">—</b> ms</span></div><div><label>多传感器重叠</label><span><b id="overlap">—</b> 格</span></div><div><label>感知域与镜面相交</label><span><b id="interference">—</b> 格</span></div></div><p id="timing" class="minor"></p></section>
 <section class="panel docking" aria-labelledby="dockTitle">

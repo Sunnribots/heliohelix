@@ -9,6 +9,14 @@ import {createOccupancy} from './occupancy.mjs';
 
 const el = id => document.getElementById(id);
 const fmt = new Intl.NumberFormat('zh-CN');
+const publicDemo=document.body.dataset.edition==='public';
+const runLabel=publicDemo?'运行镜道推演':'▶ 连续移车';
+if(publicDemo) {
+  document.querySelector('.sources').prepend(el('play'));
+  el('play').textContent=runLabel;
+} else {
+  el('scene').add(new Option('德令哈中控 · SOSSIM','delingha'));
+}
 const viewFlags = ['showCells','showFrustums','onlyOverlap','showRadius'];
 let config, engine, view, frame, occupancy, wasm, routeEnd, meters=0, timer, priorTime, speed=0;
 let selectedSource='factory', loadSequence=0, selectedVoxel=null;
@@ -26,7 +34,7 @@ function stop() {
   clearInterval(timer);
   timer=null;
   speed=0;
-  el('play').textContent='▶ 连续移车';
+  el('play').textContent=runLabel;
 }
 function draw() {
   const size=el('resolution').value;
@@ -136,7 +144,7 @@ async function changeSource(source,file) {
       if(!file){el('file').click();el('scene').value=selectedSource;return;}
       if(file.size>64*1024*1024) throw Error('场景文件超过 64 MiB，请选择镜场或路段切片。');
       next=importScene(JSON.parse(await file.text()));
-    } else if(source==='delingha'){
+    } else if(source==='delingha' && !publicDemo){
       notify('正在读取德令哈中控冻结路段…');
       const response=await fetch('./delingha.json',{credentials:'same-origin',cache:'no-store'});
       if(response.status===401||response.status===403) throw Error('请先登录厂内工作台，并确认账户具有德令哈中控镜场的访问权限。');

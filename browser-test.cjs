@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const base = new URL('https://8.141.17.78/heliohelix/');
+const publicDemo=process.env.HELIOHELIX_PUBLIC==='1';
+const base = new URL(publicDemo ? (process.env.HELIOHELIX_PUBLIC_URL || 'https://heliohelix.sunnribot.com/') : 'https://8.141.17.78/heliohelix/');
 const toolRoot = process.env.BROWSER_TOOLS || process.env.MFOSOSS_BROWSER_TOOLS || '/opt/mfososs/diagnostics/browser-tools';
 const puppeteer = require(path.join(toolRoot,'node_modules/puppeteer-core'));
 const chromium = require(path.join(toolRoot,'node_modules/@sparticuz/chromium'));
@@ -165,6 +166,13 @@ async function main() {
     assert.ok([...responses].some(([name,code]) => name.endsWith('.wasm') && [200,304].includes(code)), 'No successful WASM load');
     await page.evaluate(() => document.fonts.ready);
     const desktop = await inspectCanvas(page);
+    if(publicDemo) {
+      assert.equal(await page.$eval('body',el=>el.dataset.edition),'public');
+      assert.deepEqual(await page.$$eval('#scene option',options=>options.map(el=>el.value)),['factory']);
+      assert.match(await page.$eval('.sources #play',el=>el.textContent),/运行镜道推演/);
+      assert.match(await page.title(),/系统建模/);
+      assert.ok(!responses.has(base.pathname+'delingha.json'));
+    }
     if (process.env.SCREENSHOT) await page.screenshot({path:process.env.SCREENSHOT});
     assert.equal(await page.$eval('#armPose', el => el.value),'stowed');
     assert.match(await page.$eval('#source', el => el.textContent), /6×6/);
@@ -222,7 +230,7 @@ async function main() {
       && Number(document.querySelector('#interference').textContent) === 0);
     await toggleSensors(true);
     await page.waitForFunction(() => Number(document.querySelector('#overlap').textContent.replace(/[,，]/g,'')) > 0);
-    if (process.env.STAGE_DIR) {
+    if (process.env.STAGE_DIR && !publicDemo) {
       await measureExtension(page,'End');
       await page.select('#scene','delingha');
       await page.waitForFunction(() => /SOSSIM|中控/.test(document.querySelector('#source').textContent));
