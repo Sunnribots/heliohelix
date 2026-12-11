@@ -644,8 +644,10 @@ export class YardView {
     }
     this.arm=next;
     this.armMode=mode;
+    this.armGeometry=g;
     if(next) this.vehicle.add(next);
-    if(this.camera && this.target) this.scheduleRender();
+    if(this.presetMode==='vehicle' || this.presetMode==='side') this.preset(this.presetMode);
+    else if(this.camera && this.target) this.scheduleRender();
   }
 
   resize() {
@@ -654,11 +656,13 @@ export class YardView {
     this.renderer.setSize(width,height,false);
     this.camera.aspect=width/height;
     this.camera.updateProjectionMatrix();
-    this.scheduleRender();
+    if(this.presetMode==='vehicle' || this.presetMode==='side') this.preset(this.presetMode);
+    else this.scheduleRender();
   }
 
   preset(mode) {
     const pose=this.pose;
+    this.presetMode=mode;
     this.target.set(pose.x,pose.y,(pose.z || 0)+.8);
     if(mode==='vehicle' || mode==='side') {
       const length=this.config.vehicle.length;
@@ -670,6 +674,7 @@ export class YardView {
       this.elevation=mode==='side' ? .13 : .22;
       this.azimuth=pose.yaw+(mode==='side' ? 1.93 : .78);
       this.target.z=(pose.z||0)+this.config.vehicle.height*.59;
+      if(this.armGeometry && this.armMode!=='stowed') this.fitWorkingHead(mode,aspect);
     } else if(mode==='dock') {
       const port=this.config.vehicle.chargePort;
       const x=port?.x ?? .75, y=port?.y ?? this.config.vehicle.width/2;
@@ -697,6 +702,30 @@ export class YardView {
     this.updateCamera();
   }
 
+  fitWorkingHead(mode,aspect) {
+    const g=this.armGeometry, v=this.config.vehicle, pose=this.pose;
+    const side=this.armMode.startsWith('right')?-1:1;
+    const angle=(mode==='side'?1.93:.78)*side, elev=this.elevation;
+    const extent=new THREE.Box3(V(-v.length/2,-v.transportWidth/2,0),V(v.length/2,v.transportWidth/2,v.height));
+    for(const p of [g.shoulder,g.shellA,g.shellB,g.motorEnd]) {
+      const center=V(p.x,p.y,p.z), r=g.guardRadius;
+      extent.expandByPoint(center.clone().addScalar(r));
+      extent.expandByPoint(center.clone().addScalar(-r));
+    }
+    const middle=extent.getCenter(V()), c=Math.cos(pose.yaw), s=Math.sin(pose.yaw);
+    this.target.set(pose.x+c*middle.x-s*middle.y,pose.y+s*middle.x+c*middle.y,(pose.z||0)+middle.z);
+    this.azimuth=pose.yaw+angle;
+    const towardCamera=V(Math.cos(angle)*Math.cos(elev),Math.sin(angle)*Math.cos(elev),Math.sin(elev));
+    const right=V(-Math.sin(angle),Math.cos(angle),0), up=towardCamera.clone().cross(right);
+    const tanV=Math.tan(this.camera.fov*Math.PI/360), tanH=tanV*Math.max(.1,aspect);
+    // Every corner must fit both dimensions after perspective projection, including the nearer end of the raised head.
+    for(const x of [extent.min.x,extent.max.x]) for(const y of [extent.min.y,extent.max.y]) for(const z of [extent.min.z,extent.max.z]) {
+      const corner=V(x,y,z).sub(middle);
+      const size=Math.max(Math.abs(corner.dot(right))/tanH,Math.abs(corner.dot(up))/tanV);
+      this.distance=Math.max(this.distance,corner.dot(towardCamera)+1.12*size);
+    }
+  }
+
   updateCamera() {
     const horizontal=Math.cos(this.elevation)*this.distance;
     this.camera.position.set(
@@ -722,6 +751,7 @@ export class YardView {
     const opts={signal:this.inputScope.signal};
     canvas.addEventListener('contextmenu',e=>e.preventDefault(),opts);
     canvas.addEventListener('wheel',e=>{
+      this.presetMode=null;
       e.preventDefault(); this.zoom(Math.exp(THREE.MathUtils.clamp(e.deltaY*(e.deltaMode===1?.026:.0012),-.65,.65)));this.updateCamera();
     },{...opts,passive:false});
     canvas.addEventListener('pointerdown',e=>{
@@ -734,6 +764,7 @@ export class YardView {
       const p=this.pointerState.get(e.pointerId);
       if(!p) return;
       const dx=e.clientX-p.x,dy=e.clientY-p.y;
+      if(dx || dy) this.presetMode=null;
       const other=[...this.pointerState.entries()].find(([id])=>id!==e.pointerId)?.[1];
       if(other) {
         const before=Math.hypot(p.x-other.x,p.y-other.y),after=Math.hypot(e.clientX-other.x,e.clientY-other.y);

@@ -92,3 +92,26 @@ test('vehicle configurations allow optional arm omission, base relocation and va
   assert.throws(()=>normalizeArm({brushDiameter:0}),/尺寸/);
   assert.throws(()=>armPose(vehicle,'unknown'),/工位/);
 });
+
+test('vehicle and side presets keep the full raised working head in desktop and mobile views',async()=>{
+  const {YardView}=await import('./view.mjs');
+  const {PerspectiveCamera,Vector3}=await import('./vendor/three.module.min.js');
+  const config=createDemo(), pose={x:8,y:17,z:2,yaw:.6};
+  for(const aspect of [2,.82]) for(const preset of ['vehicle','side']) {
+    const camera=new PerspectiveCamera(41,aspect,.12,3500);
+    camera.up.set(0,0,1);
+    const view=Object.assign(Object.create(YardView.prototype),{config,pose,camera,
+      target:new Vector3(),container:{clientWidth:800*aspect,clientHeight:800},scheduleRender(){}});
+    for(const mode of ARM_MODES.filter(m=>m!=='stowed')) {
+      const g=armPose(config.vehicle,mode);
+      view.armMode=mode; view.armGeometry=g; view.preset(preset);
+      camera.updateMatrixWorld();
+      for(const p of [g.shellA,g.motorEnd,g.brushA,g.brushB]) {
+        const screen=new Vector3(p.x,p.y,p.z).applyAxisAngle(camera.up,pose.yaw)
+          .add(new Vector3(pose.x,pose.y,pose.z)).project(camera);
+        assert.ok(Math.abs(screen.x)<1 && Math.abs(screen.y)<1 && Math.abs(screen.z)<1,
+          [aspect,preset,mode,screen.toArray()].join(' '));
+      }
+    }
+  }
+});
