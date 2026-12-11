@@ -306,25 +306,80 @@ export class CleaningTrial {
     else if(reason)this.waiting.push(reason);
   }
 
-  transferSample(t,m,plan,s) {
+  transferPose(t,m,plan,s) {
     const chassis=pathAt(m,plan,s);
     const station=this.station(chassis,clamp(t.startStation+s-plan.start,0,this.end));
     let pose={...this.pose,...chassis,z:routePose(this.scene.route,station).z};
     if(this.enabled.has('ground'))pose=terrainPose(this.scene,pose);
-    const k=clamp((s-plan.start)/plan.runway,0,1), blend=k*k*(3-2*k);
-    const frame=vehicleFrame(pose), n=face(m).n, a=this.scene.vehicle.arm;
-    let toTilt=t.aim.panelTilt,toYaw=t.aim.headYaw;
+    return pose;
+  }
+
+  alignmentTarget(m,pose,aim) {
+    const frame=vehicleFrame(pose), n=face(m).n, v=this.scene.vehicle,a=v.arm;
+    const side=this.armMode.startsWith('left')?1:-1;
+    let toTilt=aim.panelTilt,toYaw=aim.headYaw;
     if(this.enabled.has('brushParallel')) {
       const nx=dot(n,frame.forward),ny=dot(n,frame.left),nz=dot(n,frame.up);
       toTilt=clamp(Math.atan2(Math.hypot(nx,ny),nz),.01,Math.PI/2);
-      toYaw=clamp(difference(Math.atan2(ny,nx),-t.side*Math.PI/2),-35*Math.PI/180,35*Math.PI/180);
+      toYaw=clamp(difference(Math.atan2(ny,nx),-side*Math.PI/2),-35*Math.PI/180,35*Math.PI/180);
     }
     const destination=offset(m,n,a.brushDiameter/2-contactDeflection);
-    const toHeight=localHeight(destination,pose,frame,t.localCenter);
-    return {pose,aim:{deployment:1,
-      panelTilt:t.aim.panelTilt+blend*(toTilt-t.aim.panelTilt),
-      headYaw:t.aim.headYaw+blend*(toYaw-t.aim.headYaw),
-      centerZ:t.aim.centerZ+blend*(toHeight-t.aim.centerZ)}};
+    const prior=armPose(v,this.armMode,0,aim);
+    const centerZ=localHeight(destination,pose,frame,prior.brushCenter);
+    const goal={deployment:1,panelTilt:toTilt,headYaw:toYaw,centerZ};
+    return {...goal,boomPitch:armPose(v,this.armMode,0,goal).pitch};
+  }
+
+  alignmentStep(current,goal,dt) {
+    return {...goal,panelTilt:advance(current.panelTilt,goal.panelTilt,.7*dt),
+      headYaw:advance(current.headYaw,goal.headYaw,.7*dt),
+      boomPitch:advance(current.boomPitch,goal.boomPitch,.18*dt)};
+  }
+
+  carriedClear(pose,aim,margin) {
+    const ground=this.enabled.has('ground');
+    return (!ground || pose.roughnessM!=null) &&
+      transferClearance(this.scene.vehicle,pose,this.armMode,0,aim,this.active,this.scene,ground)>=margin;
+  }
+
+  transferStop(t,m,plan) {
+    const margin=t.minClearanceM+.025;
+    // Prefer the start of the wash pass. If the tool held in the last working
+    // attitude cannot enter it, park short of the leading edge to reorient.
+    for(const setback of [0,.50,1,1.50]) {
+      const stop=plan.entry-setback;
+      if(stop<=plan.start)continue;
+      const n=Math.ceil((stop-plan.start)/.18);
+      let clear=true;
+      for(let i=0;i<=n&&clear;i++)
+        clear=this.carriedClear(this.transferPose(t,m,plan,plan.start+(stop-plan.start)*i/n),t.aim,margin);
+      if(!clear)continue;
+      const pose=this.transferPose(t,m,plan,stop), goal=this.alignmentTarget(m,pose,t.aim);
+      if(!this.enabled.has('brushParallel')) {
+        const arm=armPose(this.scene.vehicle,this.armMode,0,goal);
+        const normal=sub(localToWorld(arm.inward,pose,vehicleFrame(pose)),pose);
+        if(dot(normal,face(m).n)<Math.cos(.025))continue;
+      }
+      const duration=Math.max(Math.abs(t.aim.panelTilt-goal.panelTilt)/.7,
+        Math.abs(t.aim.headYaw-goal.headYaw)/.7,Math.abs(t.aim.boomPitch-goal.boomPitch)/.18);
+      const turns=Math.max(1,Math.ceil(duration/.04));
+      for(let i=1;i<=turns&&clear;i++)
+        clear=this.carriedClear(pose,this.alignmentStep(t.aim,goal,duration*i/turns),margin);
+      const steps=Math.ceil(setback/.12);
+      for(let i=1;i<=steps&&clear;i++)
+        clear=this.carriedClear(this.transferPose(t,m,plan,stop+setback*i/steps),goal,margin);
+      if(clear)return stop;
+    }
+    return null;
+  }
+
+  finishTransfer() {
+    const control=this.armControl;
+    // Seed surface tracking from the physical tool height after the final
+    // zero-stroke pose, so releasing the shoulder lock introduces no jump.
+    const arm=armPose(this.scene.vehicle,this.armMode,0,control);
+    this.armControl={panelTilt:control.panelTilt,headYaw:control.headYaw,centerZ:arm.brushCenter.z,deployment:1};
+    this.transfer=null;this.transferCount++;this.plan.stage='wash';this.speed=0;
   }
 
   transferRoadPosition(m) {
@@ -375,34 +430,22 @@ export class CleaningTrial {
     const plan=approachPlan(v,next,this.pose,routeTarget?.yaw??this.pose.yaw);
     if(!plan || plan.side!==this.plan.side || this.canApproach(next,plan) || plan.runway<.2)return false;
     const arm=armPose(v,this.armMode,this.armExtensionM,this.armControl);
-    const t={fromId:m.id,toId:next.id,side:plan.side,stage:'withdraw',aim:{...this.armControl},
-      startStation:this.meters,localCenter:arm.brushCenter,clearanceM:null,minClearanceM:g.transferClearanceM};
-    // Choose the largest retained stroke from a small set of progressively
-    // more conservative withdrawals. Longitudinal slew stays deployed.
-    const n=Math.ceil(plan.runway/.18);
-    const samples=Array.from({length:n+1},(_,i)=>this.transferSample(t,next,plan,plan.start+plan.runway*i/n));
-    const interval=plan.runway/(n*g.transferMaxSpeedMps);
-    for(let i=1;i<samples.length;i++) {
-      const from=samples[i-1].aim,to=samples[i].aim;
-      if(Math.abs(to.centerZ-from.centerZ)>.65*interval ||
-        Math.abs(to.panelTilt-from.panelTilt)>.7*interval || Math.abs(to.headYaw-from.headYaw)>.7*interval)return false;
+    const t={fromId:m.id,toId:next.id,stage:'withdraw',aim:{...this.armControl,boomPitch:arm.pitch},
+      heldBoomPitchRad:arm.pitch,heldBoomYawRad:arm.yaw,holdExtensionM:0,
+      startStation:this.meters,clearanceM:null,minClearanceM:g.transferClearanceM};
+    // The cleaned face is the intentional initial contact. Other glass and
+    // ground must stay clear through the complete parked withdrawal sweep.
+    const otherMirrors=this.active.filter(row=>row.id!==m.id), steps=Math.max(1,Math.ceil(this.armExtensionM/.03));
+    for(let i=0;i<=steps;i++) {
+      const x=this.armExtensionM*(1-i/steps);
+      if(transferClearance(v,this.pose,this.armMode,x,t.aim,otherMirrors,this.scene,this.enabled.has('ground'))<t.minClearanceM)return false;
     }
-    if(!this.enabled.has('brushParallel')) {
-      const {pose,aim}=samples.at(-1),fixed=armPose(v,this.armMode,0,aim);
-      const normal=sub(localToWorld(fixed.inward,pose,vehicleFrame(pose)),pose);
-      if(dot(normal,face(next).n)<Math.cos(.025))return false;
-    }
-    for(const fraction of [.65,.40,.20,.08]) {
-      const retained=this.armExtensionM*fraction;
-      if(retained<.005)continue;
-      if(samples.some(({pose,aim})=>this.enabled.has('ground') && pose.roughnessM==null ||
-        transferClearance(v,pose,this.armMode,retained,aim,this.active,this.scene,this.enabled.has('ground'))<g.transferClearanceM+.025))continue;
-      t.holdExtensionM=retained;
-      this.transfer=t;this.target=next.id;this.plan=plan;this.lost=0;
-      this.standoffReached=false;this.feedExtension=null;this.contactReady=false;this.contactHeldS=0;
-      this.speed=0;this.phase='同侧接续退刷';this.armMotionPhase='同侧局部收臂';return true;
-    }
-    return false;
+    t.stop=this.transferStop(t,next,plan);
+    if(t.stop===null)return false;
+    this.transfer=t;this.target=next.id;this.plan=plan;this.lost=0;
+    this.armControl={...t.aim};this.armTargetExtensionM=0;
+    this.standoffReached=false;this.feedExtension=null;this.contactReady=false;this.contactHeldS=0;
+    this.speed=0;this.phase='同侧接续退刷';this.armMotionPhase='大臂保持，小臂回零';return true;
   }
 
   abortTransfer() {
@@ -568,17 +611,37 @@ export class CleaningTrial {
       const expected=pathAt(m,this.plan,this.plan.position);
       if(Math.hypot(expected.x-this.pose.x,expected.y-this.pose.y)>.25 ||
         Math.abs(difference(expected.yaw,this.pose.yaw))>.12){this.abortTransfer();return;}
-      this.driveArm(t.holdExtensionM,Math.PI/2,dt);
+      this.driveArm(0,Math.PI/2,dt);
       t.clearanceM=transferClearance(vehicle,this.pose,this.armMode,this.slide.position,this.armControl,this.active,scene,on.has('ground'));
       if(t.stage==='withdraw') {
-        this.phase='同侧接续退刷';this.armMotionPhase='同侧局部收臂';this.speed=0;
-        if(Math.abs(this.slide.position-t.holdExtensionM)<.001 && Math.abs(this.slide.velocity)<.004) {
+        this.phase='同侧接续退刷';this.armMotionPhase='大臂保持，小臂回零';this.speed=0;
+        if(this.slide.position===0 && this.slide.velocity===0) {
           if(t.clearanceM<t.minClearanceM)this.abortTransfer();
           else t.stage='travel';
         }
         return;
       }
       if(t.clearanceM<t.minClearanceM){this.abortTransfer();return;}
+      if(t.stage==='align') {
+        this.phase='下一面停车调姿';this.armMotionPhase='小臂零位，大臂与刷头对准';this.speed=0;
+        const goal=this.alignmentTarget(m,this.pose,this.armControl);
+        const steps=Math.ceil(dt/.025);
+        for(let i=1;i<=steps;i++) {
+          const aim=this.alignmentStep(this.armControl,goal,dt/steps);
+          const gap=transferClearance(vehicle,this.pose,this.armMode,0,aim,this.active,scene,on.has('ground'));
+          if(gap<t.minClearanceM){this.abortTransfer();return;}
+          this.armControl=aim;t.clearanceM=gap;
+        }
+        if(Math.abs(this.armControl.boomPitch-goal.boomPitch)<1e-6 &&
+          Math.abs(this.armControl.headYaw-goal.headYaw)<1e-6 && Math.abs(this.armControl.panelTilt-goal.panelTilt)<1e-6) {
+          if(this.plan.entry-this.plan.position<=.00001)this.finishTransfer();
+          else {
+            const arm=armPose(vehicle,this.armMode,0,this.armControl);
+            t.heldBoomPitchRad=arm.pitch;t.heldBoomYawRad=arm.yaw;t.stage='approach';
+          }
+        }
+        return;
+      }
     }
     const working=seen && this.current!==null && on.has('telescope') && !this.completed.has(seen.id) &&
       (!this.plan||this.plan.stage==='wash');
@@ -605,7 +668,8 @@ export class CleaningTrial {
         return;
       }
       const approaching=p.stage==='approach';
-      const remaining=approaching?p.entry-p.position:p.exit-p.position;
+      const stop=this.transfer?.stage==='travel'?this.transfer.stop:p.entry;
+      const remaining=approaching?stop-p.position:p.exit-p.position;
       if(!approaching) {
         if(!working||this.gap===null){this.phase='靠镜完成，等待清洗臂';this.speed=0;return;}
         if(!this.contactReady){
@@ -613,11 +677,13 @@ export class CleaningTrial {
         }
       }
       this.phase=approaching?'中闭环靠镜':'沿镜面清洗';
-      if(this.transfer){this.phase='同侧持臂移车';this.armMotionPhase='保持接续余量';}
+      if(this.transfer){this.phase=this.transfer.stage==='approach'?'对准后短距靠镜':'同侧持臂移车';this.armMotionPhase='大臂保持，小臂零位';}
       if(remaining<=.00001) {
         if(approaching) {
-          if(this.transfer){this.transfer=null;this.transferCount++;}
-          p.stage='wash';this.speed=0;return;
+          if(this.transfer?.stage==='travel')this.transfer.stage='align';
+          else if(this.transfer)this.finishTransfer();
+          else p.stage='wash';
+          this.speed=0;return;
         }
         this.phase='刷面覆盖不足';this.speed=0;return;
       }
@@ -626,19 +692,17 @@ export class CleaningTrial {
       this.speed=movement.speedMps;
       const derivative=pathAt(m,p,p.position).slope;
       const ds=Math.min(remaining,movement.distanceM/Math.hypot(1,derivative));
-      let transferAim=null;
       if(this.transfer) {
         const t=this.transfer, steps=Math.max(1,Math.ceil(ds/.03));
         for(let i=1;i<=steps;i++) {
-          const {pose,aim}=this.transferSample(t,m,p,p.position+ds*i/steps);
-          const gap=transferClearance(vehicle,pose,this.armMode,this.slide.position,aim,this.active,scene,on.has('ground'));
+          const pose=this.transferPose(t,m,p,p.position+ds*i/steps);
+          const gap=transferClearance(vehicle,pose,this.armMode,0,this.armControl,this.active,scene,on.has('ground'));
           if(on.has('ground') && pose.roughnessM==null || gap<t.minClearanceM){this.abortTransfer();return;}
-          t.clearanceM=gap;transferAim=aim;
+          t.clearanceM=gap;
         }
       }
       p.position+=ds;
       nextPose=pathAt(m,p,p.position);
-      if(transferAim)nextPose.transferAim=transferAim;
     } else if(routeTarget) {
       if(this.meters>=this.end-.03||Math.hypot(routeTarget.x-this.pose.x,routeTarget.y-this.pose.y)<.03) {
         this.phase='已到路段终点';this.done=true;this.speed=0;return;
@@ -671,7 +735,6 @@ export class CleaningTrial {
           }
         }
       }
-      if(nextPose.transferAim)this.armControl=nextPose.transferAim;
       this.pose={...this.pose,x:nextPose.x,y:nextPose.y,yaw:nextPose.yaw};
       this.meters=this.station();
       this.pose.z=routePose(scene.route,this.meters).z;
@@ -693,7 +756,8 @@ export class CleaningTrial {
       armTargetExtensionM:this.armTargetExtensionM,armExtensionVelocityMps:this.slide.velocity,
       armDeployment:this.slew.position/(Math.PI/2),armMotionPhase:this.armMotionPhase,contactHeldS:this.contactHeldS,
       transfer:this.transfer?{fromId:this.transfer.fromId,toId:this.transfer.toId,stage:this.transfer.stage,
-        holdExtensionM:this.transfer.holdExtensionM,minClearanceM:this.transfer.minClearanceM,clearanceM:this.transfer.clearanceM}:null,
+        holdExtensionM:this.transfer.holdExtensionM,minClearanceM:this.transfer.minClearanceM,clearanceM:this.transfer.clearanceM,
+        heldBoomPitchRad:this.transfer.heldBoomPitchRad,heldBoomYawRad:this.transfer.heldBoomYawRad}:null,
       transferCount:this.transferCount,
       armControl:this.armControl?{...this.armControl}:null,phase:this.phase,targetId:this.target,observedId:this.current,
       completedIds:[...this.completed],coverage:this.completed.has(focus)?1:this.surfaces.get(focus)?.fraction??0,cleanedAreaM2:area,

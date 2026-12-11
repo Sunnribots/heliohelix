@@ -219,7 +219,7 @@ test('同段五镜连续带净空换镜；跨段换侧和末镜完全收臂',()=
   assert.deepEqual(mirrors.map(m=>m.workSection),['a','a','a','a','a','b','b','b','b','b']);
   const pairs=mirrors.slice(1).flatMap((m,i)=>m.workSection===mirrors[i].workSection?[[mirrors[i].id,m.id]]:[]);
   const movingPairs=new Map(),washing=new Map();
-  let parkedBetweenSides=false,previous=trial.snapshot();
+  let parkedBetweenSides=false,fixedSleeve=null,previous=trial.snapshot();
   for(let i=0;i<9000 && !previous.done;i++) {
     const current=advance(trial,engine,1);
     const travel=Math.hypot(current.pose.x-previous.pose.x,current.pose.y-previous.pose.y);
@@ -233,13 +233,30 @@ test('同段五镜连续带净空换镜；跨段换侧和末镜完全收臂',()=
       washing.set(m.id,(washing.get(m.id)??0)+current.cleanedAreaM2-previous.cleanedAreaM2);
     }
     const handoff=current.transfer;
-    if(handoff?.stage==='travel' && travel>1e-6) {
+    if(handoff?.stage==='withdraw' || handoff?.stage==='travel') {
+      const sleeve=armPose(scene.vehicle,current.armMode,current.armExtensionM,current.armControl).sleeveEnd;
+      if(!previous.transfer)fixedSleeve=sleeve;
+      assert.ok(Math.hypot(sleeve.x-fixedSleeve.x,sleeve.y-fixedSleeve.y,sleeve.z-fixedSleeve.z)<1e-7,
+        '左右作业段经过起伏地面时须保持大臂相对车架姿态 '+handoff.fromId);
+      if(handoff.stage==='withdraw')assert.ok(travel<1e-8,'全缩前不得移动车辆');
+    }
+    if(handoff?.stage==='approach') {
+      const sleeve=armPose(scene.vehicle,current.armMode,current.armExtensionM,current.armControl).sleeveEnd;
+      if(previous.transfer?.stage!=='approach')fixedSleeve=sleeve;
+      assert.ok(Math.hypot(sleeve.x-fixedSleeve.x,sleeve.y-fixedSleeve.y,sleeve.z-fixedSleeve.z)<1e-7,
+        '停车调姿后的短距靠镜须保持新姿态');
+      assert.equal(current.armExtensionM,0);
+      assert.equal(current.armExtensionVelocityMps,0);
+      assert.ok(handoff.clearanceM>=handoff.minClearanceM);
+    }
+    if((handoff?.stage==='travel' || handoff?.stage==='approach') && travel>1e-6) {
       const from=byId.get(handoff.fromId),to=byId.get(handoff.toId);
       assert.ok(from && to && current.completedIds.includes(from.id));
       assert.equal(mirrors.indexOf(to),mirrors.indexOf(from)+1);
       assert.equal(to.workSection,from.workSection);
       assert.ok(current.armDeployment>.95 && current.armMode!=='stowed','在镜间保持侧向展开');
-      assert.ok(Math.abs(current.armExtensionM-handoff.holdExtensionM)<.025,'车走时主臂达到保持行程');
+      assert.equal(current.armExtensionM,0,'车辆移向下一面前小臂须已全缩');
+      assert.equal(current.armExtensionVelocityMps,0,'转场中伸缩机构须已静止');
       assert.ok(handoff.clearanceM>0 && handoff.clearanceM+1e-6>=handoff.minClearanceM,'接续净空须满足控制器设定');
       for(const mirror of [from,to]) {
         assert.ok(brushClearance(scene.vehicle,current,mirror)>0,'滚刷与镜面实体之间应有净空 '+mirror.id);
@@ -258,6 +275,74 @@ test('同段五镜连续带净空换镜；跨段换侧和末镜完全收臂',()=
   assert.ok(parkedBetweenSides);
   assert.equal(previous.armMode,'stowed');
   assert.equal(previous.armDeployment,0);assert.equal(previous.armExtensionM,0);
+});
+
+test('洗完停车全缩小臂，保持肩臂实际俯仰和回转移车，到达第二面后恢复贴镜',()=>{
+  const scene=createDemo();
+  scene.mirrors=scene.mirrors.slice(0,2);
+  scene.terrain.amplitudeM=0;
+  const [first,second]=scene.mirrors;
+  const engine=new Engine(scene),trial=new CleaningTrial(scene,all);
+  const geometry=state=>armPose(scene.vehicle,state.armMode,state.armExtensionM,state.armControl);
+  const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
+  let previous=trial.snapshot(),workingArm=null,workingPose=null;
+  let sawWithdrawal=false,heldDistance=0,sawAlignment=false,sawSecondContact=false;
+  for(let i=0;i<2400 && !previous.done;i++) {
+    const state=advance(trial,engine,1);
+    const handoff=state.transfer;
+    if(handoff) {
+      assert.equal(handoff.fromId,first.id);
+      assert.equal(handoff.toId,second.id);
+      if(!workingArm) {
+        assert.equal(handoff.stage,'withdraw');
+        assert.equal(previous.observedId,first.id);
+        assert.ok(previous.gapM<0 && previous.contactHeldS>=scene.vehicle.arm.servo.contactHoldS-1e-8);
+        workingArm=geometry(previous);
+        workingPose=previous.pose;
+        assert.ok(workingArm.extensionM>.02,'上一面的实际清洗姿态应有非零伸出行程');
+      }
+      const arm=geometry(state);
+      // The physical sleeve mouth is fixed on the outer boom in chassis
+      // coordinates. Together with the shoulder it measures both pivot angles.
+      assert.ok(distance(arm.shoulder,workingArm.shoulder)<1e-8);
+      if(handoff.stage==='withdraw' || handoff.stage==='travel') {
+        assert.ok(distance(arm.sleeveEnd,workingArm.sleeveEnd)<1e-7,'缩臂和行驶期间，大臂相对车架不得偏转或升降');
+      }
+      assert.ok(Math.abs(distance(arm.shoulder,arm.wrist)-scene.vehicle.arm.pinLength-state.armExtensionM)<1e-8);
+      if(handoff.stage==='withdraw') {
+        assert.ok(distance(state.pose,workingPose)<1e-8 && Math.abs(state.pose.yaw-workingPose.yaw)<1e-8,'缩回阶段必须保持原车位');
+        if(state.armExtensionVelocityMps<-.005 && state.armExtensionM<workingArm.extensionM-.01)sawWithdrawal=true;
+      }
+      if(handoff.stage==='travel') {
+        assert.ok(sawWithdrawal,'实际缩臂后才允许启动车辆');
+        assert.equal(state.armExtensionM,0);
+        assert.equal(state.armExtensionVelocityMps,0);
+        assert.ok(Math.abs(distance(arm.shoulder,arm.wrist)-scene.vehicle.arm.pinLength)<1e-8,'腕销已到机械零位');
+        assert.ok(handoff.clearanceM>=handoff.minClearanceM);
+        assert.equal(state.cleanedAreaM2,previous.cleanedAreaM2);
+        heldDistance+=distance(previous.pose,state.pose);
+      }
+      if(handoff.stage==='align') {
+        assert.ok(heldDistance>1);
+        assert.ok(distance(state.pose,previous.pose)<1e-8);
+        assert.equal(state.armExtensionM,0);
+        assert.equal(state.armExtensionVelocityMps,0);
+        assert.equal(state.cleanedAreaM2,previous.cleanedAreaM2);
+        if(distance(arm.sleeveEnd,workingArm.sleeveEnd)>.001)sawAlignment=true;
+      }
+    }
+    if(state.observedId===second.id && state.cleanedAreaM2>previous.cleanedAreaM2+1e-7 && state.gapM<0 &&
+        state.armExtensionM>.02 && state.contactHeldS>=scene.vehicle.arm.servo.contactHoldS-1e-8) {
+      assert.ok(heldDistance>1,'重新贴镜前应已完成实际转场');
+      sawSecondContact=true;
+    }
+    previous=state;
+  }
+  assert.ok(sawWithdrawal && sawAlignment && sawSecondContact);
+  assert.equal(previous.transferCount,1);
+  assert.deepEqual(previous.completedIds,[first.id,second.id]);
+  assert.ok(Math.abs(previous.cleanedAreaM2-first.width*first.height-second.width*second.height)<1e-6);
+  assert.ok(previous.done);
 });
 
 test('同侧接续途中目标失去观测时停车收臂，恢复感知后重新刷洗',()=>{
@@ -330,7 +415,10 @@ for(const sameRoad of [true,false])test(sameRoad
     if(!sameRoad)assert.equal(state.transfer,null);
     if(state.completedIds.length===1 && state.armMode==='stowed' &&
         state.armDeployment===0 && state.armExtensionM===0)parked=true;
-    if(state.transfer?.stage==='travel' && state.armDeployment>.95 && state.armExtensionM>0) {
+    if(state.transfer?.stage==='travel') {
+      assert.equal(state.armDeployment,1);
+      assert.equal(state.armExtensionM,0);
+      assert.equal(state.armExtensionVelocityMps,0);
       assert.ok(state.transfer.clearanceM>=state.transfer.minClearanceM);
       assert.deepEqual(state.completedIds,[mirrors[0].id]);
       heldDistance+=Math.hypot(state.pose.x-previous.pose.x,state.pose.y-previous.pose.y);

@@ -118,8 +118,12 @@ export function armPose(vehicle, mode = 'stowed', extensionM = 0, aim = null) {
     const minCenter = arm.guardLength/2*axis.z + 2.3*arm.brushDiameter/2;
     const targetZ = aim ? Math.max(minCenter,z) : z;
     const reachZ = targetZ - axis.z * arm.mountLead - normal.z * arm.wristOffset - shoulder.z;
-    const dz = Math.max(-pinDistanceM, Math.min(pinDistanceM, reachZ));
-    pitch = Math.asin(dz / pinDistanceM);
+    // A latched shoulder joint is independent of telescope stroke. Tracking
+    // a surface instead uses inverse kinematics for its requested tool height.
+    if(aim?.boomPitch!=null && (!Number.isFinite(aim.boomPitch)||Math.abs(aim.boomPitch)>Math.PI/2))
+      throw new RangeError('大臂俯仰角无效');
+    const dz = aim?.boomPitch!=null ? pinDistanceM*Math.sin(aim.boomPitch) : Math.max(-pinDistanceM, Math.min(pinDistanceM, reachZ));
+    pitch = aim?.boomPitch ?? Math.asin(dz / pinDistanceM);
     yaw = side * Math.PI / 2;
     wrist = point(shoulder.x,shoulder.y + side * Math.cos(pitch) * pinDistanceM,shoulder.z + dz);
     brushMount = shifted(wrist,normal,arm.wristOffset);

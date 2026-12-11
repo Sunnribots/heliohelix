@@ -35,6 +35,38 @@ test('the fixed sleeve, sliding stock and tool keep their geometry and follow th
   }
 });
 
+test('同侧转场渲染中小臂沿固定外套管收回至零，肩销和大臂方向保持在原作业位置',()=>{
+  const config=createDemo(),vehicle=new Group();
+  const view=Object.assign(Object.create(YardView.prototype),{config,vehicle});
+  const asChassis=(node,local)=>vehicle.worldToLocal(node.localToWorld(local));
+  for(const mode of ['left-low','right-low']) {
+    const extensionAtContact=.85,workAim={panelTilt:1.17,headYaw:.1,centerZ:2.55,deployment:1};
+    view.setArmPose(mode,extensionAtContact,workAim);
+    const held={...workAim,boomPitch:view.armGeometry.pitch};
+    const shoulder=view.arm.getObjectByName('shoulder-pin');
+    const sleeve=view.arm.getObjectByName('boom-sleeve');
+    const stock=view.arm.getObjectByName('sliding-boom');
+    const atPin=()=>asChassis(shoulder,new Vector3());
+    const atMouth=()=>asChassis(sleeve,new Vector3(sleeve.geometry.parameters.width/2,0,0));
+    const atWrist=()=>asChassis(stock,new Vector3(stock.geometry.parameters.width/2,0,0));
+    const workingPin=atPin(), workingMouth=atMouth(), workingWrist=atWrist();
+    const axis=workingMouth.clone().sub(workingPin).normalize();
+    for(const extension of [.65,.25,0]) {
+      view.setArmPose(mode,extension,held);
+      const wrist=atWrist();
+      assert.ok(atPin().distanceTo(workingPin)<1e-7,'换镜时肩销在车架上的位置固定');
+      assert.ok(atMouth().distanceTo(workingMouth)<1e-7,'外套管的末端固定，不能随内臂收回而改变俯仰或回转');
+      assert.ok(wrist.distanceTo(workingWrist.clone().addScaledVector(axis,extension-extensionAtContact))<1e-7,
+        '实际绘制的内臂只沿大臂轴向缩回');
+      assert.ok(Math.abs(wrist.distanceTo(atPin())-config.vehicle.arm.pinLength-extension)<1e-7);
+      assert.ok(wrist.distanceTo(point(armPose(config.vehicle,mode,extension,held).wrist))<1e-7);
+    }
+    vehicle.position.set(6,-4,.22);vehicle.rotation.set(.04,-.06,.53);
+    assert.ok(atPin().distanceTo(workingPin)<1e-7 && atMouth().distanceTo(workingMouth)<1e-7);
+    assert.ok(atWrist().distanceTo(workingWrist.clone().addScaledVector(axis,-extensionAtContact))<1e-7);
+  }
+});
+
 test('slewing keeps the shoulder axle, lift ram pins and hydraulic feed joints connected',()=>{
   const config=createDemo(),vehicle=new Group();
   vehicle.position.set(4,-3,.15);vehicle.rotation.set(.03,-.04,.62);

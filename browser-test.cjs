@@ -215,26 +215,35 @@ async function runWash(page,ids,goal) {
     const card=document.querySelector('[data-module="telescope"]');
     const sample=key=>card.querySelector('[data-metric="'+key+'"]').textContent.trim();
     const history={commands:new Set(),positions:new Set(),deployments:new Set(),velocity:false,lag:false,
-      carryDistanceM:0,carrySamples:0,previousCarry:null};
+      carryDistanceM:0,carrySamples:0,carryFault:null,heldJoints:null,previousCarry:null};
     const capture=()=>{
       if(!card.isConnected)return;
       for(const [set,key] of [[history.commands,'target'],[history.positions,'actual'],[history.deployments,'deployment']])set.add(sample(key));
       if(Math.abs(parseFloat(sample('target'))-parseFloat(sample('actual')))>.005)history.lag=true;
       const match=sample('velocity').match(/[-+−]?\d+(?:\.\d+)?/);
       if(match && Math.abs(Number(match[0].replace('−','-')))>0)history.velocity=true;
-      // Count physical travel only after the first mirror has been completed
-      // and before the next mirror starts accumulating a new washed area.
       const between=document.querySelector('#trialCompleted').title==='HX-M01';
+      const firstTransfer=between && sample('transfer')==='HX-M01 → HX-M02';
+      if(firstTransfer && sample('transferStage')==='停车缩回小臂' && history.heldJoints===null)
+        history.heldJoints=sample('joints');
+      if(!firstTransfer || sample('transferStage')!=='持臂移车'){history.previousCarry=null;return;}
+      const joints=sample('joints'),hold=sample('jointHold'),actual=sample('actual');
+      const [gap,limit]=sample('clearance').split(' / ').map(parseFloat);
+      const [x,y]=document.querySelector('[data-module="navigation"] [data-metric="position"]').textContent.split(',').map(parseFloat);
       const area=document.querySelector('#trialArea').textContent.match(/累计\s*([\d.]+)/)?.[1];
-      const meters=parseFloat(document.querySelector('[data-module="navigation"] [data-metric="meters"]').textContent);
-      const clearance=parseFloat(sample('clearance'));
-      const pose=between && area && parseFloat(sample('deployment'))>=95 && clearance>0
-        ? {area,meters} : null;
-      if(pose && history.previousCarry && pose.area===history.previousCarry.area) {
-        const travelled=pose.meters-history.previousCarry.meters;
-        if(travelled>0){history.carryDistanceM+=travelled;history.carrySamples++;}
+      if(!history.carryFault && (actual!=='0.000 m（全缩）' || parseFloat(sample('target'))!==0 ||
+        parseFloat(sample('velocity'))!==0 || parseFloat(sample('deployment'))!==100 ||
+        hold!=='俯仰、回转保持' || joints!==history.heldJoints || !(limit>0 && gap>=limit) ||
+        !Number.isFinite(x) || !Number.isFinite(y) || !area || history.previousCarry && area!==history.previousCarry.area)) {
+        history.carryFault={actual,target:sample('target'),velocity:sample('velocity'),deployment:sample('deployment'),
+          hold,joints,expectedJoints:history.heldJoints,gap,limit,x,y,area};
       }
-      history.previousCarry=pose;
+      const previous=history.previousCarry;
+      if(previous && (x!==previous.x || y!==previous.y)){
+        history.carryDistanceM+=Math.hypot(x-previous.x,y-previous.y);
+        history.carrySamples++;
+      }
+      history.previousCarry={x,y,area};
     };
     capture();
     const observer=new MutationObserver(capture);
@@ -258,17 +267,21 @@ async function runWash(page,ids,goal) {
     assert.equal(await page.$eval('#trialTime',el=>el.textContent),paused);
     const completed=await page.$eval('#trialCompleted',el=>el.title.split('、').filter(Boolean));
     assert.ok(completed.length>=goal && new Set(completed).size===completed.length,JSON.stringify(completed));
-    const trace=await samples.evaluate(({history})=>({commands:[...history.commands],positions:[...history.positions],deployments:[...history.deployments],moving:history.velocity,lag:history.lag,carryDistanceM:history.carryDistanceM,carrySamples:history.carrySamples}));
+    const trace=await samples.evaluate(({history})=>({commands:[...history.commands],positions:[...history.positions],deployments:[...history.deployments],moving:history.velocity,lag:history.lag,
+      carryDistanceM:history.carryDistanceM,carrySamples:history.carrySamples,carryFault:history.carryFault,heldJoints:history.heldJoints}));
     assert.ok(trace.commands.length>1 && trace.positions.length>1 && trace.deployments.length>1 && trace.moving && trace.lag,
       'The controller must visibly command and advance the arm: '+JSON.stringify(trace));
-    if(goal>=2)assert.ok(trace.carrySamples>0 && trace.carryDistanceM>1,
-      'No measured travel with a deployed arm and positive clearance after HX-M01: '+JSON.stringify(trace));
+    if(goal>=2) {
+      assert.equal(trace.carryFault,null,'Invalid arm configuration during HX-M01 → HX-M02: '+JSON.stringify(trace.carryFault));
+      assert.ok(trace.carrySamples>=2 && trace.carryDistanceM>1,
+        'Expected chassis travel with zero slide stroke and both body-frame boom joints held: '+JSON.stringify(trace));
+    }
     const counts=await page.$$eval(cardSelector,nodes=>nodes.map(node=>node.querySelector('[data-count]').textContent));
     assert.ok(counts.every(value=>Number((value.match(/[\d,，]+/)?.[0]??'0').replace(/[,，]/g,''))>0),JSON.stringify(counts));
     await verifyLocked(page,ids);
     await page.click('#trialReset');
     await verifyLocked(page,ids);
-    return {paused,completed,carryDistanceM:trace.carryDistanceM,telescopeStates:[trace.commands.length,trace.positions.length,trace.deployments.length]};
+    return {paused,completed,carryDistanceM:trace.carryDistanceM,carrySamples:trace.carrySamples,heldJoints:trace.heldJoints,telescopeStates:[trace.commands.length,trace.positions.length,trace.deployments.length]};
   } finally {
     await samples.evaluate(({observer})=>observer.disconnect());
     await samples.dispose();

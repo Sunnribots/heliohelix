@@ -3,6 +3,15 @@ const mm = n => Number.isFinite(n) ? (1000*n).toFixed(0)+' mm' : '—';
 const degrees = n => Number.isFinite(n) ? (n*180/Math.PI).toFixed(1)+'°' : '—';
 const percent = n => Number.isFinite(n) ? (100*n).toFixed(0)+'%' : '—';
 const modes = {stowed:'上举收纳','left-low':'左侧下带','left-high':'左侧上带','right-low':'右侧下带','right-high':'右侧上带'};
+const transferStages = {withdraw:'停车缩回小臂',travel:'持臂移车',align:'停车对准下一镜',approach:'调姿后持臂靠镜'};
+
+function jointHold({state,arm}) {
+  const t=state?.transfer;
+  if(!t || t.stage==='align') return '—';
+  if(![t.heldBoomPitchRad,t.heldBoomYawRad,arm?.pitch,arm?.yaw].every(Number.isFinite)) return '待测';
+  const yawError=Math.atan2(Math.sin(arm.yaw-t.heldBoomYawRad),Math.cos(arm.yaw-t.heldBoomYawRad));
+  return Math.abs(arm.pitch-t.heldBoomPitchRad)<1e-6 && Math.abs(yawError)<1e-6 ? '俯仰、回转保持' : '关节角偏离';
+}
 
 const definitions = {
   navigation: [
@@ -27,12 +36,17 @@ const definitions = {
   ],
   telescope: [
     ['motion','作动阶段',({state})=>state?.armMotionPhase??'待命'],
-    ['target','指令伸出量',({state})=>metres(state?.armTargetExtensionM)],
-    ['actual','实际伸出量',({state,arm})=>metres(state?.armExtensionM??arm?.extensionM)],
+    ['target','小臂指令伸出量',({state})=>metres(state?.armTargetExtensionM,3)],
+    ['actual','小臂实际伸出量',({state,arm})=>{
+      const extension=state?.armExtensionM??arm?.extensionM;
+      return extension===0 ? '0.000 m（全缩）' : metres(extension,3);
+    }],
     ['velocity','伸缩速度',({state})=>Number.isFinite(state?.armExtensionVelocityMps)?state.armExtensionVelocityMps.toFixed(2)+' m/s':'—'],
     ['deployment','展开进度',({state})=>percent(state?.armDeployment)],
     ['transfer','同侧接续',({state})=>state?.transfer?state.transfer.fromId+' → '+state.transfer.toId:(state?.transferCount??0)+' 次已完成'],
-    ['retained','转场保留伸出量',({state})=>metres(state?.transfer?.holdExtensionM)],
+    ['transferStage','接续阶段',({state})=>transferStages[state?.transfer?.stage]??'—'],
+    ['joints','俯仰 / 回转（车体）',({arm})=>arm?degrees(arm.pitch)+' / '+degrees(arm.yaw):'—'],
+    ['jointHold','大臂锁定状态',jointHold],
     ['clearance','转场净空 / 下限',({state})=>state?.transfer?mm(state.transfer.clearanceM)+' / '+mm(state.transfer.minClearanceM):'—'],
     ['mode','作业侧位',({state,arm})=>modes[state?.armMode??arm?.mode]??'—']
   ],
