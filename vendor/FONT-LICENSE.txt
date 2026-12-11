@@ -1,4 +1,4 @@
-Helio Field UI is a character subset of Noto Sans SC from the Google Fonts project.
+Noto Sans SC, Chinese simplified regular subset distributed by Fontsource.
 Source: https://github.com/google/fonts/tree/main/ofl/notosanssc
 
 Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'

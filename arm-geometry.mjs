@@ -1,16 +1,19 @@
 // Vehicle frame: +X forward, +Y left, +Z up. Linear dimensions in m, angles in radians.
 const rad = degrees => degrees * Math.PI / 180;
+const trackedRef = 'SRB-GA-001 Rev C · C_01 / C_02 / C_03';
+const shortWheelRef = '轮式原车照片 01–04（收纳）· SRB-GA-001 Rev C（作业尺寸）';
+const tilt = rad(80);
 export const ARM_MODES = Object.freeze(['stowed', 'right-low', 'right-high', 'left-low', 'left-high']);
 export const ARM_DEFAULTS = Object.freeze({
-  reference: 'SRB-GA-001 Rev C · C_01 / C_02 / C_03',
-  mountX: 0, mountY: 0,
-  // Render mounting interface on the prototype wheeled frame. The tracked reference carries a different deck.
-  mountZ: 1.20,
+  reference: '轮式原车照片 01–04（长刷及收纳）· Rev C 肩腕销距',
+  // Estimated from the wheeled vehicle photographs; work link dimensions below use the Rev C drawing.
+  mountX: 1.02, mountY: 0, mountZ: 1.35, shoulderForward: .46,
   // Conservative radius proxies bounding the illustrative mast, box beam and wrist link.
   mastRadius: .42, boomRadius: .20, wristRadius: .11,
-  shoulderZ: 3.785, pinLength: 3.530, wristOffset: 0.30, brushLength: 2.80, brushDiameter: 0.30,
-  panelTilt: rad(80), lowCenterZ: 2.155, highCenterZ: 4.136,
-  stowPitch: rad(-36), stowRoll: rad(38)
+  shoulderZ: 3.785, pinLength: 3.530, wristOffset: 0.30, brushLength: 5.30, brushDiameter: 0.30,
+  guardLength: 5.56, headLength: 6.10, mountLead: .34,
+  panelTilt: tilt, lowCenterZ: .78+2.65*Math.sin(tilt), highCenterZ: 1.53+2.65*Math.sin(tilt),
+  stowPitch: rad(3), stowRoll: 0
 });
 
 export function normalizeArm(overrides) {
@@ -19,16 +22,38 @@ export function normalizeArm(overrides) {
     throw new TypeError('机械臂配置应为对象或 null');
   }
   const a = {...ARM_DEFAULTS, ...overrides};
+  const shortTemplate = overrides?.reference === trackedRef || overrides?.reference === shortWheelRef;
+  if (shortTemplate && overrides?.brushLength === undefined) a.brushLength = 2.80;
+  const scale = a.brushLength/ARM_DEFAULTS.brushLength, r = a.brushDiameter/2;
+  a.guardLength = overrides?.guardLength ?? (shortTemplate ? a.brushLength+.60*r : ARM_DEFAULTS.guardLength*scale);
+  a.headLength = overrides?.headLength ?? (shortTemplate ? a.guardLength+1.26*r : a.guardLength+.54*scale);
+  a.mountLead = overrides?.mountLead ?? (shortTemplate ? 0 : ARM_DEFAULTS.mountLead*scale);
+  // Wheel-truck bands place the lower end of the active bristles 0.78 / 1.53 m above ground.
+  const halfRise = a.brushLength/2*Math.sin(a.panelTilt);
+  a.lowCenterZ = overrides?.lowCenterZ ?? (shortTemplate ? 2.155 : .78+halfRise);
+  a.highCenterZ = overrides?.highCenterZ ?? (shortTemplate ? 4.136 : 1.53+halfRise);
+  // Previously exported factory scenes contain the tracked drawing's default aft/down pose.
+  // Replace this obsolete preset while retaining explicit custom joint angles.
+  if (overrides?.reference === trackedRef
+    && overrides.stowPitch === rad(-36) && overrides.stowRoll === rad(38)) {
+    a.stowPitch = ARM_DEFAULTS.stowPitch;
+    a.stowRoll = ARM_DEFAULTS.stowRoll;
+    a.reference = ARM_DEFAULTS.reference;
+  }
   for (const key of Object.keys(ARM_DEFAULTS)) {
     if (key !== 'reference' && !Number.isFinite(a[key])) throw new Error('机械臂参数无效：' + key);
   }
-  if (['pinLength','wristOffset','brushLength','brushDiameter','shoulderZ','mastRadius','boomRadius','wristRadius'].some(k => a[k] <= 0 || a[k] > 50)
-    || [a.mountX,a.mountY,a.mountZ].some(v => Math.abs(v) > 100) || a.mountZ < 0 || a.mountZ >= a.shoulderZ
+  if (['pinLength','wristOffset','brushLength','brushDiameter','guardLength','headLength','shoulderZ','mastRadius','boomRadius','wristRadius'].some(k => a[k] <= 0 || a[k] > 50)
+    || a.guardLength < a.brushLength || a.headLength <= a.guardLength || Math.abs(a.mountLead) > a.brushLength/2
+    || [a.mountX,a.mountY,a.mountZ,a.shoulderForward].some(v => Math.abs(v) > 100) || a.mountZ < 0 || a.mountZ >= a.shoulderZ
     || a.panelTilt <= 0 || a.panelTilt > Math.PI/2 || Math.abs(a.stowRoll) > Math.PI/2 || Math.abs(a.stowPitch) > Math.PI/2
     || a.lowCenterZ <= 0 || a.highCenterZ < a.lowCenterZ) throw new Error('机械臂尺寸、安装位或角度超出可用范围');
-  const wristLift = a.wristOffset * Math.cos(a.panelTilt);
+  const wristLift = a.wristOffset * Math.cos(a.panelTilt) - a.mountLead * Math.sin(a.panelTilt);
   if ([a.lowCenterZ,a.highCenterZ].some(z => Math.abs(z + wristLift - a.shoulderZ) > a.pinLength)) {
     throw new Error('刷辊工位高度超出肩腕销距可达范围');
+  }
+  if(a.lowCenterZ - a.guardLength/2*Math.sin(a.panelTilt) + .60*r*Math.cos(a.panelTilt) <= 2.3*r) {
+    throw new Error('下带工位刷头包络落入地面，请调整刷长或工位高度');
   }
   return a;
 }
@@ -43,30 +68,42 @@ export function armPose(vehicle, mode = 'stowed') {
   const arm = normalizeArm(vehicle.arm);
   if (!arm) return null;
   const base = point(arm.mountX,arm.mountY,arm.mountZ);
-  const shoulder = point(base.x,base.y,arm.shoulderZ);
-  let wrist, brushCenter, axis, pitch, yaw;
+  const shoulder = point(base.x + arm.shoulderForward,base.y,arm.shoulderZ);
+  let wrist, brushMount, axis, pitch, yaw;
   if (mode === 'stowed') {
     pitch = arm.stowPitch;
     yaw = Math.PI;
     wrist = shifted(shoulder,point(-Math.cos(pitch),0,Math.sin(pitch)),arm.pinLength);
-    brushCenter = shifted(wrist,point(-1,0,0),arm.wristOffset);
-    axis = point(0,-Math.cos(arm.stowRoll),Math.sin(arm.stowRoll));
+    // Rear and front views show the narrow end of the shroud. Its long axis lies
+    // along the truck, above the tank. The wrist supports the tool from below.
+    axis = point(Math.cos(arm.stowRoll),0,Math.sin(arm.stowRoll));
+    brushMount = shifted(wrist,point(-axis.z,0,axis.x),arm.wristOffset);
   } else {
     const side = mode.startsWith('left') ? 1 : -1;
     const z = mode.endsWith('high') ? arm.highCenterZ : arm.lowCenterZ;
-    // The brush axis leans away from the vehicle at its upper end; the wrist is
-    // inward of the brush by one panel normal. C_02 quotes rounded pitch angles,
-    // so solve from the tabulated brush heights to preserve the exact pin length.
+    // The wrist supports the head off-centre. Solve the pin position from the
+    // target brush-band centre, the axial offset and one panel-normal offset.
     const normal = point(0,side * Math.sin(arm.panelTilt),-Math.cos(arm.panelTilt));
     axis = point(0,side * Math.cos(arm.panelTilt),Math.sin(arm.panelTilt));
-    const dz = z - normal.z * arm.wristOffset - shoulder.z;
+    const dz = z - axis.z * arm.mountLead - normal.z * arm.wristOffset - shoulder.z;
     pitch = Math.asin(dz / arm.pinLength);
     yaw = side * Math.PI / 2;
     wrist = point(shoulder.x,shoulder.y + side * Math.cos(pitch) * arm.pinLength,shoulder.z + dz);
-    brushCenter = shifted(wrist,normal,arm.wristOffset);
+    brushMount = shifted(wrist,normal,arm.wristOffset);
   }
-  return {mode,base,shoulder,wrist,brushCenter,axis,pitch,yaw,
+  const brushCenter = shifted(brushMount,axis,arm.mountLead);
+  const brushRadius = arm.brushDiameter/2;
+  const brushA = shifted(brushCenter,axis,-arm.brushLength/2);
+  const brushB = shifted(brushCenter,axis,arm.brushLength/2);
+  const inward = point((wrist.x-brushMount.x)/arm.wristOffset,(wrist.y-brushMount.y)/arm.wristOffset,
+    (wrist.z-brushMount.z)/arm.wristOffset);
+  // The photos supply the hood and end-motor layout; shell dimensions are proportional allowances.
+  // These capsule bounds cover the pan, folded cheeks, spray bar and the outboard motor.
+  const shellA = shifted(brushCenter,axis,-arm.guardLength/2), shellB = shifted(brushCenter,axis,arm.guardLength/2);
+  const guardA = shifted(shellA,inward,.60*brushRadius), guardB = shifted(shellB,inward,.60*brushRadius);
+  return {mode,base,shoulder,wrist,brushMount,brushCenter,axis,pitch,yaw,inward,shellA,shellB,
+    brushLength:arm.brushLength,guardLength:arm.guardLength,headLength:arm.headLength,
     mastRadius:arm.mastRadius, boomRadius:arm.boomRadius, wristRadius:arm.wristRadius,
-    brushA:shifted(brushCenter,axis,-arm.brushLength/2),
-    brushB:shifted(brushCenter,axis,arm.brushLength/2),brushRadius:arm.brushDiameter/2};
+    brushA,brushB,brushRadius,guardA,guardB,guardRadius:2.3*brushRadius,
+    motorEnd:shifted(shellB,axis,arm.headLength-arm.guardLength)};
 }

@@ -12,22 +12,27 @@ test('all five poses preserve shoulder/wrist pin distance, offset and roller dim
   for (const mode of ARM_MODES) {
     const p = armPose(vehicle,mode);
     close(distance(p.shoulder,p.wrist),3.530);
-    close(distance(p.brushCenter,p.wrist),.300);
-    close(distance(p.brushA,p.brushB),2.8);
+    close(distance(p.brushMount,p.wrist),.300);
+    close(distance(p.brushCenter,p.brushMount),.340);
+    close(distance(p.brushA,p.brushB),5.30);
+    close(distance(p.shellA,p.shellB),5.56);
+    close(distance(p.shellA,p.motorEnd),6.10);
     close(p.brushRadius,.150);
     close(p.shoulder.z,3.785);
-    const n = {x:p.brushCenter.x-p.wrist.x,y:p.brushCenter.y-p.wrist.y,z:p.brushCenter.z-p.wrist.z};
+    const n = {x:p.brushMount.x-p.wrist.x,y:p.brushMount.y-p.wrist.y,z:p.brushMount.z-p.wrist.z};
     close(p.axis.x*n.x+p.axis.y*n.y+p.axis.z*n.z,0);
   }
 });
 test('Rev C C_02 nominal low and high band endpoints match the rounded H/S table', () => {
+  const tracked={arm:normalizeArm({reference:'SRB-GA-001 Rev C · C_01 / C_02 / C_03',
+    mountX:0, shoulderForward:0,brushLength:2.8,lowCenterZ:2.155,highCenterZ:4.136})};
   const referenceHalfWidth=2.70/2; // S measured from the referenced track outer edge.
   const bands = [
     {band:'low',height:[.776,2.155,3.534],edge:[1.859,2.103,2.346],pitch:-26.6},
     {band:'high',height:[2.757,4.136,5.515],edge:[2.209,2.452,2.695],pitch:6.6}
   ];
   for (const {band,height,edge,pitch} of bands) {
-    const right=armPose(vehicle,'right-'+band),left=armPose(vehicle,'left-'+band);
+    const right=armPose(tracked,'right-'+band),left=armPose(tracked,'left-'+band);
     for (const [i,name] of ['brushA','brushCenter','brushB'].entries()) {
       const p=right[name], q=left[name];
       close(p.z,height[i],.001);
@@ -37,21 +42,51 @@ test('Rev C C_02 nominal low and high band endpoints match the rounded H/S table
     close(right.pitch * 180 / Math.PI,pitch,.1);
   }
 });
-test('C_01 stowed arm points aft; roller is transverse at 38 degrees', () => {
-  const p = armPose(vehicle,'stowed');
-  assert.ok(p.wrist.x < p.shoulder.x && p.brushCenter.x < p.wrist.x);
-  close(p.pitch * 180 / Math.PI,-36);
-  close(Math.asin(p.axis.z) * 180 / Math.PI,38);
-  close(p.brushA.x,p.brushB.x);
-  const zRadius = p.brushRadius * Math.sqrt(1-p.axis.z**2);
-  close(p.brushA.z-zRadius,.73,.01);
-  close(p.brushB.z+zRadius,2.69,.01);
+test('wheeled photo stow raises the mast, holds the boom high and aligns the hood over the tank', () => {
+  const truck=createDemo().vehicle;
+  const p=armPose(truck,'stowed'), tank=truck.tank;
+  const front=tank.x+tank.length/2, rear=tank.x-tank.length/2;
+  assert.ok(p.base.x > front && p.base.x < 1.85); // between tank front and cab rear
+  assert.ok(p.shoulder.x > p.base.x && p.shoulder.x < 1.85);
+  assert.ok(p.wrist.x < p.shoulder.x && p.wrist.z >= p.shoulder.z);
+  assert.ok(p.brushCenter.z > p.wrist.z);
+  close(p.axis.x,1);
+  close(p.brushA.y,p.brushB.y); close(p.brushA.z,p.brushB.z);
+  assert.ok(p.shellA.x < rear && p.motorEnd.x > front);
+  assert.ok(p.shellA.x > -truck.length/2 && p.motorEnd.x < 1.85);
+  assert.ok(p.brushCenter.x > tank.x);
+  close((p.motorEnd.x-p.shellA.x)/tank.length,1.39,.005);
+  const tankRailsZ=tank.z+tank.height/2+.25;
+  assert.ok(Math.min(p.guardA.z,p.guardB.z)-p.guardRadius > tankRailsZ);
+  assert.ok(Math.min(p.wrist.z,p.shoulder.z)-p.boomRadius > tankRailsZ);
+});
+test('long-brush work bands set a safe lower tip and retain reachable fixed-length pins', () => {
+  for(const side of ['left','right']) for(const [band,tip] of [['low',.78],['high',1.53]]) {
+    const p=armPose(vehicle,side+'-'+band);
+    close(p.brushA.z,tip);
+    assert.ok(p.guardA.z-p.guardRadius > .30);
+    assert.ok(p.motorEnd.z > p.brushB.z);
+    close(distance(p.wrist,p.shoulder),3.530);
+  }
+  assert.throws(()=>normalizeArm({lowCenterZ:2.155}),/地面/);
+  assert.throws(()=>normalizeArm({guardLength:5.0}),/尺寸/);
+  assert.throws(()=>normalizeArm({headLength:5.56}),/尺寸/);
+});
+test('previously exported factory arm picks up photo stow while other link settings survive', () => {
+  const saved = {reference:'SRB-GA-001 Rev C · C_01 / C_02 / C_03',
+    mountX:.1,stowPitch:-36*Math.PI/180,stowRoll:38*Math.PI/180};
+  const arm = normalizeArm(saved);
+  close(arm.mountX,.1);
+  close(arm.stowPitch,normalizeArm().stowPitch);
+  close(arm.stowRoll,0);
+  for(const key of ['stowPitch','stowRoll']) close(normalizeArm({...saved,[key]:.1})[key],.1);
 });
 test('vehicle configurations allow optional arm omission, base relocation and validated overrides', () => {
   const demo=createDemo(),p=armPose(demo.vehicle);
   const cfg=importScene(demo,{vehicle:{arm:{mountX:.7,mountY:.4}}});
   const shifted=armPose(cfg.vehicle);
-  close(shifted.wrist.x-p.wrist.x,.7); close(shifted.wrist.y-p.wrist.y,.4);
+  close(shifted.wrist.x-p.wrist.x,.7-demo.vehicle.arm.mountX);
+  close(shifted.wrist.y-p.wrist.y,.4-demo.vehicle.arm.mountY);
   assert.equal(armPose(importScene(demo,{vehicle:{arm:null}}).vehicle),null);
   assert.throws(()=>normalizeArm({pinLength:.001}),/可达/);
   assert.throws(()=>normalizeArm({brushDiameter:0}),/尺寸/);

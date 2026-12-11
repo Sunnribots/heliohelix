@@ -4,3 +4,15 @@
 .arm-controls{display:flex;align-items:center;flex-wrap:wrap;gap:7px 12px;padding:10px 16px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);font-size:13px}.arm-controls label{font-weight:600}.arm-controls select{padding:4px 7px}.arm-controls span,#armContact{color:var(--muted);font-size:12px}.details #armContact{font-variant-numeric:tabular-nums}
 
 .key{flex-wrap:wrap;gap:5px 10px}
+
+.dock-head,.dock-rate,.dock-actions{display:flex;align-items:center;gap:8px}
+.dock-head,.dock-rate{justify-content:space-between}
+#dockPhase{color:var(--accent);font-size:12px;font-weight:650}
+.dock-energy{margin:8px 0;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
+.dock-readouts{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:12px 0}
+.dock-readouts dt,.dock-rate{font-size:11px;color:var(--muted)}
+.dock-readouts dd{margin:1px 0;font-size:14px;font-variant-numeric:tabular-nums}
+.dock-rate select,.dock-actions button{font-size:12px;padding:5px 8px}
+.dock-actions{flex-wrap:wrap;margin-top:8px}
+#dockStart{color:var(--accent);border-color:#91b4a0}#dockExit{margin-left:auto}
+[hidden]{display:none!important}

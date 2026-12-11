@@ -127,8 +127,10 @@ function armRegistration(vehicle, pose, mode) {
   const segments = [
     [arm.base,arm.shoulder,arm.mastRadius,1],
     [arm.shoulder,arm.wrist,arm.boomRadius,2],
-    [arm.wrist,arm.brushCenter,arm.wristRadius,2],
-    [arm.brushA,arm.brushB,arm.brushRadius,4]
+    [arm.wrist,arm.brushMount,arm.wristRadius,2],
+    [arm.brushA,arm.brushB,arm.brushRadius,4],
+    [arm.guardA,arm.guardB,arm.guardRadius,4],
+    [arm.shellB,arm.motorEnd,arm.brushRadius*.86,4]
   ];
   for (const [a,b,radius,bit] of segments) {
     const start = world(a), end = world(b), delta = minus(end,start);

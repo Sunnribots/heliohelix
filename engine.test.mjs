@@ -125,3 +125,20 @@ test('explicitly armless vehicle has no physical registrations and preserves sen
   assert.deepEqual(node.sensorIds,['only-sensor']);
   assert.deepEqual(node.armParts,[]);
 });
+
+test('long hood ends and end motor enter and leave the brush registry with the vehicle', async () => {
+  const {armPose,normalizeArm}=await import('./arm-geometry.mjs');
+  const vehicle={arm:normalizeArm()}, p=armPose(vehicle,'stowed');
+  const e=new Engine({vehicle,mirrors:[],sensors:[]});
+  e.step(pose,{armMode:'stowed'});
+  for(const end of [p.brushA,p.brushB,p.shellA,p.motorEnd]) {
+    const cell=e.query(end.x,end.y,end.z);
+    assert.ok(cell.armParts.includes('刷头'));
+    assert.equal(cell.depth,16);
+  }
+  e.step({x:10,y:10,yaw:0},{armMode:'stowed'});
+  for(const end of [p.shellA,p.motorEnd]) {
+    assert.equal(e.query(end.x,end.y,end.z).armMask,0);
+    assert.ok(e.query(end.x+10,end.y+10,end.z).armParts.includes('刷头'));
+  }
+});

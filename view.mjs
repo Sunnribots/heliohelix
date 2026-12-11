@@ -1,4 +1,5 @@
 import * as THREE from './vendor/three.module.min.js';
+import {truckScale,wheelTravel} from './truck.mjs';
 import {armPose} from './arm-geometry.mjs';
 
 const TAU = 2 * Math.PI;
@@ -78,92 +79,172 @@ function contactShadow(parent, tex, w, d, x = 0, y = 0) {
   }), x, y, .018);
 }
 
-function chassis(config, shadow) {
-  const assembly = new THREE.Group();
-  const p = {
-    frame: material(0x26393c, .45), trim: material(0x45585a, .55),
-    ivory: material(0xe3e7df, .32, .4), amber: material(0xec993e, .28, .38),
-    steel: material(0xa6ada8, .66, .36), tire: material(0x252b2c, .03, .83),
-    rim: material(0x6b7979, .65, .42), glass: material(0x305360, .38, .21),
-    lamp: material(0xffe6ab, .1), tail: material(0xb64e37, .16)
-  };
-  p.glass.side = THREE.DoubleSide;
-  const normalized = new THREE.Group();
-  assembly.add(normalized);
-  const vehicle = config.vehicle;
-  normalized.scale.set(vehicle.length / 6.4, vehicle.width / 2.5, vehicle.height / 2.85);
-  contactShadow(normalized, shadow, 7.5, 3.5);
-  box(normalized, p.frame, 5.78, 1.66, .34, -.12, 0, .72);
-  box(normalized, p.ivory, 3.15, 2.17, .20, -1.01, 0, 1.15);
-  box(normalized, p.trim, 1.9, 1.38, .56, -.80, 0, .90);
-  // The central adaptation seat and rear stow lane occupy space on the wheeled
-  // template. This tank envelope is a layout allowance, not a capacity claim.
-  const hasArm = vehicle.arm !== null;
-  const tankX=hasArm ? -1.43 : -1.22, tankZ=hasArm ? 1.50 : 1.87;
-  const tankLength=hasArm ? 1.55 : 2.50, tankScaleZ=hasArm ? .60 : .89;
-  const tank = mesh(normalized, new THREE.CylinderGeometry(.73,.73,tankLength,24), p.ivory, tankX,0,tankZ);
-  tank.rotation.z = Math.PI / 2;
-  tank.scale.set(1.15,1,tankScaleZ);
-  for (const offset of [-.36,.36]) {
-    const band = mesh(normalized,new THREE.CylinderGeometry(.743,.743,.095,24),p.steel,tankX+offset*tankLength,0,tankZ);
-    band.rotation.z = Math.PI / 2;
-    band.scale.set(1.15,1,tankScaleZ);
+function waterTank(assembly,tank,p) {
+  const unit=new THREE.Group();
+  unit.name='rear-water-tank';
+  unit.position.set(tank.x,tank.y,tank.z);
+  unit.scale.set(tank.length/4.38,tank.width/2.28,tank.height/1.68);
+  assembly.add(unit);
+  // Elliptic barrel with shallow dished heads like the rear and side photographs.
+  const profile=[[0,-2.19],[.72,-2.15],[.95,-2.08],[1,-1.98],[1,1.98],[.95,2.08],[.72,2.15],[0,2.19]];
+  const shell=mesh(unit,new THREE.LatheGeometry(profile.map(([r,x])=>new THREE.Vector2(r,x)),48),p.ivory);
+  shell.rotation.z=Math.PI/2;
+  shell.scale.set(1.14,1,.84);
+  for(const x of [-1.65,1.65]) {
+    const band=mesh(unit,new THREE.CylinderGeometry(1,1,.045,48),p.steel,x,0,0);
+    band.rotation.z=Math.PI/2;band.scale.set(1.148,1,.847);
+    box(unit,p.trim,.28,1.52,.16,x,0,-.80);
   }
-  const crown=tankZ+.73*tankScaleZ;
-  rod(normalized,p.trim,V(tankX,0,crown-.015),V(tankX,0,crown+.075),.20,16);
-  const grilleX=hasArm ? -2.43 : -2.80, grilleY=hasArm ? -.67 : 0;
-  box(normalized,p.frame,.49,hasArm ? .47 : .93,.60,grilleX,grilleY,1.33);
-  for (let j=0;j<5;j++) box(normalized,p.trim,.035,hasArm ? .36 : .68,.033,grilleX-.255,grilleY,1.09+j*.1);
-  for (const y of [-.94, .94]) box(normalized, p.tail, .08, .24, .12, -2.94, y, 1.05);
-
-  cabProfile(normalized, p.ivory, [[.23,1.15],[1.94,1.15],[1.94,1.92],[1.53,2.73],[.29,2.73]], .88);
-  plate(normalized, p.glass, [[1.918,-.78,1.99],[1.918,.78,1.99],[1.594,.78,2.628],[1.594,-.78,2.628]]);
-  for (const side of [-1, 1]) {
-    const y = side * .91;
-    plate(normalized, p.glass, [[.40,y,1.99],[1.82,y,1.99],[1.49,y,2.62],[.40,y,2.62]]);
-    box(normalized, p.frame, .15, .038, .03, .51, y, 1.83);
-    box(normalized, p.amber, 1.51, .035, .078, 1.09, y, 1.51);
-    box(normalized, p.steel, .82, .23, .075, .66, side * 1.01, 1.0);
-    box(normalized, p.lamp, .06, .26, .105, 1.98, side*.67, 1.56);
+  for(const y of [-.91,.91]) {
+    rod(unit,p.ivory,V(-1.97,y,-.67),V(1.99,y,-.67),.085,12);
+    // Low hand rail along the crown; three attachment feet and end returns.
+    for(const x of [-1.65,0,1.65]) rod(unit,p.steel,V(x,y*.55,.72),V(x,y*.55,1.055),.02);
+    rod(unit,p.steel,V(-1.65,y*.55,1.055),V(1.65,y*.55,1.055),.025);
   }
-  box(normalized, p.trim, 1.35, 1.89, .07, .92, 0, 2.76);
-  const wheels = vehicle.wheels;
-  const wheelPositions = Array.isArray(wheels) && wheels.length && wheels.every(w => Number.isFinite(w.x) && Number.isFinite(w.y))
-    ? wheels.map(w => [w.x / normalized.scale.x, w.y / normalized.scale.y]) :
-    [[-1.94,-1.02],[-1.94,1.02],[1.35,-1.02],[1.35,1.02]];
-  for (const [x,y] of wheelPositions) {
-    const side = Math.sign(y);
-    mesh(normalized, new THREE.CylinderGeometry(.54,.54,.36,24), p.tire, x, y, .54);
-    mesh(normalized, new THREE.CylinderGeometry(.315,.315,.035,20), p.rim, x, y + side*.187, .54);
-    mesh(normalized, new THREE.CylinderGeometry(.13,.13,.045,12), p.frame, x, y + side*.206, .54);
-    for (let j=0;j<6;j++) {
-      const a=j*Math.PI/3;
-      mesh(normalized, new THREE.CylinderGeometry(.028,.028,.025,6), p.steel, x+.21*Math.cos(a), y+side*.213, .54+.21*Math.sin(a));
-    }
-  }
-
-  // Each curved assembly has its own mounting fork and two connected rails.
-  for (const side of [-1, 1]) {
-    const mount = V(1.81,side*.68,1.02), fork = V(2.48,side*.72,1.23);
-    rod(normalized,p.trim,mount,fork,.092);
-    rod(normalized,p.steel,V(1.88,side*.66,.73),fork,.052);
-    const rails = [];
-    for (const dx of [-.11,.11]) {
-      const points=[
-        V(2.30+dx,side*.24,1.00), V(2.63+dx,side*.26,1.48),
-        V(2.82+dx,side*.45,2.01), V(2.91+dx,side*.74,2.17),
-        V(2.93+dx,side*1.03,1.96), V(2.87+dx,side*1.14,1.44),
-        V(2.67+dx,side*1.13,1.07)
-      ];
-      tube(normalized,p.amber,points,.056);
-      rails.push(points);
-    }
-    for (const i of [0,2,3,5,6]) rod(normalized,p.trim,rails[0][i],rails[1][i],.034);
-    rod(normalized,p.trim,rails[0][0],rails[0][6],.046);
-  }
-  return assembly;
+  rod(unit,p.steel,V(.86,0,.82),V(.86,0,.90),.25,22);
+  rod(unit,p.ivory,V(.86,0,.90),V(.86,0,.93),.28,22);
+  for(const y of [.19,.61]) tube(unit,p.steel,[V(2.22,y,-.84),V(2.24,y,.76),V(2.15,y,.94),V(1.93,y,.87)],.025);
+  for(let z=-.72;z<.82;z+=.25) rod(unit,p.steel,V(2.24,.19,z),V(2.24,.61,z),.021);
 }
 
+function wheelNode(assembly,w,p) {
+  const knuckle=new THREE.Group(), spin=new THREE.Group();
+  const side=Math.sign(w.y)||1,r=w.radius,d=w.width;
+  knuckle.position.set(w.x,w.y,r);
+  knuckle.name=w.id;
+  knuckle.add(spin);assembly.add(knuckle);
+  mesh(spin,new THREE.CylinderGeometry(r,r,d*.90,32),p.tire);
+  for(const n of [-1,1]) {
+    const ring=mesh(spin,new THREE.TorusGeometry(r*.81,r*.165,8,32),p.tire,0,n*d*.40,0);
+    ring.rotation.x=Math.PI/2;
+  }
+  const face=side*(d*.50);
+  mesh(spin,new THREE.CylinderGeometry(r*.61,r*.61,d*.08,28),p.rim,0,face,0);
+  mesh(spin,new THREE.CylinderGeometry(r*.25,r*.25,d*.21,20),w.driven?p.trim:p.steel,0,face+side*.025,0);
+  for(let j=0;j<8;j++){
+    const a=j*Math.PI/4;
+    mesh(spin,new THREE.CylinderGeometry(r*.048,r*.048,d*.10,6),p.steel,r*.40*Math.cos(a),face+side*.025,r*.40*Math.sin(a));
+  }
+  return {knuckle,spin};
+}
+
+function frontBows(body,p) {
+  // The front-on photo shows two high, outboard bowed probes with several stays,
+  // rather than short loops hidden by the cab. The middle bracket carries the sensor.
+  for(const side of [-1,1]){
+    const v=(x,y,z)=>V(x,side*y,z);
+    tube(body,p.steel,[v(4.44,1.46,.67),v(4.45,1.52,.86),v(4.44,1.53,1.54),
+      v(4.42,1.53,2.38),v(4.39,1.53,3.42),v(4.34,1.52,3.79),v(4.26,1.51,3.98)],.047);
+    rod(body,p.trim,v(4.44,1.50,.81),v(4.44,1.53,1.70),.052);
+    for(const z of [.86,1.03,3.53,3.69]) rod(body,p.amber,v(z>3?4.37:4.44,1.52,z),v(z>3?4.36:4.44,1.52,z+.095),.056);
+    for (const [mountX,z,probeX] of [[3.96,1.17,4.44],[3.79,2.38,4.42],[3.61,3.34,4.39]]) {
+      tube(body,p.steel,[v(mountX,1.08,z-.15),v(mountX+.12,1.26,z-.02),v(probeX,1.53,z)],.035);
+      rod(body,p.trim,v(mountX-.24,1.05,z-.30),v(probeX,1.53,z),.023);
+    }
+    box(body,p.trim,.24,.19,.045,4.40,side*1.46,2.26);
+    rod(body,p.trim,v(4.34,1.53,2.30),v(4.34,1.41,2.36),.026);
+    box(body,p.frame,.31,.14,.20,4.36,side*1.44,.60);
+  }
+}
+
+function chassis(config, shadow) {
+  const assembly=new THREE.Group(), body=new THREE.Group();
+  assembly.add(body);
+  const v=config.vehicle, scale=truckScale(v);
+  body.scale.set(scale.x,scale.y,scale.z);
+  const p={
+    frame:material(0x233237,.45),trim:material(0x454f51,.54),ivory:material(0xf1f2ed,.24,.42),
+    steel:material(0xb1bab8,.58,.36),tire:material(0x25282a,.03,.89),rim:material(0x728184,.65,.42),
+    glass:material(0x274552,.41,.24),amber:material(0xf8b43e,.23,.37),lamp:material(0xffefc9,.1),
+    tail:material(0xb73430,.15),pack:material(0x33434a,.40),inset:material(0x162327,.15)
+  };
+  p.glass.side=THREE.DoubleSide;
+  contactShadow(body,shadow,10.9,3.70);
+  // Longitudinal frame members and crossmembers remain visible between the battery boxes.
+  for(const y of [-.53,.53]) box(body,p.frame,8.99,.18,.41,-.11,y,1.00);
+  for(const x of [-4.15,-3.20,-2.14,-1.20,-.2,1.12,2.02,3.14,4.06]) box(body,p.trim,.13,1.32,.26,x,0,.99);
+  box(body,p.trim,6.33,2.36,.14,-1.35,0,1.34);
+  box(body,p.frame,.22,2.48,.28,-4.66,0,.85);
+  for(const y of [-.89,.89]) {
+    box(body,p.tail,.075,.46,.15,-4.795,y,1.03);
+    box(body,p.amber,.08,.14,.14,-4.80,y*1.18,1.03);
+  }
+  waterTank(assembly,v.tank,p);
+  // Full-width louvred pump / hose cabinet abuts the rear of the tank.
+  box(body,p.ivory,.59,2.31,1.65,-4.44,0,2.19);
+  for(const side of [-1,1]) {
+    box(body,p.trim,.43,.018,1.42,-4.44,side*1.16,2.19);
+    for(let k=0;k<12;k++) box(body,p.ivory,.42,.039,.055,-4.44,side*1.18,1.58+k*.11);
+  }
+  box(body,p.inset,.035,1.90,1.28,-4.75,0,2.18);
+  box(body,p.steel,.12,.72,.19,-4.79,0,1.64);
+  box(body,p.trim,.11,.58,.40,-4.795,0,2.43);
+  for(const y of [-.37,.37]) tube(body,p.trim,[V(-4.82,y,2.41),V(-4.82,y+.07,2.04),V(-4.82,y,1.71)],.035);
+  // The wheel-truck has a high, nearly flat-fronted white cab with a wide dark windscreen.
+  cabProfile(body,p.ivory,[[1.85,1.26],[4.32,1.26],[4.32,2.28],[4.08,3.37],[1.88,3.37]],1.115);
+  // The sloping front skin gains 20 mm from the extrusion bevel. Both windscreen
+  // layers follow that slope with distinct stand-offs throughout their height.
+  const frontSkin=z=>4.32-(z-2.28)*.24/(3.37-2.28);
+  function windscreen(mat,low,high,halfWidth,offset) {
+    const lower=frontSkin(low)+offset, upper=frontSkin(high)+offset;
+    plate(body,mat,[[lower,-halfWidth,low],[lower,halfWidth,low],[upper,halfWidth,high],[upper,-halfWidth,high]]);
+  }
+  windscreen(p.inset,2.395,3.245,1.040,.029);
+  windscreen(p.glass,2.43,3.215,1.015,.037);
+  box(body,p.trim,2.20,2.36,.09,2.99,0,3.395);
+  box(body,p.ivory,.47,2.42,.13,4.04,0,3.37);
+  box(body,p.steel,.05,1.99,.42,4.345,0,1.99);
+  for(let k=0;k<4;k++) box(body,p.inset,.06,1.83,.024,4.365,0,1.86+.086*k);
+  box(body,p.ivory,.36,2.38,.34,4.25,0,1.15);
+  box(body,p.frame,.26,2.53,.14,4.59,0,.73);
+  for(let i=-5;i<=5;i++) {
+    const stripe=box(body,p.amber,.018,.105,.15,4.728,i*.228,.73);stripe.rotation.x=-.36;
+  }
+  for(const side of [-1,1]) {
+    // End caps are at ±(1.115 + .025 bevel thickness).
+    const y=side*1.151, glassY=side*1.160;
+    plate(body,p.inset,[[2.215,y,2.385],[4.09,y,2.385],[3.918,y,3.228],[2.215,y,3.228]]);
+    plate(body,p.glass,[[2.25,glassY,2.42],[4.052,glassY,2.42],[3.887,glassY,3.193],[2.25,glassY,3.193]]);
+    box(body,p.frame,.22,.037,.043,2.26,y,2.22);
+    box(body,p.steel,1.12,.24,.095,2.16,side*1.06,1.04);
+    box(body,p.inset,.075,.42,.20,4.415,side*.85,1.23);
+    box(body,p.lamp,.082,.32,.106,4.428,side*.85,1.26);
+    rod(body,p.trim,V(3.88,y,2.89),V(3.90,side*1.32,2.90),.028);
+    box(body,p.trim,.14,.19,.36,3.90,side*1.33,2.74);
+  }
+  // Dark battery enclosures on both frame rails, between steering axle and tandem.
+  for(const [index,b] of (v.battery?.packs??[]).entries()){
+    const side=Math.sign(b.y)||1;
+    const pack=box(assembly,p.pack,b.length,b.width,b.height,b.x,b.y,b.z);
+    pack.name='traction-battery-'+index;
+    for(const dx of [-.36,.36]) box(assembly,p.trim,.05*scale.x,b.width+.012*scale.y,b.height+.022*scale.z,b.x+b.length*dx,b.y,b.z);
+    box(assembly,p.amber,b.length*.30,.017*scale.y,.043*scale.z,b.x,b.y+side*b.width/2,b.z+b.height*.24);
+  }
+  if(v.chargePort){
+    const c=v.chargePort, socket=new THREE.Group();
+    socket.name='charge-port';socket.position.set(c.x,c.y,c.z);socket.rotation.z=c.yaw;
+    assembly.add(socket);
+    // Orange rim surrounds the dark receptacle. Its face origin and normal are the dock datum.
+    box(socket,p.frame,.066,.36*scale.y,.34*scale.z,-.043,0,0);
+    for(const [size,depth,mat] of [[.129,-.032,p.amber],[.088,-.014,p.inset]]) {
+      const cap=mesh(socket,new THREE.CylinderGeometry(size*scale.z,size*scale.z,.032,20),mat,depth,0,0);cap.rotation.z=Math.PI/2;
+    }
+    for(const [y,z] of [[-.035,.035],[.035,.035],[0,-.046]]) rod(socket,p.steel,V(-.025,y,z),V(0,y,z),.013,8);
+  }
+  frontBows(body,p);
+  const byAxle=new Map();
+  v.wheels.forEach(w=>{const peers=byAxle.get(w.x)??[];peers.push(w);byAxle.set(w.x,peers);});
+  for(const [x,peers] of byAxle) {
+    const ys=peers.map(w=>w.y),z=peers[0].radius;
+    if(peers.length>1) rod(assembly,p.frame,V(x,Math.min(...ys),z),V(x,Math.max(...ys),z),.105*scale.z);
+    if(peers.some(w=>w.driven)){
+      const diff=mesh(assembly,new THREE.SphereGeometry(.21*scale.z,12,8),p.trim,x,0,z);
+      diff.scale.set(1.16,1.28,.90);
+    }
+  }
+  assembly.userData.wheelNodes=v.wheels.map(w=>wheelNode(assembly,w,p));
+  return assembly;
+}
 
 // A rigid box section with its long axis between two pins.
 function section(group, mat, a, b, width, height, lateral) {
@@ -183,7 +264,7 @@ function bristleSurface(group, a, b, radius) {
   const axis=b.clone().sub(a);
   const length=axis.length();
   const verts=[], colors=[], tris=[], bands=200, sectors=40;
-  const dark=new THREE.Color(0x305351), bright=new THREE.Color(0x7aaba2), c=new THREE.Color();
+  const dark=new THREE.Color(0x2c3538), bright=new THREE.Color(0x657175), c=new THREE.Color();
   for(let i=0;i<=bands;i++) for(let j=0;j<=sectors;j++) {
     const t=i/bands, angle=TAU*j/sectors;
     // Two interleaved helical rows share one compact mesh.
@@ -214,14 +295,14 @@ function workingArm(g) {
   group.name='central-cleaning-arm';
   const v=p=>V(p.x,p.y,p.z);
   const base=v(g.base), p=v(g.shoulder), w=v(g.wrist);
-  const a=v(g.brushA), b=v(g.brushB), center=v(g.brushCenter);
+  const a=v(g.brushA), b=v(g.brushB);
   const forward=w.clone().sub(p).normalize();
   const cross=Z.clone().cross(forward).normalize();
   const top=forward.clone().cross(cross).normalize();
   const flat=V(forward.x,forward.y,0).normalize();
   const offset=(at,dir,d)=>at.clone().addScaledVector(dir,d);
-  const ivory=material(0xd7ddca,.25,.52), edge=material(0x75857d,.38),
-    frame=material(0x40504c,.55), steel=material(0xb4bbb4,.68,.29),
+  const ivory=material(0xe9e7dd,.22,.5), edge=material(0x858c8c,.40),
+    frame=material(0x394042,.48), steel=material(0xbec6c9,.46,.3),
     chain=material(0x2c3938,.16,.8), stripe=material(0xd99f50,.28),
     hose=material(0x263730,.04,.82);
 
@@ -237,6 +318,7 @@ function workingArm(g) {
 
   // Two sides of the upper stand converge at the shoulder. The inboard lifting
   // cylinder below the boom spans from the stand to the first half of the beam.
+  section(group,ivory,offset(base,Z,.20),p,.43,.32,cross);
   for (const sign of [-1,1]) {
     const lower=offset(offset(base,Z,.20),cross,sign*.27);
     const upper=offset(p,cross,sign*.13);
@@ -253,15 +335,15 @@ function workingArm(g) {
     rod(group,edge,offset(ctr,cross,-.21),offset(ctr,cross,.21),.041);
   }
 
-  section(group,ivory,p,w,.285,.250,cross);
-  section(group,edge,offset(p,top,-.155),offset(p.clone().lerp(w,.95),top,-.155),.22,.057,cross);
+  section(group,ivory,p,w,.35,.28,cross);
+  section(group,edge,offset(p,top,-.162),offset(p.clone().lerp(w,.95),top,-.162),.26,.055,cross);
   rod(group,steel,offset(p,cross,-.235),offset(p,cross,.235),.115,20);
   for(const sign of [-1,1]) {
     const bolt=offset(p,cross,sign*.234);
     rod(group,stripe,bolt,offset(bolt,cross,sign*.023),.056,9);
   }
   const lowerCylinder=offset(offset(base,Z,.64),flat,.18);
-  const upperCylinder=offset(p.clone().lerp(w,.47),top,-.19);
+  const upperCylinder=offset(p.clone().lerp(w,.28),top,-.19);
   const midpoint=lowerCylinder.clone().lerp(upperCylinder,.61);
   rod(group,frame,lowerCylinder,midpoint,.090,14);
   rod(group,steel,midpoint,upperCylinder,.047,12);
@@ -279,17 +361,38 @@ function workingArm(g) {
     offset(p,cross,.23),railPoint(.07,.15),railPoint(.18,.065)],.034);
   rod(group,steel,offset(w,cross,-.19),offset(w,cross,.19),.095,16);
 
-  const rollerAxis=b.clone().sub(a).normalize();
-  const inward=w.clone().sub(center);
-  inward.addScaledVector(rollerAxis,-inward.dot(rollerAxis)).normalize();
-  const backing=g.brushRadius+.055, rear=offset(center,inward,backing);
-  const backA=offset(a,inward,backing), backB=offset(b,inward,backing);
+  const rollerAxis=v(g.axis), inward=v(g.inward), side=rollerAxis.clone().cross(inward);
+  const radius=g.brushRadius, backing=radius*1.14, rear=offset(v(g.brushMount),inward,backing);
+  const endA=v(g.shellA), endB=v(g.shellB);
+  const backA=offset(endA,inward,backing), backB=offset(endB,inward,backing);
   if(w.distanceTo(rear)>.02) rod(group,frame,w,rear,.085,12);
-  section(group,ivory,backA,backB,.10,.12,inward);
-  for(const tip of [a,b]) {
-    const socket=offset(tip,inward,backing);
-    rod(group,edge,socket,tip,.048,10);
-    rod(group,frame,offset(tip,rollerAxis,-.044),offset(tip,rollerAxis,.044),g.brushRadius*.77,20);
+  section(group,steel,backA,backB,3.2*radius,.15*radius,side);
+  // The narrow end-on profile and long folded-metal hood are visible in all four photos.
+  for(const sign of [-1,1]) {
+    const sideA=offset(offset(endA,side,sign*1.55*radius),inward,.55*radius);
+    const sideB=offset(offset(endB,side,sign*1.55*radius),inward,.55*radius);
+    section(group,steel,sideA,sideB,.10*radius,1.18*radius,side);
+  }
+  for(const [tip,inset] of [[endA,1],[endB,-1]]) {
+    const plateCenter=offset(offset(tip,rollerAxis,inset*.10*radius),inward,.42*radius);
+    section(group,edge,offset(plateCenter,rollerAxis,-.10*radius),offset(plateCenter,rollerAxis,.10*radius),
+      3.17*radius,1.44*radius,side);
+  }
+  const railA=offset(offset(endA,side,1.93*radius),inward,-.13*radius);
+  const railB=offset(offset(endB,side,1.93*radius),inward,-.13*radius);
+  rod(group,steel,railA,railB,.070*radius,10);
+  const nozzles=Math.max(3,Math.ceil(g.guardLength/.70));
+  for(let i=0;i<nozzles;i++) {
+    const t=(i+.5)/nozzles;
+    const nozzle=railA.clone().lerp(railB,t);
+    rod(group,edge,offset(nozzle,side,-.49*radius),nozzle,.11*radius,8);
+    rod(group,stripe,nozzle,offset(nozzle,inward,-.16*radius),.12*radius,8);
+  }
+  const motorEnd=v(g.motorEnd);
+  rod(group,frame,endB,motorEnd,.76*radius,16);
+  for(const t of [.15,.27,.39,.51,.63,.75,.87]) {
+    const rib=endB.clone().lerp(motorEnd,t);
+    rod(group,edge,rib,offset(rib,rollerAxis,Math.min(radius*.08,(g.headLength-g.guardLength)*.05)),radius*.86,16);
   }
   tube(group,hose,[railPoint(.86,.06),offset(w,top,.26),offset(w,cross,-.23),
     offset(rear,cross,-.11),rear],.028);
@@ -474,7 +577,7 @@ export class YardView {
     this.vehicle=chassis(config,shadow);
     this.scene.add(this.vehicle);
     this.armMode=null;
-    this.setArmPose('right-low');
+    this.setArmPose('stowed');
     this.frustums=new THREE.Group();
     this.vehicle.add(this.frustums);
     for (const sensor of config.sensors) {
@@ -493,7 +596,8 @@ export class YardView {
     grid.material.opacity=.48;
     this.scene.add(grid);
     routeRibbon(this.scene,this.route,config.road?.width ?? 6);
-    if(config.provenance?.kind==='template') buildShed(this.scene,{x:x0-9,y:y0-11});
+    // Place the decorative factory shed outside the vehicle inspection sightlines.
+    if(config.provenance?.kind==='template') buildShed(this.scene,{x:x0-28,y:y0+24});
     else if(config.dock && Number.isFinite(config.dock.x) && Number.isFinite(config.dock.y)) buildShed(this.scene,config.dock);
 
     const ringPoints=[];
@@ -555,16 +659,27 @@ export class YardView {
 
   preset(mode) {
     const pose=this.pose;
-    this.target.set(pose.x,pose.y,mode==='vehicle'?1.35:.8);
-    if(mode==='vehicle') {
-      this.distance=this.arm?14.6:12.5;
-      this.elevation=this.arm ? .33 : .34;
-      this.azimuth=pose.yaw+(this.arm?-2.46:-.78);
-      if(this.arm) {
-        this.target.y-=.70*Math.cos(pose.yaw);
-        this.target.x+=.70*Math.sin(pose.yaw);
-        this.target.z+=.60;
-      }
+    this.target.set(pose.x,pose.y,(pose.z || 0)+.8);
+    if(mode==='vehicle' || mode==='side') {
+      const length=this.config.vehicle.length;
+      const aspect=this.container.clientWidth/Math.max(1,this.container.clientHeight);
+      const breadth=Math.max(length,this.config.vehicle.width+3);
+      this.distance=Math.max(11.8,length*1.24,breadth*1.57/Math.max(.40,aspect));
+      // From the left the socket, battery and three axles are visible. The
+      // second angle also shows the rear equipment cabinet behind the tank.
+      this.elevation=mode==='side' ? .13 : .22;
+      this.azimuth=pose.yaw+(mode==='side' ? 1.93 : .78);
+      this.target.z=(pose.z||0)+this.config.vehicle.height*.59;
+    } else if(mode==='dock') {
+      const port=this.config.vehicle.chargePort;
+      const x=port?.x ?? .75, y=port?.y ?? this.config.vehicle.width/2;
+      const portSide=Math.sign(y) || 1;
+      this.target.x+=x*Math.cos(pose.yaw)-y*Math.sin(pose.yaw);
+      this.target.y+=x*Math.sin(pose.yaw)+y*Math.cos(pose.yaw);
+      this.target.z=(pose.z||0)+(port?.z ?? 1.04)+.28;
+      this.azimuth=pose.yaw+portSide*.72;
+      this.elevation=.25;
+      this.distance=Math.max(6.1,this.config.vehicle.width*2.65);
     } else if(mode==='top') {
       this.distance=80;
       this.elevation=Math.PI/2-.001;
@@ -716,6 +831,15 @@ export class YardView {
       this.target.z+=(next.z||0)-(previous.z||0);
     }
     this.pose={...next};
+    if(this.lastWheelPose && (next.x!==this.lastWheelPose.x || next.y!==this.lastWheelPose.y || next.yaw!==this.lastWheelPose.yaw)) {
+      const motion=wheelTravel(this.config.vehicle,this.lastWheelPose,next);
+      this.vehicle.userData.wheelNodes.forEach(({knuckle,spin},i)=>{
+        knuckle.rotation.z=motion[i].steer;
+        spin.rotation.y=(spin.rotation.y+motion[i].deltaAngle)%TAU;
+        knuckle.userData.driveShare=motion[i].driveShare;
+      });
+    }
+    this.lastWheelPose={...next};
     this.vehicle.position.set(next.x,next.y,next.z||0);
     this.vehicle.rotation.z=next.yaw;
     this.ring.position.set(next.x,next.y,next.z||0);

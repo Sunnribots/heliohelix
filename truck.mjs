@@ -1,0 +1,157 @@
+// All positions are in metres in the vehicle frame (+X forwards, +Y left).
+// Proportions follow the wheel-truck photographs; dimensions and energy ratings are template values.
+export const TRUCK_SIZE = Object.freeze({length:9.6,width:2.55,height:3.45});
+const rad = degrees => degrees * Math.PI / 180;
+
+function measured(value, keys, label) {
+  if (!value || typeof value !== 'object' || !keys.every(k => Number.isFinite(value[k]))) {
+    throw Error('车辆'+label+'参数无效');
+  }
+  return value;
+}
+
+function bounds(value, keys, label) {
+  measured(value, keys, label);
+  if (keys.some(k => value[k]<=0)) throw Error('车辆'+label+'尺寸或容量需大于零');
+}
+
+export function truckScale(v) {
+  return {x:v.length/TRUCK_SIZE.length,y:v.width/TRUCK_SIZE.width,z:v.height/TRUCK_SIZE.height};
+}
+
+export function truckSensors(vehicle) {
+  const s=truckScale(vehicle);
+  const make=(id,label,x,y,z,yaw,pitch,hfov,vfov,range,color) =>
+    ({id,label,x:x*s.x,y:y*s.y,z:z*s.z,yaw:rad(yaw),pitch:rad(pitch),hfov:rad(hfov),vfov:rad(vfov),range,color});
+  return [
+    make('forward','前向感知',3.58,0,3.43,0,-7,78,29,16,'#40c5c1'),
+    make('left','左弓探障',4.42,1.41,2.38,32,-8,85,35,12,'#e3a95b'),
+    make('right','右弓探障',4.42,-1.41,2.38,-32,-8,85,35,12,'#788fe6')
+  ];
+}
+
+// Transit envelope with arm stowed. The outboard probe tubes and collars extend
+// 1.585 m from centreline on the reference truck; detector heads sit inboard.
+export function transportWidth(vehicle,sensors) {
+  const halfBow=1.585*truckScale(vehicle).y;
+  let left=halfBow, right=-halfBow;
+  function register(center,half) {
+    left=Math.max(left,center+half);
+    right=Math.min(right,center-half);
+  }
+  register(vehicle.tank.y,vehicle.tank.width/2);
+  for(const w of vehicle.wheels) register(w.y,w.width/2);
+  for(const b of vehicle.battery?.packs??[]) register(b.y,b.width/2);
+  if(vehicle.chargePort) register(vehicle.chargePort.y,.18*truckScale(vehicle).y*Math.abs(Math.cos(vehicle.chargePort.yaw))+.077*Math.abs(Math.sin(vehicle.chargePort.yaw)));
+  for(const sensor of sensors) {
+    // Project the sensor housing's three oriented axes onto the vehicle lateral axis.
+    const sin=Math.abs(Math.sin(sensor.yaw)), cos=Math.abs(Math.cos(sensor.yaw));
+    const half=.11*sin*Math.abs(Math.cos(sensor.pitch))+.115*cos+.095*sin*Math.abs(Math.sin(sensor.pitch));
+    register(sensor.y,half);
+  }
+  return left-right;
+}
+
+export function normalizeTruck(v) {
+  const s=truckScale(v);
+  // Nominal loaded mass and wheel-end drive limits for the configurable truck.
+  const drive={massKg:26000,maxWheelTorqueNm:3200,grip:.65,brakeDecelMps2:2.0,...v.drive};
+  bounds(drive,['massKg','maxWheelTorqueNm','grip','brakeDecelMps2'],'纵向驱动');
+  v.drive=drive;
+  const defaultWheels=[];
+  for (const [axle,x] of [3.08,-1.75,-3.17].entries()) {
+    for (const side of [1,-1]) {
+      defaultWheels.push({id:['front','middle','rear'][axle]+'-'+(side>0?'left':'right'),
+        x:x*s.x,y:side*1.075*s.y,radius:.57*s.z,width:.36*s.y,driven:true,steers:axle===0});
+    }
+  }
+  const wheels=v.wheels ?? defaultWheels;
+  if (!Array.isArray(wheels) || !wheels.length || wheels.length>32) throw Error('车轮布置数量需为 1 至 32');
+  const leadingAxle=Math.max(...wheels.map(w=>w?.x));
+  const wheelIds=new Set();
+  v.wheels=wheels.map((w,i)=>{
+    measured(w,['x','y'],'车轮');
+    const wheel={id:'wheel-'+i,radius:.57*s.z,width:.36*s.y,steers:w.x===leadingAxle,driven:true,...w};
+    bounds(wheel,['radius','width'],'车轮');
+    if(wheel.maxTorqueNm!==undefined) bounds(wheel,['maxTorqueNm'],'轮端扭矩');
+    if(typeof wheel.id!=='string'||!wheel.id||wheelIds.has(wheel.id)||
+       typeof wheel.driven!=='boolean'||typeof wheel.steers!=='boolean') throw Error('车轮编号或驱动、转向配置无效');
+    wheelIds.add(wheel.id);
+    return wheel;
+  });
+  const tank={x:-1.94*s.x,y:0,z:2.38*s.z,length:4.38*s.x,width:2.28*s.y,height:1.68*s.z,
+    capacityL:10000*s.x*s.y*s.z,...v.tank};
+  measured(tank,['x','y','z'],'水箱');bounds(tank,['length','width','height','capacityL'],'水箱');
+  v.tank=tank;
+  if(v.battery!==null) {
+    const battery={capacityKWh:240,initialSoc:.4,...v.battery};
+    bounds(battery,['capacityKWh'],'电池');
+    if(!Number.isFinite(battery.initialSoc)||battery.initialSoc<0||battery.initialSoc>1) throw Error('电池初始荷电比例需为 0 至 1');
+    const packs=battery.packs ?? [1,-1].map(n=>({x:.66*s.x,y:n*.945*s.y,z:.96*s.z,
+      length:2.30*s.x,width:.55*s.y,height:.66*s.z}));
+    if(!Array.isArray(packs)||!packs.length||packs.length>16) throw Error('电池箱布置数量需为 1 至 16');
+    battery.packs=packs.map(pack=>{
+      measured(pack,['x','y','z'],'电池箱');bounds(pack,['length','width','height'],'电池箱');
+      return {...pack};
+    });
+    v.battery=battery;
+  }
+  if(v.chargePort!==null) {
+    const port={x:.66*s.x,y:1.245*s.y,z:1.05*s.z,yaw:Math.PI/2,...v.chargePort};
+    measured(port,['x','y','z','yaw'],'充电口');
+    v.chargePort=port;
+  }
+  return v;
+}
+
+// Arc length is projected along each axle's rolling direction. A tandem's fixed wheels
+// can scrub laterally; their reported roll contains only the longitudinal component.
+export function wheelTravel(vehicle,from,to) {
+  const da=Math.atan2(Math.sin(to.yaw-from.yaw),Math.cos(to.yaw-from.yaw));
+  const mid=from.yaw+da/2, dx=to.x-from.x, dy=to.y-from.y;
+  // Recover body arc length from the endpoint chord, including backwards motion.
+  const arc=Math.abs(da)<1e-7 ? 1 : da/(2*Math.sin(da/2));
+  const longitudinal=(dx*Math.cos(mid)+dy*Math.sin(mid))*arc;
+  const lateral=(-dx*Math.sin(mid)+dy*Math.cos(mid))*arc;
+  const driven=vehicle.wheels.filter(w=>w.driven).length;
+  return vehicle.wheels.map(w=>{
+    const along=longitudinal-da*w.y, across=lateral+da*w.x;
+    const reverse=along<0?-1:1;
+    const steer=w.steers && (along!==0 || across!==0) ? Math.atan2(reverse*across,reverse*along) : 0;
+    const travel=w.steers ? reverse*Math.hypot(along,across) : along;
+    return {id:w.id,deltaAngle:travel/w.radius,steer,driveShare:w.driven ? 1/driven : 0};
+  });
+}
+
+// A level-ground longitudinal bench. Gravity is shared equally by the configured
+// wheels. Each driven wheel supplies force up to both its motor and adhesion limits.
+// Braking acts on all wheels. No drag or grade is applied during constant-speed travel.
+export function driveStep(vehicle,speedMps,targetMps,dt) {
+  if (![speedMps,targetMps,dt].every(Number.isFinite) || dt<0) throw Error('车辆速度及时间步长无效');
+  const d=vehicle.drive;
+  const wheelLimitN=d.grip*d.massKg*9.81/vehicle.wheels.length;
+  const forces=vehicle.wheels.map(w=>w.driven ? Math.min(wheelLimitN,(w.maxTorqueNm??d.maxWheelTorqueNm)/w.radius) : 0);
+  const totalN=forces.reduce((sum,f)=>sum+f,0);
+  const accel=totalN/d.massKg, brake=Math.min(d.brakeDecelMps2,d.grip*9.81);
+  let v=speedMps, time=dt, distanceM=0, driveSeconds=0;
+  function accelerateTo(target,rate,traction) {
+    const sign=Math.sign(target-v);
+    if (!time || !sign || !rate) return;
+    const duration=Math.min(time,Math.abs(target-v)/rate);
+    const next=duration===Math.abs(target-v)/rate ? target : v+sign*rate*duration;
+    distanceM+=(v+next)*.5*duration;
+    if(traction) driveSeconds+=sign*duration;
+    time-=duration;
+    v=next;
+  }
+  // A reversal must brake to rest before the motors pull in the new direction.
+  if(v*targetMps<0) accelerateTo(0,brake,false);
+  if(time && v*targetMps>=0) {
+    const pulling=Math.abs(targetMps)>Math.abs(v);
+    accelerateTo(targetMps,pulling?accel:brake,pulling);
+  }
+  distanceM+=time*v;
+  const duty=dt ? driveSeconds/dt : 0;
+  return {speedMps:v,distanceM,driveForceN:totalN*duty,
+    wheelTorqueNm:forces.map((f,i)=>f*vehicle.wheels[i].radius*duty)};
+}

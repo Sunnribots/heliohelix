@@ -1,18 +1,16 @@
+import {TRUCK_SIZE, normalizeTruck, truckSensors, transportWidth} from './truck.mjs';
+import {normalizeDocking} from './docking.mjs';
 import {normalizeArm} from './arm-geometry.mjs';
 
 // Metres and radians throughout. X points forward, Y left and Z up in the vehicle frame.
 const radians = degrees => degrees * Math.PI / 180;
-const vehicleTemplate = {id: 'double-bow', name: '双前弓清洗车', length: 6.4, width: 2.5, height: 2.85};
+const vehicleTemplate = {id: 'double-bow', name: '双前弓六驱清洗卡车', ...TRUCK_SIZE};
 const mirrorTemplate = {width: 5.2, height: 3.2, z: 2.55, azimuth: -Math.PI / 2, tilt: radians(62)};
+const frontSensors = truckSensors(vehicleTemplate);
 
-const frontSensors = [
-  {id: 'forward', label: '前向感知', x: 1.9, y: 0, z: 2.65, yaw: 0, pitch: radians(-5),
-    hfov: radians(78), vfov: radians(29), range: 16, color: '#40c5c1'},
-  {id: 'left', label: '左弓感知', x: 2.35, y: 0.95, z: 1.95, yaw: radians(50), pitch: 0,
-    hfov: radians(85), vfov: radians(35), range: 12, color: '#e3a95b'},
-  {id: 'right', label: '右弓感知', x: 2.35, y: -0.95, z: 1.95, yaw: radians(-50), pitch: 0,
-    hfov: radians(85), vfov: radians(35), range: 12, color: '#788fe6'}
-];
+function dockingFor(vehicle, config) {
+  return vehicle.chargePort && vehicle.battery ? normalizeDocking(config) : null;
+}
 
 const validPoint = p => p && Number.isFinite(p.x) && Number.isFinite(p.y);
 const distance = (a, b) => Math.hypot(b.x - a.x, b.y - a.y);
@@ -48,12 +46,14 @@ export function routePose(route, meters = 0) {
 
 function checkedVehicle(extras = {}, overrides = {}) {
   const vehicle = {...vehicleTemplate, ...extras, ...overrides};
-  if (isRecord(extras.arm) && isRecord(overrides.arm)) vehicle.arm = {...extras.arm, ...overrides.arm};
+  for (const part of ['arm','tank','drive','battery','chargePort']) {
+    if (isRecord(extras[part]) && isRecord(overrides[part])) vehicle[part]={...extras[part],...overrides[part]};
+  }
   for (const field of ['width','height','length']) {
     if (!Number.isFinite(vehicle[field]) || vehicle[field] <= 0 || vehicle[field] > 100) throw new Error('车型模板的长、宽、高需大于零且不超过 100 米');
   }
   vehicle.arm = normalizeArm(vehicle.arm);
-  return vehicle;
+  return normalizeTruck(vehicle);
 }
 
 function checkedSensors(rows) {
@@ -117,8 +117,11 @@ export function createDemo() {
       x: pos.x + lateral * Math.cos(heading), y: pos.y + lateral * Math.sin(heading),
       azimuth: heading + Math.PI, tilt: radians(i === 0 ? 80 : [62,69,55][i%3])});
   }
-  return {schema: 'heliohelix.scene.v1', name: '厂内试验镜道', source: '演示厂区 · 双前弓轮式车身模板 · Rev C 机械臂',
-    vehicle: checkedVehicle(), sensors: checkedSensors(frontSensors), route, mirrors,
+  const vehicle=checkedVehicle();
+  const sensors=checkedSensors(truckSensors(vehicle));
+  vehicle.transportWidth=transportWidth(vehicle,sensors);
+  return {schema: 'heliohelix.scene.v1', name: '厂内试验镜道', source: '演示厂区 · 三轴六驱清洗卡车',
+    vehicle, docking:dockingFor(vehicle), sensors, route, mirrors,
     road: {id: 'test-lane', width: 6, oneWay: false, role: 'aisle'},
     provenance: {kind: 'template', origin: {x: 0, y: 0}, positioned: mirrors.length}};
 }
@@ -134,9 +137,13 @@ export function importScene(doc, options = {}) {
   const config = {...doc.heliohelix, ...options};
   if (Array.isArray(doc.route) && Array.isArray(doc.mirrors)) {
     if (!doc.mirrors.every(validPoint)) throw new Error('场景镜面缺少有效的米制坐标');
+    const vehicle=checkedVehicle(doc.vehicle,config.vehicle);
+    const sensors=checkedSensors(config.sensors ?? doc.sensors ?? truckSensors(vehicle));
+    vehicle.transportWidth=transportWidth(vehicle,sensors);
     return {schema: 'heliohelix.scene.v1', name: String(doc.name || '自定义试验场景'),
       source: String(doc.source || '本地场景文件'), provenance: doc.provenance ?? {kind: 'native'},
-      vehicle: checkedVehicle(doc.vehicle, config.vehicle), sensors: checkedSensors(config.sensors ?? doc.sensors ?? frontSensors),
+      vehicle, docking:dockingFor(vehicle,config.docking === undefined ? doc.docking : config.docking),
+      sensors,
       road: doc.road ?? {id: 'local-route', oneWay: false}, route: checkedRoute(doc.route),
       mirrors: checkedMirrors(doc.mirrors, config.mirrorDefaults, config.mirrorOverrides ?? {}, {x: 0, y: 0})};
   }
@@ -147,9 +154,11 @@ export function importScene(doc, options = {}) {
   const selectedVehicle = config.vehicleId ? snapshot.vehicles?.find(v => v.id === config.vehicleId) : null;
   if (config.vehicleId && !selectedVehicle) throw new Error('快照中找不到指定车辆');
   const vehicle = checkedVehicle({...selectedVehicle, ...(Number.isFinite(selectedVehicle?.width_m) ? {width: selectedVehicle.width_m} : {})}, config.vehicle);
+  const sensors=checkedSensors(config.sensors ?? truckSensors(vehicle));
+  vehicle.transportWidth=transportWidth(vehicle,sensors);
   const siteId = config.siteId ?? snapshot.site_id;
   const roads = geometry.roads.filter(r => r && r.enabled !== false && (!siteId || r.site_id === siteId)
-    && !(Number.isFinite(r.width_m) && r.width_m < vehicle.width)
+    && !(Number.isFinite(r.width_m) && r.width_m < vehicle.transportWidth)
     && Array.isArray(r.points) && r.points.length > 1 && r.points.every(validPoint) && routeLength(r.points) > 0);
   const mirrorRoad = geometry.mirrors.find(m => validPoint(m) && (!siteId || m.site_id === siteId) && m.road)?.road;
   let road;
@@ -171,7 +180,7 @@ export function importScene(doc, options = {}) {
   const version = snapshot.baseline_id ?? snapshot.version?.version_id ?? snapshot.layout?.id ?? snapshot.geometry_revision ?? null;
   return {schema: 'heliohelix.scene.v1', name: String(snapshot.project?.name || 'SOSSIM 镜场'),
     source: ['SOSSIM', snapshot.geometry_revision == null ? '' : 'DT V' + snapshot.geometry_revision, road.key || road.id, '三维姿态为模板'].filter(Boolean).join(' · '),
-    vehicle, sensors: checkedSensors(config.sensors ?? frontSensors), route, mirrors,
+    vehicle, docking:dockingFor(vehicle,config.docking), sensors, route, mirrors,
     road: {id: road.id, key: road.key, width: road.width_m, oneWay: road.one_way === true, role: road.role,
       siteId: field, evidence: road.evidence ?? null, from: road.from, to: road.to},
     provenance: {kind: 'sossim', baselineId: snapshot.baseline_id ?? null, snapshotId: snapshot.snapshot_id ?? null, slice: snapshot.scene_slice ?? null, geometryRevision: snapshot.geometry_revision ?? null,

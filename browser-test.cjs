@@ -111,11 +111,28 @@ async function main() {
     await page.evaluate(() => document.fonts.ready);
     const desktop = await inspectCanvas(page);
     if (process.env.SCREENSHOT) await page.screenshot({path:process.env.SCREENSHOT});
+    assert.equal(await page.$eval('#armPose', el => el.value),'stowed');
+    assert.match(await page.$eval('#source', el => el.textContent), /6×6/);
+    assert.equal(await page.$eval('[data-preset="vehicle"]', el => el.getAttribute('aria-pressed')),'true');
+    if(process.env.TRUCK_FRONT) await (await page.$('#canvas')).screenshot({path:process.env.TRUCK_FRONT});
+    if(process.env.TRUCK_SIDE) {
+      await page.click('[data-preset="side"]');
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      await (await page.$('#canvas')).screenshot({path:process.env.TRUCK_SIDE});
+      await page.click('[data-preset="vehicle"]');
+    }
+    assert.match(await page.$eval('#armInfo',el=>el.textContent),/有效刷长 5\.30 m · 总成 6\.10 m/);
     const poseIds = ['stowed','right-low','right-high','left-low','left-high'];
     const listedPoses = await page.$$eval('#armPose option',options => options.map(o => o.value));
     assert.deepEqual(listedPoses.sort(),[...poseIds].sort());
     const armReadouts = {};
     for (const pose of poseIds) armReadouts[pose] = await selectArmPose(page,pose);
+    if(process.env.TRUCK_BRUSH) {
+      await page.select('#armPose','left-low');
+      await page.click('[data-preset="vehicle"]');
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+      await (await page.$('#canvas')).screenshot({path:process.env.TRUCK_BRUSH});
+    }
     for (const side of ['left','right']) {
       const angles = pose => armReadouts[pose].match(/[-+−]?\d+(?:\.\d+)?/g);
       assert.notDeepEqual(angles(side+'-low'),angles(side+'-high'),'Upper and lower arm positions need distinct readouts');
@@ -158,6 +175,37 @@ async function main() {
         && Number(document.querySelector('#overlap').textContent.replace(/[,，]/g,'')) > 0);
       await assertArmPose(page,'left-high',armReadouts['left-high']);
     }
+    await setDistance(page,7);
+    await page.click('#dockStart');
+    await page.waitForFunction(()=>document.querySelector('#dockPhase').dataset.phase==='approach');
+    assert.equal(await page.$eval('#armPose',el=>el.value),'stowed');
+    assert.equal(await page.$eval('#distance',el=>el.disabled),true);
+    assert.equal(await page.$eval('#dockBoost',el=>el.hidden),true);
+    await page.select('#dockRate','5');
+    await page.waitForFunction(()=>document.querySelector('#dockPhase').dataset.phase==='charging');
+    await page.select('#dockRate','1');
+    assert.match(await page.$eval('#dockPower',el=>el.textContent),/120.0 kW/);
+    assert.ok(parseFloat(await page.$eval('#dockError',el=>el.textContent))<=35);
+    assert.ok(parseFloat(await page.$eval('#dockAngle',el=>el.textContent))<=1.5);
+    const readAdded=async()=>parseFloat(await page.$eval('#dockAdded',el=>el.textContent));
+    const beforeBoost=await readAdded();
+    await page.click('#dockBoost');
+    const afterBoost=await readAdded();
+    assert.ok(Math.abs(afterBoost-beforeBoost-18.8)<.15,'Charging should add 18.8 kWh in ten simulated minutes');
+    if(process.env.TRUCK_CHARGING) {
+      await page.evaluate(()=>scrollTo(0,0));
+      await page.screenshot({path:process.env.TRUCK_CHARGING});
+    }
+    await page.click('#dockExit');
+    assert.equal(await page.$eval('#dockPhase',el=>el.dataset.phase),'idle');
+    assert.equal(await page.$eval('#distance',el=>el.disabled),false);
+    assert.equal(await page.$eval('#distance',el=>el.value),'7');
+    await assertArmPose(page,'left-high',armReadouts['left-high']);
+    await page.click('#dockStart');
+    assert.equal(await readAdded(),0);
+    await page.click('#dockExit');
+    await page.click('#showCells');
+    await page.click('#showFrustums');
     const initialDistance = await page.$eval('#distance',el => Number(el.value));
     await page.click('#next');
     await page.waitForFunction(previous => Number(document.querySelector('#distance').value) !== previous,{},initialDistance);
@@ -166,7 +214,7 @@ async function main() {
     const playing = await page.$eval('#distance',el => Number(el.value));
     await page.waitForFunction(previous => Number(document.querySelector('#distance').value) !== previous,{},playing);
     await page.click('#play');
-    for (const preset of await page.$$('[data-preset]')) await preset.click();
+    for (const preset of await page.$$('[data-preset]:not([hidden])')) await preset.click();
     assert.ok(await page.$$eval('[data-preset]',buttons => buttons.length >= 2));
     const resolution = await page.$eval('#resolution',el => ({current:el.value,values:[...el.options].map(o => o.value)}));
     assert.ok(resolution.values.length >= 2,'Need at least two resolution settings');

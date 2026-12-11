@@ -13,7 +13,8 @@ ROOT = Path('/opt/heliohelix')
 NGINX = Path('/etc/nginx/conf.d/mfososs.conf')
 INC = Path('/etc/nginx/heliohelix.inc')
 FILES = ['index.html', 'signin.html', 'studio.css', 'app.mjs', 'scene.mjs', 'view.mjs',
-         'engine.mjs', 'arm-geometry.mjs', 'occupancy.mjs', 'vendor/octomap.wasm', 'vendor/three.module.min.js',
+         'engine.mjs', 'arm-geometry.mjs', 'truck.mjs', 'docking.mjs', 'dock-view.mjs',
+         'occupancy.mjs', 'vendor/octomap.wasm', 'vendor/three.module.min.js',
          'vendor/helio-cjk.woff2', 'vendor/FONT-LICENSE.txt', 'vendor/THREE-LICENSE.txt', 'vendor/OCTOMAP-LICENSE.txt']
 
 

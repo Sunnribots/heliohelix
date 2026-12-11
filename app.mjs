@@ -1,4 +1,7 @@
 import {Engine} from './engine.mjs';
+import {DockingTrial} from './docking.mjs';
+import {DockView} from './dock-view.mjs';
+import {driveStep} from './truck.mjs';
 import {armPose} from './arm-geometry.mjs';
 import {YardView} from './view.mjs';
 import {createDemo, importScene, routePose, routeLength} from './scene.mjs';
@@ -7,10 +10,13 @@ import {createOccupancy} from './occupancy.mjs';
 const el = id => document.getElementById(id);
 const fmt = new Intl.NumberFormat('zh-CN');
 const viewFlags = ['showCells','showFrustums','onlyOverlap','showRadius'];
-let config, engine, view, frame, occupancy, wasm, routeEnd, meters=0, timer, priorTime;
+let config, engine, view, frame, occupancy, wasm, routeEnd, meters=0, timer, priorTime, speed=0;
 let selectedSource='factory', loadSequence=0, selectedVoxel=null;
 let sensorMask=0, activeIds=new Set();
 let armMode=el('armPose').value;
+let dock, dockView, dockState, dockTimer, dockClock, savedArmMode, savedPreset;
+const phases = {idle:'待命', approach:'驶入维护位', align:'校正车位', settle:'停车确认',
+  connect:'对准插枪', charging:'充电中', full:'已充满', disconnected:'已断开', fault:'对接中止'};
 function notify(message='') {
   el('message').textContent=message;
   el('message').hidden=!message;
@@ -18,6 +24,7 @@ function notify(message='') {
 function stop() {
   clearInterval(timer);
   timer=null;
+  speed=0;
   el('play').textContent='▶ 连续移车';
 }
 function draw() {
@@ -36,7 +43,7 @@ function inspect() {
   el('query').textContent='节点 '+selectedVoxel+' · '+hit.size+' m ｜ '+(sensorNames.join('、') || '无传感器登记')+' ｜ '+(hit.mirrorIds.join('、') || '无镜面登记')+(hit.armParts?.length?' ｜ '+hit.armParts.join('、'):'');
 }
 function measure(initialFrame) {
-  frame=initialFrame ?? engine.step(routePose(config.route,meters),{sensorMask,armMode});
+  frame=initialFrame ?? engine.step(dockState?.pose ?? routePose(config.route,meters),{sensorMask,armMode});
   const s=frame.stats;
   el('armContact').textContent=config.vehicle.arm?'臂及滚刷与镜面同格 '+fmt.format(s.armMirror)+' 格（0.5 m 网格）':'';
   el('loaded').textContent=fmt.format(s.loaded);
@@ -44,17 +51,17 @@ function measure(initialFrame) {
   el('overlap').textContent=fmt.format(s.overlap);
   el('interference').textContent=fmt.format(s.interference);
   el('timing').textContent='几何 '+s.geometryMs.toFixed(2)+' ms · 场域 '+s.registrationMs.toFixed(2)+' ms · '+fmt.format(s.cells)+' 活动体素';
-  el('distanceText').textContent=meters.toFixed(1)+' / '+routeEnd.toFixed(1)+' m';
+  el('distanceText').textContent=dockState?'维护舱对接中':meters.toFixed(1)+' / '+routeEnd.toFixed(1)+' m';
   el('distance').value=String(meters);
-  el('prev').disabled=meters<=0;
-  el('next').disabled=meters>=routeEnd;
+  el('prev').disabled=!!dockState || meters<=0;
+  el('next').disabled=!!dockState || meters>=routeEnd;
   const now=new Set(frame.mirrors.map(m=>m.id));
   const entered=[...now].filter(id=>!activeIds.has(id));
   const left=[...activeIds].filter(id=>!now.has(id));
   function log(label,ids) {
     if (!ids.length) return;
     const li=document.createElement('li');
-    li.textContent=meters.toFixed(1)+' m · '+label+' '+ids.length+' 面 · '+ids.slice(0,4).join('、')+(ids.length>4?' 等':'');
+    li.textContent=(dockState?'维护位':meters.toFixed(1)+' m')+' · '+label+' '+ids.length+' 面 · '+ids.slice(0,4).join('、')+(ids.length>4?' 等':'');
     li.title=ids.join('、');
     el('events').prepend(li);
     if (el('events').children.length>20) el('events').lastElementChild.remove();
@@ -85,13 +92,20 @@ function setSensors() {
 }
 async function activate(next, source, seq) {
   const backend=await createOccupancy(wasm);
-  let nextEngine, initialFrame;
+  let nextEngine, initialFrame, nextDock;
+  const initialArm = dockState ? savedArmMode : armMode;
   try {
     nextEngine=new Engine({...next,occupancy:backend});
-    initialFrame=nextEngine.step(routePose(next.route,0),{armMode});
+    const start=routePose(next.route,0);
+    initialFrame=nextEngine.step(start,{armMode:initialArm});
+    if(next.vehicle.chargePort && next.vehicle.battery && next.docking!==null)
+      nextDock=new DockingTrial(next.vehicle,start,next.docking);
   } catch(error) {backend.dispose();throw error;}
   if(seq!==loadSequence){backend.dispose();return;}
   stop();
+  clearInterval(dockTimer);
+  dockView?.dispose(); dockView=null; dockState=null; dock=nextDock;
+  armMode=initialArm; el('armPose').value=armMode;
   view?.dispose(); occupancy?.dispose();
   config=next; engine=nextEngine; occupancy=backend;
   view=new YardView(el('canvas'),config);
@@ -103,12 +117,13 @@ async function activate(next, source, seq) {
   setSensors();
   if(source==='import'&&!el('scene').querySelector('option[value="import"]')) el('scene').add(new Option('导入的场景','import'));
   selectedSource=source; el('scene').value=source;
-  el('source').textContent=config.name+' · '+config.source+' · 车身 '+config.vehicle.length+' × '+config.vehicle.width+' × '+config.vehicle.height+' m';
+  const v=config.vehicle, driven=v.wheels.filter(wheel=>wheel.driven).length;
+  el('source').textContent=config.name+' · '+v.wheels.length+'×'+driven+' · 车身 '+v.length+' × '+v.width+' × '+v.height+' m · 通行外宽 '+v.transportWidth.toFixed(2)+' m · 水箱 '+fmt.format(v.tank.capacityL)+' L · '+config.source;
   el('resolution').value='all';
-  for (const b of document.querySelectorAll('[data-preset]')) b.setAttribute('aria-pressed',String(b.dataset.preset==='overview'));
   updateArm();
   measure(initialFrame);
-  view.preset('overview');
+  setPreset('vehicle');
+  updateDockPanel();
   notify();
 }
 async function changeSource(source,file) {
@@ -134,12 +149,75 @@ async function changeSource(source,file) {
 }
 function updateArm() {
   const arm=config.vehicle.arm ? armPose(config.vehicle,armMode) : null;
-  el('armPose').disabled=!arm;
+  el('armPose').disabled=!arm || !!dockState;
   view.setArmPose(armMode);
   if(!arm){el('armInfo').textContent='此构型未配置清洗臂';return;}
   const length=Math.hypot(arm.wrist.x-arm.shoulder.x,arm.wrist.y-arm.shoulder.y,arm.wrist.z-arm.shoulder.z);
-  el('armInfo').textContent='肩腕 '+length.toFixed(3)+' m · 腕高 '+arm.wrist.z.toFixed(2)+' m · 刷径 '+(arm.brushRadius*2).toFixed(2)+' m';
+  el('armInfo').textContent='有效刷长 '+arm.brushLength.toFixed(2)+' m · 总成 '+arm.headLength.toFixed(2)+' m · 腕高 '+arm.wrist.z.toFixed(2)+' m';
+  el('armInfo').title='肩腕销距 '+length.toFixed(3)+' m';
 }
+function setPreset(mode) {
+  view?.preset(mode);
+  for(const b of document.querySelectorAll('[data-preset]')) b.setAttribute('aria-pressed',String(b.dataset.preset===mode));
+}
+function updateDockPanel() {
+  const s=dockState ?? dock?.snapshot();
+  const phase=dockState?.phase ?? 'idle';
+  el('dockPhase').dataset.phase=phase;
+  el('dockPhase').textContent=dock ? phases[phase] : '未配置';
+  el('dockEnergy').textContent=dock
+    ? '电池 '+(100*s.soc).toFixed(1)+'% · '+s.storedKWh.toFixed(1)+' / '+config.vehicle.battery.capacityKWh+' kWh'
+    : '当前车辆或场景未配置充电对接。';
+  el('dockStart').disabled=!dock;
+  el('dockStart').hidden=!!dockState;
+  el('dockLive').hidden=!dockState; el('dockExit').hidden=!dockState; el('dockCamera').hidden=!dockState;
+  el('dockBoost').hidden=phase!=='charging';
+  el('dockExit').textContent=s?.plugged?'断电撤枪并退出':'退出试验';
+  el('distance').disabled=!!dockState; el('play').disabled=!!dockState;
+  if(!dockState)return;
+  el('dockError').textContent=(s.positionErrorM*1000).toFixed(0)+' mm';
+  el('dockAngle').textContent=(s.headingErrorRad*180/Math.PI).toFixed(1)+'°';
+  el('dockPower').textContent=s.powerKW.toFixed(1)+' kW';
+  el('dockAdded').textContent=s.deliveredKWh.toFixed(2)+' kWh';
+}
+function tickDock(dt) {
+  const before=dockState.pose;
+  dockState=dock.step(dt);
+  dockView.update(dockState);
+  const after=dockState.pose;
+  if(before.x!==after.x || before.y!==after.y || before.z!==after.z || before.yaw!==after.yaw) measure();
+  else view.scheduleRender();
+  updateDockPanel();
+  if(['full','fault','disconnected'].includes(dockState.phase)) clearInterval(dockTimer);
+}
+function startDockClock() {
+  clearInterval(dockTimer);
+  dockClock=performance.now();
+  dockTimer=setInterval(()=>{
+    const now=performance.now(), dt=(now-dockClock)/1000;
+    dockClock=now;
+    tickDock(dt*Number(el('dockRate').value));
+  },125);
+}
+el('dockStart').onclick=()=>{
+  if(!dock || dockState)return;
+  stop();
+  savedArmMode=armMode;
+  savedPreset=document.querySelector('[data-preset][aria-pressed="true"]')?.dataset.preset ?? 'vehicle';
+  dockState=dock.start();
+  dockView=new DockView(view.scene,dock.station);
+  armMode='stowed'; el('armPose').value=armMode;
+  updateArm(); dockView.update(dockState); measure(); setPreset('dock'); updateDockPanel();
+  startDockClock();
+};
+el('dockExit').onclick=()=>{
+  if(!dockState)return;
+  clearInterval(dockTimer);
+  dock.disconnect(); dockView.dispose(); dockView=null; dockState=null;
+  armMode=savedArmMode; el('armPose').value=armMode;
+  updateArm(); measure(); setPreset(savedPreset); updateDockPanel();
+};
+el('dockBoost').onclick=()=>{if(dockState?.phase==='charging')tickDock(600);};
 el('armPose').onchange=event=>{
   armMode=event.target.value;
   if(!view) return;
@@ -152,7 +230,11 @@ el('play').onclick=()=>{
   el('play').textContent='Ⅱ 暂停';
   timer=setInterval(()=>{
     const now=performance.now(),elapsed=(now-priorTime)/1000;
-    priorTime=now;move(meters+elapsed*4);
+    priorTime=now;
+    const step=driveStep(config.vehicle,speed,4,elapsed);
+    speed=step.speedMps;
+    move(meters+step.distanceM);
+    if(speed===0 && step.distanceM===0){stop();return;}
     if(meters>=routeEnd)stop();
   },125);
 };
@@ -162,12 +244,12 @@ el('repeat').onclick=()=>{stop();measure();};
 el('distance').oninput=e=>{stop();move(Number(e.target.value));};
 el('scene').onchange=e=>changeSource(e.target.value);
 el('file').onchange=e=>{const file=e.target.files[0]; e.target.value='';if(file)changeSource('import',file);};
-document.addEventListener('visibilitychange',()=>{if(document.hidden)stop();});
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){stop();clearInterval(dockTimer);}
+  else if(dockState && !['full','fault','disconnected'].includes(dockState.phase)) startDockClock();
+});
 for(const id of [...viewFlags,'resolution']) el(id).onchange=()=>{if(frame)draw();};
-for(const btn of document.querySelectorAll('[data-preset]'))btn.onclick=()=>{
-  view?.preset(btn.dataset.preset);
-  for(const b of document.querySelectorAll('[data-preset]')) b.setAttribute('aria-pressed',String(b===btn));
-};
+for(const btn of document.querySelectorAll('[data-preset]'))btn.onclick=()=>setPreset(btn.dataset.preset);
 try {
   const response=await fetch('./vendor/octomap.wasm');
   if(!response.ok) throw Error('三维内核加载失败（'+response.status+'）');
