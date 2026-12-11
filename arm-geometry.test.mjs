@@ -8,7 +8,7 @@ const distance = (a,b) => Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
 function close(actual, expected, tolerance = 1e-9) {
   assert.ok(Math.abs(actual-expected) <= tolerance, `${actual} differs from ${expected}`);
 }
-test('all five poses preserve shoulder/wrist pin distance, offset and roller dimensions', () => {
+test('all five poses preserve the retracted pin distance, mount offset and roller dimensions', () => {
   for (const mode of ARM_MODES) {
     const p = armPose(vehicle,mode);
     close(distance(p.shoulder,p.wrist),3.530);
@@ -21,6 +21,43 @@ test('all five poses preserve shoulder/wrist pin distance, offset and roller dim
     close(p.shoulder.z,3.785);
     const n = {x:p.brushMount.x-p.wrist.x,y:p.brushMount.y-p.wrist.y,z:p.brushMount.z-p.wrist.z};
     close(p.axis.x*n.x+p.axis.y*n.y+p.axis.z*n.z,0);
+  }
+});
+test('telescoping preserves rigid sleeve and tool dimensions while the pin distance and reach increase', () => {
+  for (const mode of ARM_MODES) {
+    const closed=armPose(vehicle,mode);
+    for(const extension of [.60,1.20]) {
+      const open=armPose(vehicle,mode,extension);
+      close(open.pinDistanceM,3.530+extension);
+      close(distance(open.shoulder,open.wrist),open.pinDistanceM);
+      close(distance(open.shoulder,open.sleeveEnd),distance(closed.shoulder,closed.sleeveEnd));
+      close(distance(open.sleeveEnd,open.wrist)-distance(closed.sleeveEnd,closed.wrist),extension);
+      assert.ok(open.innerBoomRadius < open.boomRadius);
+      close(distance(open.brushA,open.brushB),5.30);
+      close(distance(open.shellA,open.motorEnd),6.10);
+      if (mode==='stowed') {
+        close(open.pitch,closed.pitch);
+        close(distance(open.brushCenter,closed.brushCenter),extension);
+      } else {
+        close(open.brushA.z,closed.brushA.z);
+        assert.ok(Math.abs(open.brushCenter.y)>Math.abs(closed.brushCenter.y));
+      }
+    }
+  }
+});
+test('configurable end stops clamp commands; legacy tracked poses remain fixed', () => {
+  const cfg=importScene(createDemo(),{vehicle:{arm:{strokeM:.45}}});
+  close(armPose(cfg.vehicle,'left-low',.2).extensionM,.2);
+  close(armPose(cfg.vehicle,'left-low',2).extensionM,.45);
+  close(armPose(cfg.vehicle,'left-low',-1).extensionM,0);
+  for(const strokeM of [NaN,Infinity,-.1,3,null]) assert.throws(()=>normalizeArm({strokeM}));
+  assert.throws(()=>armPose(vehicle,'stowed',NaN),/位移/);
+  const fixed=normalizeArm({reference:'SRB-GA-001 Rev C · C_01 / C_02 / C_03'});
+  for(const arm of [fixed,normalizeArm({strokeM:0})]) {
+    close(arm.strokeM,0);
+    const p=armPose({arm},'left-high',1);
+    close(distance(p.sleeveEnd,p.wrist),0);
+    close(p.pinDistanceM,arm.pinLength);
   }
 });
 test('Rev C C_02 nominal low and high band endpoints match the rounded H/S table', () => {
@@ -60,7 +97,7 @@ test('wheeled photo stow raises the mast, holds the boom high and aligns the hoo
   assert.ok(Math.min(p.guardA.z,p.guardB.z)-p.guardRadius > tankRailsZ);
   assert.ok(Math.min(p.wrist.z,p.shoulder.z)-p.boomRadius > tankRailsZ);
 });
-test('long-brush work bands set a safe lower tip and retain reachable fixed-length pins', () => {
+test('long-brush work bands set the lower tip and remain reachable at zero extension', () => {
   for(const side of ['left','right']) for(const [band,tip] of [['low',.78],['high',1.53]]) {
     const p=armPose(vehicle,side+'-'+band);
     close(p.brushA.z,tip);

@@ -98,7 +98,7 @@ test('arm volumes register at leaves and ancestors independently of sensors and 
     assert.deepEqual(voxel.mirrorIds,['brush-test']);
     assert.equal(voxel.armMask & 4,4);
     assert.ok(e.queryKey(voxel.key).armParts.includes('刷头'));
-    assert.deepEqual(e.query(brush.x,brush.y,brush.z,0).armParts,['立柱','固定臂架','刷头']);
+    assert.deepEqual(e.query(brush.x,brush.y,brush.z,0).armParts,['立柱','固定臂架','刷头','伸缩内臂']);
     assert.equal(voxel.mask,0);
     const left = e.step(pose,{armMode:'left-low'});
     assert.equal(left.stats.armMirror,0);
@@ -141,4 +141,46 @@ test('long hood ends and end motor enter and leave the brush registry with the v
     assert.equal(e.query(end.x,end.y,end.z).armMask,0);
     assert.ok(e.query(end.x+10,end.y+10,end.z).armParts.includes('刷头'));
   }
+});
+
+test('same-pose extension moves brush registrations and contact without reloading the mirror', async () => {
+  const {armPose,normalizeArm}=await import('./arm-geometry.mjs');
+  const {readFile}=await import('node:fs/promises');
+  const {createOccupancy}=await import('./occupancy.mjs');
+  const native=await createOccupancy(await readFile(new URL('./vendor/octomap.wasm',import.meta.url)));
+  try {
+    const vehicle={arm:normalizeArm()}, mode='left-low';
+    const g=armPose(vehicle,mode,1.20), tip=g.brushB;
+    const mirror={id:'near-extended-tip',...tip,width:.08,height:.08,azimuth:Math.PI/2,tilt:Math.PI/2};
+    const e=new Engine({vehicle,mirrors:[mirror],sensors:[],occupancy:native});
+    const queryTip=()=>e.query(tip.x,tip.y,tip.z);
+    const retracted=e.step(pose,{armMode:mode});
+    assert.equal(retracted.stats.armMirror,0);
+    assert.equal(queryTip().armMask,0);
+    const full=e.step(pose,{armMode:mode,armExtensionM:1.20});
+    assert.equal(full.stats.voxelized,0);
+    assert.ok(full.stats.armMirror>0);
+    assert.ok(queryTip().armParts.includes('刷头'));
+    const inner={};
+    for(const axis of ['x','y','z']) inner[axis]=.35*g.sleeveEnd[axis]+.65*g.wrist[axis];
+    assert.ok(e.query(inner.x,inner.y,inner.z).armParts.includes('伸缩内臂'));
+    const atLimit=e.armCache.index;
+    e.step(pose,{armMode:mode,armExtensionM:20});
+    assert.equal(e.armCache.index,atLimit);
+    const back=e.step(pose,{armMode:mode,armExtensionM:-1});
+    assert.equal(back.stats.armMirror,0);
+    assert.deepEqual(queryTip().armParts,[]);
+    assert.deepEqual(queryTip().mirrorIds,[mirror.id]);
+  } finally {native.dispose();}
+});
+
+test('fixed arm has no sliding-section registrations and ignores extension commands', async () => {
+  const {normalizeArm}=await import('./arm-geometry.mjs');
+  const vehicle={arm:normalizeArm({strokeM:0})};
+  const engine=new Engine({vehicle,mirrors:[],sensors:[]});
+  const before=engine.step(pose,{armMode:'stowed'});
+  assert.ok(before.stats.armCells>0);
+  const after=engine.step(pose,{armMode:'stowed',armExtensionM:1.2});
+  assert.deepEqual(after.cells,before.cells);
+  assert.deepEqual(engine.query(0,0,0,0).armParts,['立柱','固定臂架','刷头']);
 });

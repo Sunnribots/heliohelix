@@ -297,9 +297,9 @@ function workingArm(g) {
   const base=v(g.base), p=v(g.shoulder), w=v(g.wrist);
   const a=v(g.brushA), b=v(g.brushB);
   const forward=w.clone().sub(p).normalize();
-  const cross=Z.clone().cross(forward).normalize();
+  const cross=V(-Math.sin(g.yaw),Math.cos(g.yaw),0);
   const top=forward.clone().cross(cross).normalize();
-  const flat=V(forward.x,forward.y,0).normalize();
+  const flat=V(Math.cos(g.yaw),Math.sin(g.yaw),0);
   const offset=(at,dir,d)=>at.clone().addScaledVector(dir,d);
   const ivory=material(0xe9e7dd,.22,.5), edge=material(0x858c8c,.40),
     frame=material(0x394042,.48), steel=material(0xbec6c9,.46,.3),
@@ -335,68 +335,132 @@ function workingArm(g) {
     rod(group,edge,offset(ctr,cross,-.21),offset(ctr,cross,.21),.041);
   }
 
-  section(group,ivory,p,w,.35,.28,cross);
-  section(group,edge,offset(p,top,-.162),offset(p.clone().lerp(w,.95),top,-.162),.26,.055,cross);
+  // Local +X runs along the shoulder/wrist pin axis. All telescoping hardware
+  // follows the same fixed sleeve mouth as the registration model.
+  const boom=new THREE.Group(), slider=new THREE.Group();
+  group.add(boom); boom.add(slider);
+  boom.position.copy(p);
+  const closedLength=g.pinDistanceM-g.extensionM, sleeveLength=p.distanceTo(v(g.sleeveEnd));
+  box(boom,ivory,sleeveLength,.35,.28,sleeveLength/2,0,0).name='boom-sleeve';
+  box(boom,edge,sleeveLength,.26,.045,sleeveLength/2,0,-.15);
+  if(g.strokeM>0) {
+    const insertLength=closedLength-sleeveLength+g.strokeM+.10*closedLength;
+    box(slider,steel,insertLength,.245,.194,-insertLength/2,0,0).name='sliding-boom';
+    // The four guide plates leave the mouth of the box open around the insert.
+    for(const sign of [-1,1]) {
+      box(boom,frame,.16,.050,.31,sleeveLength-.075,sign*.174,0);
+      box(boom,frame,.16,.315,.043,sleeveLength-.075,0,sign*.139);
+      box(boom,edge,.013,.317,.032,sleeveLength+.009,0,sign*.120);
+    }
+    box(slider,edge,.12,.27,.215,-.13,0,0);
+  }
+  rod(slider,steel,V(0,-.19,0),V(0,.19,0),.095,16);
   rod(group,steel,offset(p,cross,-.235),offset(p,cross,.235),.115,20);
   for(const sign of [-1,1]) {
     const bolt=offset(p,cross,sign*.234);
     rod(group,stripe,bolt,offset(bolt,cross,sign*.023),.056,9);
   }
-  const lowerCylinder=offset(offset(base,Z,.64),flat,.18);
-  const upperCylinder=offset(p.clone().lerp(w,.28),top,-.19);
-  const midpoint=lowerCylinder.clone().lerp(upperCylinder,.61);
-  rod(group,frame,lowerCylinder,midpoint,.090,14);
-  rod(group,steel,midpoint,upperCylinder,.047,12);
-  for(const pin of [lowerCylinder,upperCylinder]) rod(group,edge,offset(pin,cross,-.14),offset(pin,cross,.14),.065,14);
 
-  const railPoint=(u,up,lat=.194)=>offset(offset(p.clone().lerp(w,u),top,up),cross,lat);
-  const run=[railPoint(.15,.06),railPoint(.27,.105),railPoint(.61,.105),railPoint(.76,.09),
-    railPoint(.79,.015),railPoint(.76,-.065),railPoint(.51,-.065)];
-  tube(group,chain,run,.045);
-  for(let i=0;i<17;i++) {
-    const q=railPoint(.27+i*.027,.105);
-    rod(group,edge,offset(q,cross,-.045),offset(q,cross,.048),.020,8);
-  }
-  tube(group,hose,[offset(base,cross,.31),offset(base.clone().lerp(p,.37),cross,.28),
-    offset(p,cross,.23),railPoint(.07,.15),railPoint(.18,.065)],.034);
-  rod(group,steel,offset(w,cross,-.19),offset(w,cross,.19),.095,16);
+  // The lift cylinder attaches to a fixed point on the OUTER sleeve.
+  const liftBase=offset(offset(base,Z,.64),flat,.18);
+  const liftBarrel=mesh(group,new THREE.CylinderGeometry(.090,.090,1,14),frame);
+  const liftRod=mesh(group,new THREE.CylinderGeometry(.047,.047,1,12),steel);
+  const cylinderY=V(0,1,0);
+  rod(group,edge,offset(liftBase,cross,-.14),offset(liftBase,cross,.14),.065,14);
+  const liftPin=V(sleeveLength*.51,0,-.187);
+  rod(boom,edge,liftPin.clone().add(V(0,-.14,0)),liftPin.clone().add(V(0,.14,0)),.065,14);
+  const updateCylinder=(node,start,end)=>{
+    const direction=end.clone().sub(start);
+    node.scale.y=direction.length();
+    node.position.copy(start).lerp(end,.5);
+    node.quaternion.setFromUnitVectors(cylinderY,direction.normalize());
+  };
 
+  // A fixed-length cable carrier folds back upon itself on the side of the boom.
+  // Its bend travels half the wrist displacement, paying out chain at the moving end.
+  const chainY=-.235, bendRadius=.105, fixedAnchor=sleeveLength*.82;
+  const tipSetback=Math.min(.24,closedLength*.07);
+  const homeBend=fixedAnchor-.14*sleeveLength-g.strokeM*.5;
+  const chainLength=fixedAnchor+closedLength-tipSetback-2*homeBend+Math.PI*bendRadius;
+  const count=Math.max(8,Math.ceil(chainLength/.075)), pitch=chainLength/count;
+  const links=new THREE.InstancedMesh(new THREE.BoxGeometry(pitch*.92,.090,.064),chain,count);
+  links.instanceMatrix.setUsage(THREE.DynamicDrawUsage); links.frustumCulled=false;
+  boom.add(links);
+  const linkPose=new THREE.Object3D();
+  tube(boom,hose,[V(.10,chainY,.005),V(.38,chainY,-.12),V(fixedAnchor,chainY,-bendRadius)],.03);
+  tube(group,hose,[offset(base,cross,-.25),offset(base.clone().lerp(p,.40),cross,-.27),
+    offset(p,cross,-.24),offset(p,flat,.10).addScaledVector(cross,chainY)],.036);
+  tube(slider,hose,[V(-tipSetback,chainY,bendRadius),V(-.12,chainY,.12),V(0,-.19,.02)],.031);
+  const updateChain=(ext)=>{
+    const bend=homeBend+ext/2, lowerRun=fixedAnchor-bend;
+    for(let i=0;i<count;i++) {
+      const t=(i+.5)*pitch;
+      let x,z,angle;
+      if(t<=lowerRun) {x=fixedAnchor-t; z=-bendRadius; angle=Math.PI;}
+      else if(t<=lowerRun+Math.PI*bendRadius) {
+        const arclength=(t-lowerRun)/bendRadius;
+        x=bend-bendRadius*Math.sin(arclength); z=-bendRadius*Math.cos(arclength); angle=Math.PI-arclength;
+      } else {x=bend+t-lowerRun-Math.PI*bendRadius; z=bendRadius; angle=0;}
+      linkPose.position.set(x,chainY,z); linkPose.rotation.y=-angle; linkPose.updateMatrix();
+      links.setMatrixAt(i,linkPose.matrix);
+    }
+    links.instanceMatrix.needsUpdate=true;
+  };
+
+  const head=new THREE.Group();
+  head.name='cleaning-head'; group.add(head);
   const rollerAxis=v(g.axis), inward=v(g.inward), side=rollerAxis.clone().cross(inward);
   const radius=g.brushRadius, backing=radius*1.14, rear=offset(v(g.brushMount),inward,backing);
   const endA=v(g.shellA), endB=v(g.shellB);
   const backA=offset(endA,inward,backing), backB=offset(endB,inward,backing);
-  if(w.distanceTo(rear)>.02) rod(group,frame,w,rear,.085,12);
-  section(group,steel,backA,backB,3.2*radius,.15*radius,side);
+  if(w.distanceTo(rear)>.02) rod(head,frame,w,rear,.085,12);
+  section(head,steel,backA,backB,3.2*radius,.15*radius,side);
   // The narrow end-on profile and long folded-metal hood are visible in all four photos.
   for(const sign of [-1,1]) {
     const sideA=offset(offset(endA,side,sign*1.55*radius),inward,.55*radius);
     const sideB=offset(offset(endB,side,sign*1.55*radius),inward,.55*radius);
-    section(group,steel,sideA,sideB,.10*radius,1.18*radius,side);
+    section(head,steel,sideA,sideB,.10*radius,1.18*radius,side);
   }
   for(const [tip,inset] of [[endA,1],[endB,-1]]) {
     const plateCenter=offset(offset(tip,rollerAxis,inset*.10*radius),inward,.42*radius);
-    section(group,edge,offset(plateCenter,rollerAxis,-.10*radius),offset(plateCenter,rollerAxis,.10*radius),
+    section(head,edge,offset(plateCenter,rollerAxis,-.10*radius),offset(plateCenter,rollerAxis,.10*radius),
       3.17*radius,1.44*radius,side);
   }
   const railA=offset(offset(endA,side,1.93*radius),inward,-.13*radius);
   const railB=offset(offset(endB,side,1.93*radius),inward,-.13*radius);
-  rod(group,steel,railA,railB,.070*radius,10);
+  rod(head,steel,railA,railB,.070*radius,10);
   const nozzles=Math.max(3,Math.ceil(g.guardLength/.70));
   for(let i=0;i<nozzles;i++) {
     const t=(i+.5)/nozzles;
     const nozzle=railA.clone().lerp(railB,t);
-    rod(group,edge,offset(nozzle,side,-.49*radius),nozzle,.11*radius,8);
-    rod(group,stripe,nozzle,offset(nozzle,inward,-.16*radius),.12*radius,8);
+    rod(head,edge,offset(nozzle,side,-.49*radius),nozzle,.11*radius,8);
+    rod(head,stripe,nozzle,offset(nozzle,inward,-.16*radius),.12*radius,8);
   }
   const motorEnd=v(g.motorEnd);
-  rod(group,frame,endB,motorEnd,.76*radius,16);
+  rod(head,frame,endB,motorEnd,.76*radius,16);
   for(const t of [.15,.27,.39,.51,.63,.75,.87]) {
     const rib=endB.clone().lerp(motorEnd,t);
-    rod(group,edge,rib,offset(rib,rollerAxis,Math.min(radius*.08,(g.headLength-g.guardLength)*.05)),radius*.86,16);
+    rod(head,edge,rib,offset(rib,rollerAxis,Math.min(radius*.08,(g.headLength-g.guardLength)*.05)),radius*.86,16);
   }
-  tube(group,hose,[railPoint(.86,.06),offset(w,top,.26),offset(w,cross,-.23),
+  tube(head,hose,[offset(w,cross,-.19),offset(w,top,.22).addScaledVector(cross,-.17),
     offset(rear,cross,-.11),rear],.028);
-  bristleSurface(group,a,b,g.brushRadius);
+  bristleSurface(head,a,b,g.brushRadius);
+  function setExtension(pose) {
+    const newWrist=v(pose.wrist), axis=newWrist.clone().sub(p).normalize();
+    // Use horizontal azimuth even at the vertical limit of a custom arm.
+    const lateral=V(-Math.sin(pose.yaw),Math.cos(pose.yaw),0);
+    boom.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(axis,lateral,axis.clone().cross(lateral)));
+    slider.position.x=pose.pinDistanceM;
+    head.position.copy(newWrist).sub(w);
+    const liftEnd=liftPin.clone().applyQuaternion(boom.quaternion).add(p);
+    const lineLength=liftBase.distanceTo(liftEnd);
+    const barrelLength=Math.min(Math.max(.1,(p.z-base.z)*.41),lineLength*.9);
+    const rodStart=liftBase.clone().lerp(liftEnd,barrelLength/Math.max(lineLength,1e-8));
+    updateCylinder(liftBarrel,liftBase,rodStart); updateCylinder(liftRod,rodStart,liftEnd);
+    updateChain(pose.extensionM);
+  }
+  group.userData.setExtension=setExtension;
+  setExtension(g);
   return group;
 }
 
@@ -634,18 +698,19 @@ export class YardView {
     this.resize();
   }
 
-  setArmPose(mode) {
-    if(this.armMode===mode) return;
-    const g=armPose(this.config.vehicle,mode);
-    const next=g?workingArm(g):null;
-    if(this.arm) {
-      this.vehicle.remove(this.arm);
-      disposeTree(this.arm);
+  setArmPose(mode,extensionM=0) {
+    if(this.armMode===mode && (this.armGeometry?.extensionM ?? 0)===extensionM) return;
+    const g=armPose(this.config.vehicle,mode,extensionM);
+    if(g && this.armMode===mode && this.arm) {
+      if(this.armGeometry.extensionM===g.extensionM) return;
+      this.arm.userData.setExtension(g);
+    } else {
+      if(this.arm) {this.vehicle.remove(this.arm);disposeTree(this.arm);}
+      this.arm=g?workingArm(g):null;
+      if(this.arm) this.vehicle.add(this.arm);
     }
-    this.arm=next;
     this.armMode=mode;
     this.armGeometry=g;
-    if(next) this.vehicle.add(next);
     if(this.presetMode==='vehicle' || this.presetMode==='side') this.preset(this.presetMode);
     else if(this.camera && this.target) this.scheduleRender();
   }

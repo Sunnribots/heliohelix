@@ -3,6 +3,9 @@ const rad = degrees => degrees * Math.PI / 180;
 const trackedRef = 'SRB-GA-001 Rev C · C_01 / C_02 / C_03';
 const shortWheelRef = '轮式原车照片 01–04（收纳）· SRB-GA-001 Rev C（作业尺寸）';
 const tilt = rad(80);
+// Provisional single-stage geometry. The outer sleeve spans 82% of the closed pin distance.
+// Ten percent of the closed pin distance remains engaged at the full configured stroke.
+const sleeveFraction = .82, fullStrokeEngagement = .10;
 export const ARM_MODES = Object.freeze(['stowed', 'right-low', 'right-high', 'left-low', 'left-high']);
 export const ARM_DEFAULTS = Object.freeze({
   reference: '轮式原车照片 01–04（长刷及收纳）· Rev C 肩腕销距',
@@ -10,7 +13,7 @@ export const ARM_DEFAULTS = Object.freeze({
   mountX: 1.02, mountY: 0, mountZ: 1.35, shoulderForward: .46,
   // Conservative radius proxies bounding the illustrative mast, box beam and wrist link.
   mastRadius: .42, boomRadius: .20, wristRadius: .11,
-  shoulderZ: 3.785, pinLength: 3.530, wristOffset: 0.30, brushLength: 5.30, brushDiameter: 0.30,
+  shoulderZ: 3.785, pinLength: 3.530, strokeM: 1.20, wristOffset: 0.30, brushLength: 5.30, brushDiameter: 0.30,
   guardLength: 5.56, headLength: 6.10, mountLead: .34,
   panelTilt: tilt, lowCenterZ: .78+2.65*Math.sin(tilt), highCenterZ: 1.53+2.65*Math.sin(tilt),
   stowPitch: rad(3), stowRoll: 0
@@ -22,6 +25,10 @@ export function normalizeArm(overrides) {
     throw new TypeError('机械臂配置应为对象或 null');
   }
   const a = {...ARM_DEFAULTS, ...overrides};
+  const availableStroke = (sleeveFraction-fullStrokeEngagement)*a.pinLength;
+  if (overrides?.strokeM === undefined) {
+    a.strokeM = overrides?.reference === trackedRef ? 0 : Math.min(ARM_DEFAULTS.strokeM,availableStroke);
+  }
   const shortTemplate = overrides?.reference === trackedRef || overrides?.reference === shortWheelRef;
   if (shortTemplate && overrides?.brushLength === undefined) a.brushLength = 2.80;
   const scale = a.brushLength/ARM_DEFAULTS.brushLength, r = a.brushDiameter/2;
@@ -52,6 +59,7 @@ export function normalizeArm(overrides) {
   if ([a.lowCenterZ,a.highCenterZ].some(z => Math.abs(z + wristLift - a.shoulderZ) > a.pinLength)) {
     throw new Error('刷辊工位高度超出肩腕销距可达范围');
   }
+  if (a.strokeM < 0 || a.strokeM > availableStroke) throw new Error('伸缩行程超出外套可容纳的单级内臂长度');
   if(a.lowCenterZ - a.guardLength/2*Math.sin(a.panelTilt) + .60*r*Math.cos(a.panelTilt) <= 2.3*r) {
     throw new Error('下带工位刷头包络落入地面，请调整刷长或工位高度');
   }
@@ -63,17 +71,20 @@ function shifted(p, axis, distance) {
   return point(p.x + distance*axis.x, p.y + distance*axis.y, p.z + distance*axis.z);
 }
 
-export function armPose(vehicle, mode = 'stowed') {
+export function armPose(vehicle, mode = 'stowed', extensionM = 0) {
   if (!ARM_MODES.includes(mode)) throw new Error('未知机械臂工位：' + mode);
   const arm = normalizeArm(vehicle.arm);
   if (!arm) return null;
+  if (!Number.isFinite(extensionM)) throw new RangeError('伸缩位移必须为有限米数');
+  extensionM = Math.max(0,Math.min(arm.strokeM,extensionM));
+  const pinDistanceM = arm.pinLength+extensionM;
   const base = point(arm.mountX,arm.mountY,arm.mountZ);
   const shoulder = point(base.x + arm.shoulderForward,base.y,arm.shoulderZ);
   let wrist, brushMount, axis, pitch, yaw;
   if (mode === 'stowed') {
     pitch = arm.stowPitch;
     yaw = Math.PI;
-    wrist = shifted(shoulder,point(-Math.cos(pitch),0,Math.sin(pitch)),arm.pinLength);
+    wrist = shifted(shoulder,point(-Math.cos(pitch),0,Math.sin(pitch)),pinDistanceM);
     // Rear and front views show the narrow end of the shroud. Its long axis lies
     // along the truck, above the tank. The wrist supports the tool from below.
     axis = point(Math.cos(arm.stowRoll),0,Math.sin(arm.stowRoll));
@@ -86,11 +97,16 @@ export function armPose(vehicle, mode = 'stowed') {
     const normal = point(0,side * Math.sin(arm.panelTilt),-Math.cos(arm.panelTilt));
     axis = point(0,side * Math.cos(arm.panelTilt),Math.sin(arm.panelTilt));
     const dz = z - axis.z * arm.mountLead - normal.z * arm.wristOffset - shoulder.z;
-    pitch = Math.asin(dz / arm.pinLength);
+    pitch = Math.asin(dz / pinDistanceM);
     yaw = side * Math.PI / 2;
-    wrist = point(shoulder.x,shoulder.y + side * Math.cos(pitch) * arm.pinLength,shoulder.z + dz);
+    wrist = point(shoulder.x,shoulder.y + side * Math.cos(pitch) * pinDistanceM,shoulder.z + dz);
     brushMount = shifted(wrist,normal,arm.wristOffset);
   }
+  // The outer tube and the inner slider each have a constant length. Only the
+  // part of the slider between the sleeve mouth and the wrist is exposed.
+  const boomAxis = point((wrist.x-shoulder.x)/pinDistanceM,(wrist.y-shoulder.y)/pinDistanceM,
+    (wrist.z-shoulder.z)/pinDistanceM);
+  const sleeveEnd = arm.strokeM ? shifted(shoulder,boomAxis,arm.pinLength*sleeveFraction) : wrist;
   const brushCenter = shifted(brushMount,axis,arm.mountLead);
   const brushRadius = arm.brushDiameter/2;
   const brushA = shifted(brushCenter,axis,-arm.brushLength/2);
@@ -101,7 +117,8 @@ export function armPose(vehicle, mode = 'stowed') {
   // These capsule bounds cover the pan, folded cheeks, spray bar and the outboard motor.
   const shellA = shifted(brushCenter,axis,-arm.guardLength/2), shellB = shifted(brushCenter,axis,arm.guardLength/2);
   const guardA = shifted(shellA,inward,.60*brushRadius), guardB = shifted(shellB,inward,.60*brushRadius);
-  return {mode,base,shoulder,wrist,brushMount,brushCenter,axis,pitch,yaw,inward,shellA,shellB,
+  return {mode,base,shoulder,sleeveEnd,wrist,brushMount,brushCenter,axis,pitch,yaw,inward,shellA,shellB,
+    extensionM,strokeM:arm.strokeM,pinDistanceM,innerBoomRadius:.75*arm.boomRadius,
     brushLength:arm.brushLength,guardLength:arm.guardLength,headLength:arm.headLength,
     mastRadius:arm.mastRadius, boomRadius:arm.boomRadius, wristRadius:arm.wristRadius,
     brushA,brushB,brushRadius,guardA,guardB,guardRadius:2.3*brushRadius,

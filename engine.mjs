@@ -97,7 +97,7 @@ function keysAtDepths(leaves) {
   return keys;
 }
 
-const ARM_PARTS = ['立柱', '固定臂架', '刷头'];
+const ARM_PARTS = ['立柱', '固定臂架', '刷头', '伸缩内臂'];
 
 // A segment swept by a sphere intersects a voxel only if its centreline
 // intersects that voxel expanded along each axis by the sphere radius. The
@@ -119,19 +119,19 @@ function segmentHitsBox(start, delta, x,y,z, half) {
   return true;
 }
 
-function armRegistration(vehicle, pose, mode) {
-  const arm = armPose(vehicle,mode);
+function armRegistration(arm, pose) {
   const cos = Math.cos(pose.yaw), sin = Math.sin(pose.yaw);
   const world = p => [pose.x + cos*p.x - sin*p.y,pose.y + sin*p.x + cos*p.y,pose.z + p.z];
   const index = levels();
   const segments = [
     [arm.base,arm.shoulder,arm.mastRadius,1],
-    [arm.shoulder,arm.wrist,arm.boomRadius,2],
+    [arm.shoulder,arm.sleeveEnd,arm.boomRadius,2],
     [arm.wrist,arm.brushMount,arm.wristRadius,2],
     [arm.brushA,arm.brushB,arm.brushRadius,4],
     [arm.guardA,arm.guardB,arm.guardRadius,4],
     [arm.shellB,arm.motorEnd,arm.brushRadius*.86,4]
   ];
+  if (arm.strokeM > 0) segments.push([arm.sleeveEnd,arm.wrist,arm.innerBoomRadius,8]);
   for (const [a,b,radius,bit] of segments) {
     const start = world(a), end = world(b), delta = minus(end,start);
     if (!(Number.isFinite(radius) && radius > 0)) throw new RangeError('机械臂登记半径无效');
@@ -206,15 +206,17 @@ export class Engine {
     }
   }
 
-  step({x,y,z=0,yaw=0}, {sensorMask = (1 << this.sensors.length) - 1, armMode = 'right-low'} = {}) {
+  step({x,y,z=0,yaw=0}, {sensorMask = (1 << this.sensors.length) - 1, armMode = 'right-low',armExtensionM = 0} = {}) {
     if (![x,y,z].every(inWorld) || !Number.isFinite(yaw)) throw new RangeError('车辆位姿超出本地八叉树范围');
     const started = clock(), pose = {x,y,z,yaw};
     const mirrors = this.near(x,y);
     let armIndex;
     if (this.vehicle?.arm != null) {
       const cached = this.armCache;
-      if (!cached || cached.x !== x || cached.y !== y || cached.z !== z || cached.yaw !== yaw || cached.mode !== armMode) {
-        this.armCache = {...pose,mode:armMode,index:armRegistration(this.vehicle,pose,armMode)};
+      const arm=armPose(this.vehicle,armMode,armExtensionM);
+      if (!cached || cached.x !== x || cached.y !== y || cached.z !== z || cached.yaw !== yaw
+        || cached.mode !== armMode || cached.extensionM !== arm.extensionM) {
+        this.armCache = {...pose,mode:armMode,extensionM:arm.extensionM,index:armRegistration(arm,pose)};
       }
       armIndex = this.armCache.index;
     }

@@ -10,6 +10,11 @@
 <div id="canvas" aria-label="六驱清洗车、镜面与感知域三维视图"></div>
 <div class="gestures"><span>拖动旋转 · 滚轮缩放 · 右键平移</span><span>点击体素查看登记</span></div>
 <div class="arm-controls"><label for="armPose">清洗臂姿态</label><select id="armPose"><option value="right-low">右侧 · 下带作业</option><option value="right-high">右侧 · 上带作业</option><option value="left-low">左侧 · 下带作业</option><option value="left-high">左侧 · 上带作业</option><option value="stowed" selected>上举 · 纵向收纳</option></select><span id="armInfo"></span></div>
+<div class="arm-extension" id="extensionRow">
+<label for="armExtension">主臂伸缩</label>
+<input id="armExtension" type="range" min="0" max="0" step="any" value="0" disabled aria-describedby="extensionValue">
+<output id="extensionValue" for="armExtension"></output>
+</div>
 <div class="transport"><div class="distancehead"><strong>手动移车</strong><output id="distanceText">0 m</output></div>
 <input id="distance" type="range" min="0" max="100" step="0.1" value="0" aria-label="沿镜道移动距离"><div class="controls"><button id="play" class="primary">▶ 连续移车</button><button id="prev">退 1 m</button><button id="next">进 1 m</button><button id="repeat" class="quiet">原位刷新</button></div></div>
 </section><aside>

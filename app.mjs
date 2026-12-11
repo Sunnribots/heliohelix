@@ -14,6 +14,7 @@ let config, engine, view, frame, occupancy, wasm, routeEnd, meters=0, timer, pri
 let selectedSource='factory', loadSequence=0, selectedVoxel=null;
 let sensorMask=0, activeIds=new Set();
 let armMode=el('armPose').value;
+let armExtensionM=0, savedExtensionM=0;
 let dock, dockView, dockState, dockTimer, dockClock, savedArmMode, savedPreset;
 const phases = {idle:'待命', approach:'驶入维护位', align:'校正车位', settle:'停车确认',
   connect:'对准插枪', charging:'充电中', full:'已充满', disconnected:'已断开', fault:'对接中止'};
@@ -43,7 +44,7 @@ function inspect() {
   el('query').textContent='节点 '+selectedVoxel+' · '+hit.size+' m ｜ '+(sensorNames.join('、') || '无传感器登记')+' ｜ '+(hit.mirrorIds.join('、') || '无镜面登记')+(hit.armParts?.length?' ｜ '+hit.armParts.join('、'):'');
 }
 function measure(initialFrame) {
-  frame=initialFrame ?? engine.step(dockState?.pose ?? routePose(config.route,meters),{sensorMask,armMode});
+  frame=initialFrame ?? engine.step(dockState?.pose ?? routePose(config.route,meters),{sensorMask,armMode,armExtensionM});
   const s=frame.stats;
   el('armContact').textContent=config.vehicle.arm?'臂及滚刷与镜面同格 '+fmt.format(s.armMirror)+' 格（0.5 m 网格）':'';
   el('loaded').textContent=fmt.format(s.loaded);
@@ -105,7 +106,7 @@ async function activate(next, source, seq) {
   stop();
   clearInterval(dockTimer);
   dockView?.dispose(); dockView=null; dockState=null; dock=nextDock;
-  armMode=initialArm; el('armPose').value=armMode;
+  armMode=initialArm; armExtensionM=0; el('armPose').value=armMode;
   view?.dispose(); occupancy?.dispose();
   config=next; engine=nextEngine; occupancy=backend;
   view=new YardView(el('canvas'),config);
@@ -148,13 +149,20 @@ async function changeSource(source,file) {
   }
 }
 function updateArm() {
-  const arm=config.vehicle.arm ? armPose(config.vehicle,armMode) : null;
+  const arm=config.vehicle.arm ? armPose(config.vehicle,armMode,armExtensionM) : null;
   el('armPose').disabled=!arm || !!dockState;
-  view.setArmPose(armMode);
-  if(!arm){el('armInfo').textContent='此构型未配置清洗臂';return;}
-  const length=Math.hypot(arm.wrist.x-arm.shoulder.x,arm.wrist.y-arm.shoulder.y,arm.wrist.z-arm.shoulder.z);
+  view.setArmPose(armMode,armExtensionM);
+  const slider=el('armExtension');
+  slider.max=String(arm?.strokeM??0);
+  slider.value=String(arm?.extensionM??0);
+  slider.disabled=!arm?.strokeM || !!dockState;
+  el('extensionRow').hidden=!arm;
+  if(!arm){el('armInfo').textContent='此构型未配置清洗臂';el('extensionValue').textContent='';return;}
+  const length=arm.pinDistanceM.toFixed(3)+' m';
+  const travel=arm.strokeM ? '行程 '+arm.extensionM.toFixed(2)+' / '+arm.strokeM.toFixed(2)+' m' : '固定臂';
+  el('extensionValue').textContent=travel+' · 肩腕 '+length;
+  slider.setAttribute('aria-valuetext',el('extensionValue').textContent);
   el('armInfo').textContent='有效刷长 '+arm.brushLength.toFixed(2)+' m · 总成 '+arm.headLength.toFixed(2)+' m · 腕高 '+arm.wrist.z.toFixed(2)+' m';
-  el('armInfo').title='肩腕销距 '+length.toFixed(3)+' m';
 }
 function setPreset(mode) {
   view?.preset(mode);
@@ -202,11 +210,11 @@ function startDockClock() {
 el('dockStart').onclick=()=>{
   if(!dock || dockState)return;
   stop();
-  savedArmMode=armMode;
+  savedArmMode=armMode; savedExtensionM=armExtensionM;
   savedPreset=document.querySelector('[data-preset][aria-pressed="true"]')?.dataset.preset ?? 'vehicle';
   dockState=dock.start();
   dockView=new DockView(view.scene,dock.station);
-  armMode='stowed'; el('armPose').value=armMode;
+  armMode='stowed'; armExtensionM=0; el('armPose').value=armMode;
   updateArm(); dockView.update(dockState); measure(); setPreset('dock'); updateDockPanel();
   startDockClock();
 };
@@ -214,13 +222,18 @@ el('dockExit').onclick=()=>{
   if(!dockState)return;
   clearInterval(dockTimer);
   dock.disconnect(); dockView.dispose(); dockView=null; dockState=null;
-  armMode=savedArmMode; el('armPose').value=armMode;
+  armMode=savedArmMode; armExtensionM=savedExtensionM; el('armPose').value=armMode;
   updateArm(); measure(); setPreset(savedPreset); updateDockPanel();
 };
 el('dockBoost').onclick=()=>{if(dockState?.phase==='charging')tickDock(600);};
 el('armPose').onchange=event=>{
   armMode=event.target.value;
   if(!view) return;
+  stop();updateArm();measure();
+};
+el('armExtension').oninput=event=>{
+  if(!view || event.target.disabled)return;
+  armExtensionM=event.target.valueAsNumber;
   stop();updateArm();measure();
 };
 el('play').onclick=()=>{

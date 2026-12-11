@@ -60,6 +60,61 @@ async function assertArmPose(page,pose,text) {
   assert.equal(await page.$eval('#armInfo',el => el.textContent.trim()),text,'Arm pose readout changed');
 }
 
+async function readExtension(page) {
+  return page.$eval('#armExtension',el=>({value:el.valueAsNumber,max:Number(el.max),disabled:el.disabled,
+    readout:document.querySelector('#extensionValue').textContent.trim()}));
+}
+
+async function measureExtension(page,key) {
+  await page.focus('#armExtension');
+  await page.keyboard.press(key);
+  await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  return readExtension(page);
+}
+
+async function verifyTelescope(page) {
+  await page.click('[data-preset="side"]');
+  const zero=await measureExtension(page,'Home');
+  assert.equal(zero.disabled,false);
+  assert.equal(zero.value,0);
+  assert.equal(zero.max,1.2);
+  const position=await page.$eval('#distance',el=>el.value);
+  const canvas=await page.$('#canvas canvas');
+  const shot=async filename=>canvas.screenshot(filename?{path:filename}:{});
+  const before=await shot(process.env.ARM_RETRACTED);
+  const full=await measureExtension(page,'End');
+  assert.equal(full.value,full.max);
+  for(const [state,span] of [[zero,3.53],[full,4.73]]) {
+    const numbers=(state.readout.match(/\d+(?:\.\d+)?/g)??[]).map(Number);
+    assert.ok(numbers.includes(state.value) && numbers.includes(span),
+      'Expected joint displacement and shoulder-to-wrist distance in '+state.readout);
+  }
+  assert.equal(await page.$eval('#distance',el=>el.value),position);
+  assert.equal(await page.$eval('[data-preset="side"]',el=>el.getAttribute('aria-pressed')),'true');
+  const after=await shot(process.env.ARM_EXTENDED);
+  const changedPixels=await page.evaluate(async pair=>{
+    const c=document.createElement('canvas'); c.width=320; c.height=160;
+    const ctx=c.getContext('2d',{willReadFrequently:true}), frames=[];
+    for(const encoded of pair) {
+      const image=await createImageBitmap(new Blob([Uint8Array.from(atob(encoded),s=>s.charCodeAt(0))],{type:'image/png'}));
+      ctx.drawImage(image,0,0,c.width,c.height); image.close();
+      frames.push(ctx.getImageData(0,0,c.width,c.height).data);
+    }
+    let changed=0;
+    for(let i=0;i<frames[0].length;i+=4) {
+      if(Math.max(...[0,1,2].map(k=>Math.abs(frames[0][i+k]-frames[1][i+k])))>24) changed++;
+    }
+    return changed;
+  },[before,after].map(bytes=>Buffer.from(bytes).toString('base64')));
+  assert.ok(changedPixels>25,'Extending the boom must visibly move the WebGL geometry');
+  await selectArmPose(page,'right-high');
+  assert.equal((await readExtension(page)).value,full.value);
+  await measureExtension(page,'Home');
+  await selectArmPose(page,'stowed');
+  await page.click('[data-preset="vehicle"]');
+  return {retracted:zero.readout,extended:full.readout,changedPixels};
+}
+
 async function inspectCanvas(page) {
   const canvas = await page.$('canvas');
   assert.ok(canvas,'WebGL canvas missing');
@@ -122,6 +177,7 @@ async function main() {
       await page.click('[data-preset="vehicle"]');
     }
     assert.match(await page.$eval('#armInfo',el=>el.textContent),/有效刷长 5\.30 m · 总成 6\.10 m/);
+    const telescope=await verifyTelescope(page);
     const poseIds = ['stowed','right-low','right-high','left-low','left-high'];
     const listedPoses = await page.$$eval('#armPose option',options => options.map(o => o.value));
     assert.deepEqual(listedPoses.sort(),[...poseIds].sort());
@@ -167,18 +223,25 @@ async function main() {
     await toggleSensors(true);
     await page.waitForFunction(() => Number(document.querySelector('#overlap').textContent.replace(/[,，]/g,'')) > 0);
     if (process.env.STAGE_DIR) {
+      await measureExtension(page,'End');
       await page.select('#scene','delingha');
       await page.waitForFunction(() => /SOSSIM|中控/.test(document.querySelector('#source').textContent));
       assert.equal(responses.get(base.pathname + 'delingha.json'),200,'Staged SOSSIM field snapshot was not loaded');
+      assert.equal((await readExtension(page)).value,0);
       await page.select('#scene','factory');
       await page.waitForFunction(() => !/SOSSIM|中控/.test(document.querySelector('#source').textContent)
         && Number(document.querySelector('#overlap').textContent.replace(/[,，]/g,'')) > 0);
       await assertArmPose(page,'left-high',armReadouts['left-high']);
     }
     await setDistance(page,7);
+    const preDock=await measureExtension(page,'End');
+    const preDockPose=await page.$eval('#armInfo',el=>el.textContent.trim());
     await page.click('#dockStart');
     await page.waitForFunction(()=>document.querySelector('#dockPhase').dataset.phase==='approach');
     assert.equal(await page.$eval('#armPose',el=>el.value),'stowed');
+    const dockExtension=await readExtension(page);
+    assert.equal(dockExtension.value,0);
+    assert.equal(dockExtension.disabled,true);
     assert.equal(await page.$eval('#distance',el=>el.disabled),true);
     assert.equal(await page.$eval('#dockBoost',el=>el.hidden),true);
     await page.select('#dockRate','5');
@@ -200,7 +263,9 @@ async function main() {
     assert.equal(await page.$eval('#dockPhase',el=>el.dataset.phase),'idle');
     assert.equal(await page.$eval('#distance',el=>el.disabled),false);
     assert.equal(await page.$eval('#distance',el=>el.value),'7');
-    await assertArmPose(page,'left-high',armReadouts['left-high']);
+    await assertArmPose(page,'left-high',preDockPose);
+    assert.deepEqual(await readExtension(page),preDock);
+    await measureExtension(page,'Home');
     await page.click('#dockStart');
     assert.equal(await readAdded(),0);
     await page.click('#dockExit');
@@ -243,6 +308,19 @@ async function main() {
       && document.body.innerText.includes('SOSSIM'));
     assert.equal((await metrics(page)).loaded,1);
     await assertArmPose(page,'left-high',armReadouts['left-high']);
+    await measureExtension(page,'End');
+    const fixedFixture=path.join(temp,'fixed-arm.json');
+    fs.writeFileSync(fixedFixture,JSON.stringify({name:'固定臂验收',vehicle:{
+      arm:{reference:'SRB-GA-001 Rev C · C_01 / C_02 / C_03',pinLength:3.53}},
+      route:[{x:0,y:0},{x:20,y:0}],mirrors:[{id:'fixed-arm-panel',x:5,y:4}]}));
+    await (await page.$('#file')).uploadFile(fixedFixture);
+    await page.waitForFunction(()=>document.querySelector('#source').textContent.includes('固定臂验收'));
+    const fixed=await readExtension(page);
+    assert.equal(fixed.value,0);
+    assert.equal(fixed.disabled,true);
+    await page.select('#scene','factory');
+    await page.waitForFunction(()=>!document.querySelector('#armExtension').disabled &&
+      document.querySelector('#source').textContent.includes('厂内试验镜道'));
     await page.setViewport({width:390,height:844,deviceScaleFactor:1,isMobile:true,hasTouch:true});
     // Changing mobile emulation can reload the document; wait for the WASM scene again.
     await page.waitForFunction(() => document.querySelector('#canvas canvas')
@@ -254,7 +332,7 @@ async function main() {
     const mobile = await inspectCanvas(page);
     assert.deepEqual(faults,[]);
     assert.deepEqual(failed,[]);
-    console.log(JSON.stringify({mode:process.env.STAGE_DIR?'staged':'https',url:page.url(),initial,end,peak,armReadouts,desktop,mobile,layout}));
+    console.log(JSON.stringify({mode:process.env.STAGE_DIR?'staged':'https',url:page.url(),initial,end,peak,armReadouts,telescope,desktop,mobile,layout}));
   } finally {
     if (browser) await browser.close();
     fs.rmSync(temp,{recursive:true,force:true});
