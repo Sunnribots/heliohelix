@@ -4,7 +4,7 @@ import {CleaningTrial,INTERACTIONS} from './interactions.mjs';
 import {createDemo,importScene} from './scene.mjs';
 import {Engine} from './engine.mjs';
 import {armPose} from './arm-geometry.mjs';
-import {localToWorld} from './truck.mjs';
+import {localToWorld,vehicleMassProperties} from './truck.mjs';
 
 const all=INTERACTIONS.map(s=>s.id);
 function advance(trial,engine,n,mask) {
@@ -187,6 +187,26 @@ test('brush settles after inertial deployment and creep before a moving cleaning
     prev=s;
   }
   assert.ok(firstPaint && slewing && lagged && creeping && stable);
+});
+
+test('identical torque command slews more slowly with ballast or with its centre of mass farther from the axis',()=>{
+  const demo=createDemo(),base=demo.vehicle.arm.counterweight;
+  const absent=importScene(demo,{vehicle:{arm:{counterweight:null}}});
+  const farther=importScene(demo,{vehicle:{arm:{counterweight:{...base,offset:{...base.offset,x:base.offset.x-.20}}}}});
+  const mirror=demo.mirrors[0],pose={x:mirror.x-1.48,y:0,z:0,yaw:0};
+  const displacement=scene=>{
+    const trial=new CleaningTrial(scene,['currentMirror','telescope'],{pose});
+    const state=trial.step(.1,[scene.mirrors[0]]);
+    assert.equal(state.observedId,mirror.id);
+    assert.equal(state.armExtensionM,0);
+    return state.armDeployment;
+  };
+  const angles=[absent,demo,farther].map(displacement);
+  assert.ok(angles[0]>angles[1] && angles[1]>angles[2] && angles[2]>0,JSON.stringify(angles));
+  // During the first 0.1 s all three actuators are torque-limited; angular
+  // displacement therefore scales inversely with the integrated inertia.
+  const impulses=[absent,demo,farther].map((scene,i)=>angles[i]*vehicleMassProperties(scene.vehicle).slewInertiaKgM2);
+  assert.ok(impulses.every(value=>Math.abs(value-impulses[0])<1e-8));
 });
 
 // Independently bound clearance to the finite reflective rectangle. Distance

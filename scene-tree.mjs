@@ -1,4 +1,7 @@
 // The tree is a view of the loaded scene and its current 50 m neighbourhood.
+import {DEFAULT_COUNTERWEIGHT} from './arm-geometry.mjs';
+import {vehicleMassProperties} from './truck.mjs';
+
 const byId = id => document.getElementById(id);
 const metres = n => Number.isFinite(n) ? n.toFixed(2)+' m' : '—';
 const degrees = n => Number.isFinite(n) ? (n*180/Math.PI).toFixed(1)+'°' : '—';
@@ -139,6 +142,23 @@ export class SceneTree {
       ['臂姿',()=>armModes[this.telemetry.arm?.mode]??'—'],['当前伸出量',()=>metres(this.telemetry.arm?.extensionM)],
       ['肩腕距离',()=>metres(this.telemetry.arm?.pinDistanceM)]
     ]);
+    if(v.arm?.counterweight)this.node(truck,'counterweight','回转配重',()=>{
+      const weight=v.arm.counterweight;
+      const properties=()=>vehicleMassProperties(v,this.telemetry.arm??undefined);
+      const loadShare=axis=>{
+        const force=properties().counterweight?.[axis];
+        return Number.isFinite(force)?(force/1000).toFixed(2)+' kN':'—';
+      };
+      return [
+        ...(weight===DEFAULT_COUNTERWEIGHT?[['参数依据','原车照片估计，质量待称重']]:[]),
+        ['配置质量',weight.massKg+' kg'],['长 × 宽 × 高',dimensions(weight.size)],
+        ['安装中心（回转架坐标）',coordinates(weight.offset)],
+        ['重心（车体坐标）',()=>coordinates(this.telemetry.arm?.counterweight?.centerOfMass)],
+        ['配重对回转轴的惯量',()=>properties().counterweight.slewInertiaKgM2.toFixed(1)+' kg·m²'],
+        ['含配重工作质量',()=>properties().operatingMassKg.toLocaleString()+' kg'],
+        ['水平地面前轴增载',()=>loadShare('frontAxleGroupN')],['后双轴组增载',()=>loadShare('rearAxleGroupN')]
+      ];
+    });
     if(v.tank)this.node(truck,'tank','水箱',()=>[['水箱容量',v.tank.capacityL.toLocaleString()+' L'],['长 × 宽 × 高',dimensions(v.tank)]]);
     if(v.battery)this.node(truck,'battery','动力电池',()=>[['额定容量',v.battery.capacityKWh+' kWh'],['电池包',v.battery.packs.length+' 组']]);
     if(config.sensors.length) {

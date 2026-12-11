@@ -1,4 +1,4 @@
-import {armPose,armCapsules} from './arm-geometry.mjs';
+import {armPose,armCapsules,counterweightCorners} from './arm-geometry.mjs';
 import {localToWorld,vehicleFrame} from './truck.mjs';
 
 /** World axes are east/forward X, left Y, up Z, all distances in metres. */
@@ -152,7 +152,7 @@ function keysAtDepths(leaves) {
   return keys;
 }
 
-const ARM_PARTS = ['立柱', '固定臂架', '刷头', '伸缩内臂'];
+const ARM_PARTS = ['立柱', '固定臂架', '刷头', '伸缩内臂','配重'];
 
 // A segment swept by a sphere intersects a voxel only if its centreline
 // intersects that voxel expanded along each axis by the sphere radius. The
@@ -181,13 +181,10 @@ function armRegistration(arm, pose) {
     return [x,y,z];
   };
   const index = levels();
-  for (const [a,b,radius,bit] of armCapsules(arm)) {
-    const start = world(a), end = world(b), delta = minus(end,start);
-    if (!(Number.isFinite(radius) && radius > 0)) throw new RangeError('机械臂登记半径无效');
-    // Visit only octants intersected by this part's swept interval.
+  function register(bit,intersects) {
     const visit = (depth,i,j,k) => {
       const size = cellSize(depth);
-      if (!segmentHitsBox(start,delta,centre(i,size),centre(j,size),centre(k,size),size/2 + radius)) return;
+      if (!intersects(centre(i,size),centre(j,size),centre(k,size),size/2)) return;
       const key = pack(i,j,k);
       index[depth].set(key,(index[depth].get(key) || 0) | bit);
       if (depth === MAX_DEPTH) return;
@@ -195,6 +192,16 @@ function armRegistration(arm, pose) {
         visit(depth+1,i*2+u,j*2+v,k*2+w);
     };
     visit(0,0,0,0);
+  }
+  for (const [a,b,radius,bit] of armCapsules(arm)) {
+    const start = world(a), end = world(b), delta = minus(end,start);
+    if (!(Number.isFinite(radius) && radius > 0)) throw new RangeError('机械臂登记半径无效');
+    register(bit,(x,y,z,half)=>segmentHitsBox(start,delta,x,y,z,half+radius));
+  }
+  if(arm.counterweight) {
+    const vertices=counterweightCorners(arm.counterweight).map(world);
+    const axes=[4,2,1].map(neighbour=>minus(vertices[neighbour],vertices[0]));
+    register(16,intersectionTester(vertices,axes,axes));
   }
   return index;
 }

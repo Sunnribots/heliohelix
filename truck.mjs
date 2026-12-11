@@ -1,6 +1,11 @@
+import {armPose,DEFAULT_COUNTERWEIGHT} from './arm-geometry.mjs';
+
 // All positions are in metres in the vehicle frame (+X forwards, +Y left).
 // Proportions follow the wheel-truck photographs; dimensions and energy ratings are template values.
 export const TRUCK_SIZE = Object.freeze({length:9.6,width:2.55,height:3.45});
+// The short cab leaves a bay for the swept tail of the slewing counterweight.
+// These are reference-truck design coordinates, pending as-built measurement.
+export const CAB_REAR_X=2.42;
 const rad = degrees => degrees * Math.PI / 180;
 
 // Reference truck coordinates, shared by the rendered front probes and contact sensing.
@@ -54,8 +59,8 @@ export function truckSensors(vehicle) {
     make('forward','前向感知',3.58,0,3.43,0,-7,78,29,16,'#40c5c1'),
     make('left','左弓探障',4.42,1.41,2.38,32,-8,85,35,12,'#e3a95b'),
     make('right','右弓探障',4.42,-1.41,2.38,-32,-8,85,35,12,'#788fe6'),
-    make('left-work','左侧镜面测距',1.48,1.15,2.50,90,0,126,86,12,'#9576b8'),
-    make('right-work','右侧镜面测距',1.48,-1.15,2.50,-90,0,126,86,12,'#739756')
+    {...make('left-work','左侧镜面测距',CAB_REAR_X+.12,1.26,2.50,90,0,126,86,12,'#9576b8'),mount:'cab-pillar'},
+    {...make('right-work','右侧镜面测距',CAB_REAR_X+.12,-1.26,2.50,-90,0,126,86,12,'#739756'),mount:'cab-pillar'}
   ];
 }
 
@@ -84,8 +89,15 @@ export function transportWidth(vehicle,sensors) {
 export function normalizeTruck(v) {
   const s=truckScale(v);
   // Nominal loaded mass and wheel-end drive limits for the configurable truck.
-  const drive={massKg:26000,maxWheelTorqueNm:3200,grip:.65,brakeDecelMps2:2.0,minTurnRadiusM:6,...v.drive};
+  // A legacy explicit mass is the as-fitted mass of that vehicle. Only the
+  // implicit 26-tonne truck rating assumes the standard reference ballast.
+  const fittedMassKg=v.arm?.counterweight?.massKg??0;
+  const referenceCounterweightMassKg=v.drive?.massKg!==undefined || v.arm==null ? fittedMassKg : DEFAULT_COUNTERWEIGHT.massKg;
+  const drive={massKg:26000,referenceCounterweightMassKg,
+    maxWheelTorqueNm:3200,grip:.65,brakeDecelMps2:2.0,minTurnRadiusM:6,...v.drive};
   bounds(drive,['massKg','maxWheelTorqueNm','grip','brakeDecelMps2','minTurnRadiusM'],'底盘运动');
+  if(!Number.isFinite(drive.referenceCounterweightMassKg) || drive.referenceCounterweightMassKg<0 ||
+    drive.referenceCounterweightMassKg>=drive.massKg) throw Error('车辆基准配重质量应介于零与整车基准质量之间，整车去配重后仍需有正质量');
   v.drive=drive;
   const defaultWheels=[];
   for (const [axle,x] of [3.08,-1.75,-3.17].entries()) {
@@ -133,6 +145,43 @@ export function normalizeTruck(v) {
   return v;
 }
 
+// drive.massKg is the operating mass including the specified reference ballast.
+// An explicitly unballasted weighbridge reading uses referenceCounterweightMassKg=0.
+function unballastedMass(vehicle,fittedMassKg) {
+  // Direct driveStep callers may supply only drive and wheels, bypassing
+  // scene normalisation. Their existing mass is likewise the as-fitted total.
+  return vehicle.drive.massKg-(vehicle.drive.referenceCounterweightMassKg??fittedMassKg);
+}
+
+export function vehicleMassProperties(vehicle,geometry=vehicle.arm?armPose(vehicle):null) {
+  const box=geometry?.counterweight;
+  const unballastedMassKg=unballastedMass(vehicle,box?.massKg??0);
+  const baseInertia=vehicle.arm?.servo?.slewInertiaKgM2??0;
+  if(!box) return {unballastedMassKg,operatingMassKg:unballastedMassKg,slewInertiaKgM2:baseInertia,counterweight:null};
+  const {massKg,centerOfMass,size,axes}=box;
+  const {length:l,width:w,height:h}=size;
+  const [a,b,c]=axes;
+  // Equivalent cuboid's principal moments at its configured mass centre,
+  // projected onto the vehicle-vertical turntable axis through the shoulder.
+  const centroidalInertiaKgM2=massKg/12*((w*w+h*h)*a.z*a.z+(l*l+h*h)*b.z*b.z+(l*l+w*w)*c.z*c.z);
+  const dx=centerOfMass.x-geometry.shoulder.x,dy=centerOfMass.y-geometry.shoulder.y;
+  const parallelAxisInertiaKgM2=massKg*(dx*dx+dy*dy);
+  const slewInertiaKgM2=centroidalInertiaKgM2+parallelAxisInertiaKgM2;
+  // Level ground, two support groups. Equalised rear axles share the rear
+  // group's reaction. These are ballast-only increments over the bare truck.
+  const [frontX,...rearAxles]=[...new Set(vehicle.wheels.map(wheel=>wheel.x))].sort((x,y)=>y-x);
+  let frontAxleGroupN=null,rearAxleGroupN=null;
+  if(rearAxles.length) {
+    const rearX=rearAxles.reduce((sum,x)=>sum+x,0)/rearAxles.length;
+    frontAxleGroupN=massKg*9.81*(centerOfMass.x-rearX)/(frontX-rearX);
+    rearAxleGroupN=massKg*9.81-frontAxleGroupN;
+  }
+  return {unballastedMassKg,operatingMassKg:unballastedMassKg+massKg,
+    slewInertiaKgM2:baseInertia+slewInertiaKgM2,counterweight:{massKg,centerOfMass:{...centerOfMass},
+      centroidalInertiaKgM2,parallelAxisInertiaKgM2,slewInertiaKgM2,
+      longitudinalMassMomentKgM:massKg*centerOfMass.x,frontAxleGroupN,rearAxleGroupN}};
+}
+
 // Arc length is projected along each axle's rolling direction. A tandem's fixed wheels
 // can scrub laterally; their reported roll contains only the longitudinal component.
 export function wheelTravel(vehicle,from,to) {
@@ -158,10 +207,12 @@ export function wheelTravel(vehicle,from,to) {
 export function driveStep(vehicle,speedMps,targetMps,dt) {
   if (![speedMps,targetMps,dt].every(Number.isFinite) || dt<0) throw Error('车辆速度及时间步长无效');
   const d=vehicle.drive;
-  const wheelLimitN=d.grip*d.massKg*9.81/vehicle.wheels.length;
+  const fittedMassKg=vehicle.arm?.counterweight?.massKg??0;
+  const operatingMassKg=unballastedMass(vehicle,fittedMassKg)+fittedMassKg;
+  const wheelLimitN=d.grip*operatingMassKg*9.81/vehicle.wheels.length;
   const forces=vehicle.wheels.map(w=>w.driven ? Math.min(wheelLimitN,(w.maxTorqueNm??d.maxWheelTorqueNm)/w.radius) : 0);
   const totalN=forces.reduce((sum,f)=>sum+f,0);
-  const accel=totalN/d.massKg, brake=Math.min(d.brakeDecelMps2,d.grip*9.81);
+  const accel=totalN/operatingMassKg, brake=Math.min(d.brakeDecelMps2,d.grip*9.81);
   let v=speedMps, time=dt, distanceM=0, driveSeconds=0;
   function accelerateTo(target,rate,traction) {
     const sign=Math.sign(target-v);

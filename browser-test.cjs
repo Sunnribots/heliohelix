@@ -307,6 +307,11 @@ async function exerciseConsole(page,temp,responses) {
   assert.equal(await page.$eval('[data-preset="side"]',el=>el.getAttribute('aria-pressed')),'true');
   await page.click('[data-preset="vehicle"]');
   if(process.env.SCREENSHOT) await page.screenshot({path:process.env.SCREENSHOT});
+  await openNode(page,'counterweight');
+  const ballast=await page.$eval('#nodeDetails',el=>el.textContent);
+  assert.match(ballast,/450 kg/);
+  assert.match(ballast,/138.4 kg·m²/);
+  await page.click('#inspectorClose');
   await openNode(page,'field');
   assert.equal(await visible(page,'#loaded'),true);
   assert.equal(await visible(page,'#dockStart'),false);

@@ -172,3 +172,17 @@ test('wrist tracks requested face tilt and centre while the telescopic pin geome
     close(distance(limited.shoulder,limited.wrist),truck.arm.pinLength+.32);
   }
 });
+
+test('a configured ballast stays rigid on the upper carriage while the slide and boom pitch change',()=>{
+  const config=normalizeArm({counterweight:{massKg:520,comOffset:{y:.15}}});
+  const pose=(mode,extension,extra)=>armPose({arm:config},mode,extension,extra);
+  const stowed=pose('stowed',0),left=pose('left-low',0),extended=pose('left-high',1.2);
+  assert.deepEqual(extended.counterweight,left.counterweight);
+  assert.equal(left.counterweight.massKg,520);
+  assert.ok(Math.abs(left.counterweight.center.y+.47)<1e-9);
+  assert.ok(Math.abs(stowed.counterweight.center.x-stowed.shoulder.x-.47)<1e-9);
+  assert.ok(Math.abs(left.counterweight.centerOfMass.x-left.counterweight.center.x+.15)<1e-9);
+  assert.equal(armPose({arm:normalizeArm({counterweight:null})}).counterweight,null);
+  for(const invalid of [{massKg:-1},{size:{height:0}},{comOffset:{x:1}},{offset:null}])
+    assert.throws(()=>normalizeArm({counterweight:invalid}),/配重/);
+});

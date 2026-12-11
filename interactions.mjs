@@ -1,8 +1,8 @@
 // Coordinates in metres. The controller receives only the current 50 m neighbourhood.
 // The surface footprint uses the same joint pose as the renderer and the OctoMap.
 import {routePose, routeLength, terrainPose, groundHeight} from './scene.mjs';
-import {driveStep, vehicleFrame, localToWorld, truckScale, bowTube, BOW_TUBE_RADIUS} from './truck.mjs';
-import {armPose,armCapsules} from './arm-geometry.mjs';
+import {driveStep, vehicleFrame, localToWorld, truckScale, bowTube, BOW_TUBE_RADIUS, vehicleMassProperties} from './truck.mjs';
+import {armPose,armCapsules,counterweightCorners} from './arm-geometry.mjs';
 import {MirrorObservation} from './engine.mjs';
 
 export const INTERACTIONS = Object.freeze([
@@ -155,6 +155,26 @@ function transferClearance(vehicle,pose,mode,extension,aim,mirrors,scene,checkGr
       clearance=Math.min(clearance,separated-r);
     }
   }
+  if(arm.counterweight) {
+    const box=arm.counterweight;
+    const corners=counterweightCorners(box).map(p=>localToWorld(p,pose,frame));
+    if(checkGround) {
+      for(const p of [...corners,localToWorld(box.center,pose,frame)]) {
+        const z=groundHeight(scene,p.x,p.y);
+        if(!Number.isFinite(z))return -Infinity;
+        clearance=Math.min(clearance,p.z-z);
+      }
+    }
+    for(const mirror of mirrors) {
+      const {u,v,n}=face(mirror);
+      let separated=-Infinity;
+      for(const [axis,half] of [[u,mirror.width/2],[v,mirror.height/2],[n,0]]) {
+        const projections=corners.map(p=>dot(sub(p,mirror),axis));
+        separated=Math.max(separated,Math.min(...projections)-half,-Math.max(...projections)-half);
+      }
+      clearance=Math.min(clearance,separated);
+    }
+  }
   return clearance;
 }
 
@@ -228,6 +248,7 @@ export class CleaningTrial {
     this.target=null; this.plan=null; this.current=null; this.bowHit=null; this.gap=null; this.angle=null;
     this.slide={position:this.armExtensionM,velocity:0};
     this.slew={position:armMode==='stowed'?0:Math.PI/2,velocity:0};
+    this.slewInertiaKgM2=null;
     this.armTargetExtensionM=this.armExtensionM;this.contactHeldS=0;this.contactReady=false;
     this.armMotionPhase='收纳';this.standoffReached=false;
     this.feedExtension=null; this.previousId=null; this.lost=0; this.lastSurface=null;
@@ -455,10 +476,13 @@ export class CleaningTrial {
 
   driveArm(command,angle,dt,creep=false) {
     const arm=this.scene.vehicle.arm, g=arm.servo;
+    // Fixed to the turntable, the ballast keeps its moment about that axis
+    // throughout the slew. Evaluate once per loaded controller.
+    this.slewInertiaKgM2??=vehicleMassProperties(this.scene.vehicle).slewInertiaKgM2;
     this.armTargetExtensionM=clamp(command,0,arm.strokeM);
     servoStep(this.slide,this.armTargetExtensionM,dt,g.slideMassKg,g.slideStiffnessNpm,g.slideDampingNsPm,
       g.maxSlideForceN,creep?Math.min(g.contactSpeedMps,g.maxSlideSpeedMps):g.maxSlideSpeedMps,arm.strokeM);
-    servoStep(this.slew,angle,dt,g.slewInertiaKgM2,g.slewStiffnessNmPerRad,g.slewDampingNmsPerRad,
+    servoStep(this.slew,angle,dt,this.slewInertiaKgM2,g.slewStiffnessNmPerRad,g.slewDampingNmsPerRad,
       g.maxSlewTorqueNm,g.maxSlewRateRadS,Math.PI/2);
     this.armExtensionM=this.slide.position;
     this.armControl={...this.armControl,deployment:this.slew.position/(Math.PI/2)};

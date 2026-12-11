@@ -10,7 +10,7 @@ export const ARM_MODES = Object.freeze(['stowed', 'right-low', 'right-high', 'le
 export const ARM_DEFAULTS = Object.freeze({
   reference: '轮式原车照片 01–04（长刷及收纳）· Rev C 肩腕销距',
   // Estimated from the wheeled vehicle photographs; work link dimensions below use the Rev C drawing.
-  mountX: 1.02, mountY: 0, mountZ: 1.35, shoulderForward: .46,
+  mountX: 1.02, mountY: 0, mountZ: 1.35, shoulderForward: .24,
   // Conservative radius proxies bounding the illustrative mast, box beam and wrist link.
   mastRadius: .42, boomRadius: .20, wristRadius: .11,
   shoulderZ: 3.785, pinLength: 3.530, strokeM: 1.20, wristOffset: 0.30, brushLength: 5.30, brushDiameter: 0.30,
@@ -29,12 +29,40 @@ export const ARM_SERVO_DEFAULTS=Object.freeze({
   transferMaxSpacingM:18,transferClearanceM:.08,transferMaxSpeedMps:.65
 });
 
+// Estimated wheel-truck ballast in the upper carriage frame, relative to the
+// shoulder slew axis. Dimensions are metres and mass is kilograms.
+export const DEFAULT_COUNTERWEIGHT=Object.freeze({
+  massKg:450, size:Object.freeze({length:.76,width:.68,height:.64}),
+  offset:Object.freeze({x:-.47,y:0,z:-.57}), comOffset:Object.freeze({x:0,y:0,z:0})
+});
+
+function normalizeCounterweight(raw) {
+  if(raw===null)return null;
+  if(raw===undefined || raw===DEFAULT_COUNTERWEIGHT)return DEFAULT_COUNTERWEIGHT;
+  const record=v=>v && typeof v==='object' && !Array.isArray(v);
+  if(!record(raw))throw new TypeError('配重配置应为对象或 null');
+  const weight={massKg:raw.massKg===undefined?DEFAULT_COUNTERWEIGHT.massKg:raw.massKg};
+  if(!Number.isFinite(weight.massKg) || weight.massKg<=0)throw new RangeError('配重质量应大于零');
+  for(const key of ['size','offset','comOffset']) {
+    if(raw[key]!==undefined && !record(raw[key]))throw new TypeError('配重尺寸与位置应为对象');
+    weight[key]={...DEFAULT_COUNTERWEIGHT[key],...raw[key]};
+    if(!Object.values(weight[key]).every(Number.isFinite))throw new RangeError('配重尺寸与位置需为有限值');
+  }
+  for(const [axis,dimension] of [['x','length'],['y','width'],['z','height']]) {
+    const extent=weight.size[dimension];
+    if(extent<=0 || extent>50 || Math.abs(weight.offset[axis])>100 || Math.abs(weight.comOffset[axis])>extent/2)
+      throw new RangeError('配重尺寸、安装位置或重心超出范围');
+  }
+  return weight;
+}
+
 export function normalizeArm(overrides) {
   if (overrides === null) return null;
   if (overrides !== undefined && (!overrides || typeof overrides !== 'object' || Array.isArray(overrides))) {
     throw new TypeError('机械臂配置应为对象或 null');
   }
   const a = {...ARM_DEFAULTS, ...overrides};
+  a.counterweight=normalizeCounterweight(overrides?.counterweight);
   a.servo={...ARM_SERVO_DEFAULTS,...overrides?.servo};
   if (Object.keys(ARM_SERVO_DEFAULTS).some(key=>!Number.isFinite(a.servo[key]) || a.servo[key]<=0))
     throw new RangeError('Invalid arm servo parameter');
@@ -82,6 +110,25 @@ export function normalizeArm(overrides) {
 const point = (x,y,z) => ({x,y,z});
 function shifted(p, axis, distance) {
   return point(p.x + distance*axis.x, p.y + distance*axis.y, p.z + distance*axis.z);
+}
+
+function carriagePoint(origin,axes,offset) {
+  const along=k=>origin[k]+offset.x*axes[0][k]+offset.y*axes[1][k]+offset.z*axes[2][k];
+  return point(along('x'),along('y'),along('z'));
+}
+
+function counterweightPose(config,shoulder,yaw) {
+  if(!config)return null;
+  const axes=[point(Math.cos(yaw),Math.sin(yaw),0),point(-Math.sin(yaw),Math.cos(yaw),0),point(0,0,1)];
+  const center=carriagePoint(shoulder,axes,config.offset);
+  return {center,axes,size:config.size,massKg:config.massKg,centerOfMass:carriagePoint(center,axes,config.comOffset)};
+}
+
+export function counterweightCorners(box) {
+  const corners=[];
+  for(const x of [-.5,.5])for(const y of [-.5,.5])for(const z of [-.5,.5])
+    corners.push(carriagePoint(box.center,box.axes,{x:x*box.size.length,y:y*box.size.width,z:z*box.size.height}));
+  return corners;
 }
 
 export function armPose(vehicle, mode = 'stowed', extensionM = 0, aim = null) {
@@ -164,7 +211,7 @@ export function armPose(vehicle, mode = 'stowed', extensionM = 0, aim = null) {
   // These capsule bounds cover the pan, folded cheeks, spray bar and the outboard motor.
   const shellA = shifted(brushCenter,axis,-arm.guardLength/2), shellB = shifted(brushCenter,axis,arm.guardLength/2);
   const guardA = shifted(shellA,inward,.60*brushRadius), guardB = shifted(shellB,inward,.60*brushRadius);
-  return {mode,deployment,base,shoulder,sleeveEnd,wrist,brushMount,brushCenter,axis,pitch,yaw,headYaw,inward,shellA,shellB,
+  return {mode,deployment,base,shoulder,counterweight:counterweightPose(arm.counterweight,shoulder,yaw),sleeveEnd,wrist,brushMount,brushCenter,axis,pitch,yaw,headYaw,inward,shellA,shellB,
     extensionM,strokeM:arm.strokeM,pinDistanceM,innerBoomRadius:.75*arm.boomRadius,
     brushLength:arm.brushLength,guardLength:arm.guardLength,headLength:arm.headLength,
     mastRadius:arm.mastRadius, boomRadius:arm.boomRadius, wristRadius:arm.wristRadius,

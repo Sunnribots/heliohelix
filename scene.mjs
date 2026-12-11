@@ -1,6 +1,6 @@
 import {TRUCK_SIZE, normalizeTruck, truckSensors, transportWidth} from './truck.mjs';
 import {normalizeDocking} from './docking.mjs';
-import {normalizeArm} from './arm-geometry.mjs';
+import {normalizeArm,ARM_DEFAULTS,DEFAULT_COUNTERWEIGHT} from './arm-geometry.mjs';
 
 // Metres and radians throughout. X points forward, Y left and Z up in the vehicle frame.
 const radians = degrees => degrees * Math.PI / 180;
@@ -138,6 +138,26 @@ function checkedVehicle(extras = {}, overrides = {}, mirrors = []) {
   const vehicle = {...vehicleTemplate, ...extras, ...overrides};
   for (const part of ['arm','tank','drive','battery','chargePort']) {
     if (isRecord(extras[part]) && isRecord(overrides[part])) vehicle[part]={...extras[part],...overrides[part]};
+  }
+  const baseWeight=extras.arm?.counterweight, customWeight=overrides.arm?.counterweight;
+  if(isRecord(baseWeight) && isRecord(customWeight)) {
+    const weight={...baseWeight,...customWeight};
+    for(const key of ['size','offset','comOffset']) {
+      if(isRecord(baseWeight[key]) && isRecord(customWeight[key]))weight[key]={...baseWeight[key],...customWeight[key]};
+    }
+    vehicle.arm.counterweight=weight;
+  }
+  // Older light vehicles had an as-fitted drive mass and no ballast data.
+  // Importing one must not silently install a box heavier than the vehicle.
+  if(vehicle.drive?.referenceCounterweightMassKg===undefined && vehicle.drive?.massKg<=DEFAULT_COUNTERWEIGHT.massKg &&
+    vehicle.arm!==null && vehicle.arm?.counterweight===undefined) vehicle.arm={...vehicle.arm,counterweight:null};
+  // Preserve the mass basis of the original record when an import override
+  // fits or removes a component. The explicit reference in newer exports wins.
+  const originalMass=extras.drive?.massKg;
+  if(originalMass!==undefined && overrides.drive?.massKg===undefined && vehicle.drive?.referenceCounterweightMassKg===undefined) {
+    const defaultMass=originalMass>DEFAULT_COUNTERWEIGHT.massKg?DEFAULT_COUNTERWEIGHT.massKg:0;
+    const reference=extras.arm===null || baseWeight===null ? 0 : baseWeight?.massKg??defaultMass;
+    vehicle.drive={...vehicle.drive,referenceCounterweightMassKg:reference};
   }
   for (const field of ['width','height','length']) {
     if (!Number.isFinite(vehicle[field]) || vehicle[field] <= 0 || vehicle[field] > 100) throw new Error('车型模板的长、宽、高需大于零且不超过 100 米');
@@ -285,6 +305,12 @@ export function importScene(doc, options = {}) {
     // A generated trial scene may be edited to remove every mirror. Keep the last installed
     // brush in that case, unless the user explicitly requested a refit.
     let original=doc.vehicle;
+    // Older exported wheel-truck templates baked in the stock shoulder offset
+    // and sensor mounts before the counterweight and short cab were modelled.
+    const oldBench=doc.provenance?.kind==='template' && original?.arm?.reference===ARM_DEFAULTS.reference &&
+      !Object.hasOwn(original.arm,'counterweight') && original.arm.mountX===1.02 && original.arm.mountY===0 &&
+      original.arm.mountZ===1.35 && original.arm.shoulderForward===.46;
+    if(oldBench)original={...original,arm:{...original.arm,shoulderForward:ARM_DEFAULTS.shoulderForward}};
     if(original?.arm?.brushFit && !mirrors.length && !config.vehicle?.arm?.brushFit) {
       const arm={...original.arm};
       delete arm.brushFit;
@@ -294,7 +320,18 @@ export function importScene(doc, options = {}) {
       original={...original,arm:{brushFit:{mirrorId:mirrors[0].id,edgeMarginM:.10}}};
     }
     const vehicle=checkedVehicle(original,config.vehicle,mirrors);
-    const sensors=checkedSensors(config.sensors ?? doc.sensors ?? truckSensors(vehicle));
+    const standard=truckSensors(vehicle);
+    let savedSensors=doc.sensors;
+    if(oldBench && Array.isArray(savedSensors) && config.sensors==null) {
+      savedSensors=savedSensors.map(sensor=>{
+        const mount=standard.find(row=>row.id===sensor?.id && row.mount==='cab-pillar');
+        if(!mount || sensor.mount!=null || sensor.z!==mount.z ||
+          sensor.x!==1.48*(vehicle.length/TRUCK_SIZE.length) ||
+          sensor.y!==Math.sign(mount.y)*1.15*(vehicle.width/TRUCK_SIZE.width))return sensor;
+        return {...sensor,x:mount.x,y:mount.y,mount:mount.mount};
+      });
+    }
+    const sensors=checkedSensors(config.sensors ?? savedSensors ?? standard);
     vehicle.transportWidth=transportWidth(vehicle,sensors);
     const route=checkedRoute(doc.route), road=doc.road??{id:'local-route',oneWay:false};
     if(road.workSections!==undefined) {

@@ -115,7 +115,7 @@ test('arm volumes register at leaves and ancestors independently of sensors and 
     assert.deepEqual(voxel.mirrorIds,['brush-test']);
     assert.equal(voxel.armMask & 4,4);
     assert.ok(e.queryKey(voxel.key).armParts.includes('刷头'));
-    assert.deepEqual(e.query(brush.x,brush.y,brush.z,0).armParts,['立柱','固定臂架','刷头','伸缩内臂']);
+    assert.deepEqual(e.query(brush.x,brush.y,brush.z,0).armParts,['立柱','固定臂架','刷头','伸缩内臂','配重']);
     assert.equal(voxel.mask,0);
     const left = e.step(pose,{armMode:'left-low'});
     assert.equal(left.stats.armMirror,0);
@@ -199,7 +199,7 @@ test('fixed arm has no sliding-section registrations and ignores extension comma
   assert.ok(before.stats.armCells>0);
   const after=engine.step(pose,{armMode:'stowed',armExtensionM:1.2});
   assert.deepEqual(after.cells,before.cells);
-  assert.deepEqual(engine.query(0,0,0,0).armParts,['立柱','固定臂架','刷头']);
+  assert.deepEqual(engine.query(0,0,0,0).armParts,['立柱','固定臂架','刷头','配重']);
 });
 
 test('wrist yaw and chassis inclination refresh the registered head and sensor directions',async()=>{
@@ -240,4 +240,20 @@ test('control observations use the displayed registered leaf, share geometry and
   assert.deepEqual(engine.observer.sense(pose,objects,2),[]);
   engine.observer.sense({...pose,x:-60},objects,1);
   assert.equal(engine.observer.leaves.size,0);
+});
+
+test('counterweight registration follows carriage yaw, including wholesale removal',async()=>{
+  const {armPose,normalizeArm}=await import('./arm-geometry.mjs');
+  const vehicle={arm:normalizeArm({counterweight:{offset:{x:-2}}})};
+  const centre=mode=>armPose(vehicle,mode).counterweight.center;
+  const occupied=(engine,p)=>Boolean(engine.query(p.x,p.y,p.z).armMask&16);
+  const engine=new Engine({vehicle,mirrors:[],sensors:[]});
+  engine.step(pose,{armMode:'stowed'});
+  assert.equal(occupied(engine,centre('stowed')),true);
+  engine.step(pose,{armMode:'right-low'});
+  assert.equal(occupied(engine,centre('stowed')),false);
+  assert.equal(occupied(engine,centre('right-low')),true);
+  const without=new Engine({vehicle:{arm:normalizeArm({counterweight:null})},mirrors:[],sensors:[]});
+  without.step(pose);
+  assert.equal(without.query(0,0,0,0).armMask&16,0);
 });

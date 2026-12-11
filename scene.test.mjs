@@ -184,3 +184,29 @@ test('factory mirrors keep one working side per declared section, relative to th
   const actors=[{id:'service-2',kind:'vehicle',label:'Support 2'}];
   assert.deepEqual(importScene({...single,actors}).actors,actors);
 });
+
+test('旧版厂内导出仅迁移原装肩轴和侧测距安装点，保留显式配置及实测坐标',()=>{
+  const current=createDemo(), legacy=structuredClone(current);
+  legacy.vehicle.arm.shoulderForward=.46;
+  delete legacy.vehicle.arm.counterweight;
+  for(const s of legacy.sensors.filter(row=>row.id.endsWith('-work'))) {
+    s.x=1.48;s.y=Math.sign(s.y)*1.15;delete s.mount;
+  }
+  const sensor=(scene,id)=>scene.sensors.find(s=>s.id===id);
+  const saved=structuredClone(legacy);
+  const migrated=importScene(legacy);
+  assert.equal(migrated.vehicle.arm.shoulderForward,current.vehicle.arm.shoulderForward);
+  for(const id of ['left-work','right-work'])assert.deepEqual(sensor(migrated,id),sensor(current,id));
+  assert.deepEqual(legacy,saved);
+
+  sensor(legacy,'right-work').x=1.53;
+  assert.deepEqual(sensor(importScene(legacy),'right-work'),sensor(legacy,'right-work'));
+  const explicit=importScene(legacy,{vehicle:{arm:{shoulderForward:.46}},sensors:legacy.sensors});
+  assert.equal(explicit.vehicle.arm.shoulderForward,.46);
+  assert.deepEqual(explicit.sensors,legacy.sensors);
+  const measured=importScene({...legacy,provenance:{kind:'native'}});
+  assert.equal(measured.vehicle.arm.shoulderForward,.46);
+  assert.deepEqual(measured.sensors,legacy.sensors);
+  legacy.vehicle.arm.mountX=.97;
+  assert.equal(importScene(legacy).vehicle.arm.shoulderForward,.46);
+});

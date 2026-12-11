@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createDemo,importScene} from './scene.mjs';
-import {driveStep,wheelTravel} from './truck.mjs';
+import {driveStep,wheelTravel,vehicleMassProperties} from './truck.mjs';
+import {armPose,DEFAULT_COUNTERWEIGHT} from './arm-geometry.mjs';
 
 test('three driven axles, paired frame packs and the side port share the truck model',()=>{
   const v=createDemo().vehicle;
@@ -91,6 +92,72 @@ test('reversal brakes before reverse drive and traction bound applies at low gri
   const icy={...v,drive:{...v.drive,grip:.025}};
   assert.ok(Math.abs(driveStep(icy,0,4,1).speedMps-.025*9.81)<1e-8);
   assert.throws(()=>driveStep(v,0,1,-1),/时间步长/);
+});
+
+test('reference operating mass includes the standard counterweight exactly once',()=>{
+  const demo=createDemo(),standard=demo.vehicle,weight=DEFAULT_COUNTERWEIGHT.massKg;
+  const bare=importScene(demo,{vehicle:{arm:{counterweight:null}}}).vehicle;
+  const modified=importScene(demo,{vehicle:{arm:{counterweight:{...DEFAULT_COUNTERWEIGHT,massKg:weight*2}}}}).vehicle;
+  assert.deepEqual([standard,bare,modified].map(v=>vehicleMassProperties(v).operatingMassKg),
+    [26000,26000-weight,26000+weight]);
+  assert.equal(vehicleMassProperties(bare).counterweight,null);
+  assert.equal(vehicleMassProperties(bare).slewInertiaKgM2,bare.arm.servo.slewInertiaKgM2);
+  assert.ok(driveStep(bare,0,5,.5).speedMps>driveStep(standard,0,5,.5).speedMps);
+  const measuredBare=importScene(demo,{vehicle:{drive:{massKg:23500,referenceCounterweightMassKg:0}}}).vehicle;
+  assert.equal(vehicleMassProperties(measuredBare).operatingMassKg,23500+weight);
+  assert.throws(()=>importScene(demo,{vehicle:{drive:{referenceCounterweightMassKg:26000}}}),/基准配重/);
+});
+
+test('legacy as-fitted masses survive import, component overrides and export round trips',()=>{
+  const old=(massKg,arm)=>({route:[{x:0,y:0},{x:10,y:0}],mirrors:[],vehicle:{drive:{massKg},arm}});
+  for(const [mass,arm] of [[210,undefined],[450,{}],[190,null],[9200,null],[9800,{counterweight:null}]]) {
+    const scene=importScene(old(mass,arm));
+    assert.equal(scene.vehicle.drive.referenceCounterweightMassKg,0);
+    assert.equal(vehicleMassProperties(scene.vehicle).counterweight,null);
+    assert.equal(vehicleMassProperties(scene.vehicle).operatingMassKg,mass);
+    assert.equal(vehicleMassProperties(importScene(scene).vehicle).operatingMassKg,mass);
+  }
+  const refit=importScene(old(9200,null),{vehicle:{arm:{counterweight:{massKg:200}}}});
+  assert.equal(vehicleMassProperties(refit.vehicle).operatingMassKg,9400);
+  const standard=importScene(old(26000,{}),{vehicle:{arm:{counterweight:null}}});
+  assert.equal(vehicleMassProperties(standard.vehicle).operatingMassKg,26000-DEFAULT_COUNTERWEIGHT.massKg);
+  const rated=importScene({route:standard.route,mirrors:[],vehicle:{arm:{counterweight:null}}});
+  assert.equal(vehicleMassProperties(rated.vehicle).operatingMassKg,26000-DEFAULT_COUNTERWEIGHT.massKg);
+});
+
+test('driveStep accepts bare legacy drive and wheel data without counting a fitted box twice',()=>{
+  const drive={massKg:200,grip:1,maxWheelTorqueNm:20,brakeDecelMps2:2};
+  const wheels=[{radius:.5,driven:true},{radius:.5,driven:true}];
+  for(const arm of [undefined,null,{counterweight:{massKg:50}}]) {
+    const result=driveStep({drive,wheels,arm},0,2,1);
+    assert.equal(result.speedMps,.4);
+    assert.equal(result.distanceM,.2);
+  }
+});
+
+test('counterweight follows slew and redistributes static axle reaction at constant vertical-axis inertia',()=>{
+  const demo=createDemo(),v=demo.vehicle;
+  const stow=armPose(v),side=armPose(v,'left-low',0,{deployment:1});
+  const a=vehicleMassProperties(v,stow),b=vehicleMassProperties(v,side);
+  const w=a.counterweight,{massKg}=w;
+  const {size}=stow.counterweight;
+  const close=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-8,actual+' vs '+expected);
+  close(w.centroidalInertiaKgM2,massKg*(size.length**2+size.width**2)/12);
+  close(w.parallelAxisInertiaKgM2,massKg*((w.centerOfMass.x-stow.shoulder.x)**2+(w.centerOfMass.y-stow.shoulder.y)**2));
+  close(a.slewInertiaKgM2,v.arm.servo.slewInertiaKgM2+w.centroidalInertiaKgM2+w.parallelAxisInertiaKgM2);
+  close(a.slewInertiaKgM2,b.slewInertiaKgM2);
+  assert.ok(Math.abs(w.centerOfMass.y-b.counterweight.centerOfMass.y)>.1);
+  assert.ok(Math.abs(w.frontAxleGroupN-b.counterweight.frontAxleGroupN)>1);
+  const [front,middle,rear]=[...new Set(v.wheels.map(wheel=>wheel.x))].sort((x,y)=>y-x);
+  for(const {counterweight:c} of [a,b]) {
+    close(c.frontAxleGroupN+c.rearAxleGroupN,massKg*9.81);
+    close(c.frontAxleGroupN*front+c.rearAxleGroupN*(middle+rear)/2,9.81*massKg*c.centerOfMass.x);
+  }
+  const changed=importScene(demo,{vehicle:{arm:{counterweight:{...v.arm.counterweight,
+    comOffset:{...v.arm.counterweight.comOffset,x:.10}}}}}).vehicle;
+  const displaced=vehicleMassProperties(changed).counterweight;
+  close(displaced.centroidalInertiaKgM2,w.centroidalInertiaKgM2);
+  assert.notEqual(displaced.slewInertiaKgM2,w.slewInertiaKgM2);
 });
 
 test('known road widths must admit the stowed transport envelope including both front probes',()=>{

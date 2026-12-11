@@ -1,5 +1,5 @@
 import * as THREE from './vendor/three.module.min.js';
-import {truckScale,wheelTravel,bowTube,BOW_TUBE_RADIUS} from './truck.mjs';
+import {truckScale,wheelTravel,bowTube,BOW_TUBE_RADIUS,CAB_REAR_X} from './truck.mjs';
 import {armPose} from './arm-geometry.mjs';
 import {groundHeight} from './scene.mjs';
 
@@ -59,6 +59,7 @@ function cabProfile(group, mat, profile, halfWidth) {
     depth: halfWidth * 2, bevelEnabled: true, bevelThickness: .025, bevelSize: .02, bevelSegments: 1
   }), mat, 0, halfWidth, 0);
   shell.rotation.x = Math.PI / 2;
+  shell.name='cab-shell';
 }
 
 function shadowTexture() {
@@ -89,6 +90,7 @@ function waterTank(assembly,tank,p) {
   // Elliptic barrel with shallow dished heads like the rear and side photographs.
   const profile=[[0,-2.19],[.72,-2.15],[.95,-2.08],[1,-1.98],[1,1.98],[.95,2.08],[.72,2.15],[0,2.19]];
   const shell=mesh(unit,new THREE.LatheGeometry(profile.map(([r,x])=>new THREE.Vector2(r,x)),48),p.ivory);
+  shell.name='tank-shell';
   shell.rotation.z=Math.PI/2;
   shell.scale.set(1.14,1,.84);
   for(const x of [-1.65,1.65]) {
@@ -104,8 +106,12 @@ function waterTank(assembly,tank,p) {
   }
   rod(unit,p.steel,V(.86,0,.82),V(.86,0,.90),.25,22);
   rod(unit,p.ivory,V(.86,0,.90),V(.86,0,.93),.28,22);
-  for(const y of [.19,.61]) tube(unit,p.steel,[V(2.22,y,-.84),V(2.24,y,.76),V(2.15,y,.94),V(1.93,y,.87)],.025);
-  for(let z=-.72;z<.82;z+=.25) rod(unit,p.steel,V(2.24,.19,z),V(2.24,.61,z),.021);
+  // Access the front service area from the tank flank; keep the forward
+  // dished head clear of the folded lift-cylinder sweep.
+  for(const x of [1.31,1.73])
+    tube(unit,p.steel,[V(x,.91,-.67),V(x,1.15,-.54),V(x,1.18,.48),V(x,.89,.78),V(x,.53,.79)],.025).name='tank-ladder-rail';
+  for(const [y,z] of [[1.15,-.53],[1.17,-.28],[1.18,-.03],[1.18,.22],[1.18,.47]])
+    rod(unit,p.steel,V(1.31,y,z),V(1.73,y,z),.021).name='tank-ladder-rung';
 }
 
 function wheelNode(assembly,w,p) {
@@ -147,7 +153,7 @@ function frontBows(body,p) {
   }
 }
 
-function chassis(config, shadow) {
+export function chassis(config, shadow) {
   const assembly=new THREE.Group(), body=new THREE.Group();
   assembly.add(body);
   const v=config.vehicle, scale=truckScale(v);
@@ -181,7 +187,7 @@ function chassis(config, shadow) {
   box(body,p.trim,.11,.58,.40,-4.795,0,2.43);
   for(const y of [-.37,.37]) tube(body,p.trim,[V(-4.82,y,2.41),V(-4.82,y+.07,2.04),V(-4.82,y,1.71)],.035);
   // The wheel-truck has a high, nearly flat-fronted white cab with a wide dark windscreen.
-  cabProfile(body,p.ivory,[[1.85,1.26],[4.32,1.26],[4.32,2.28],[4.08,3.37],[1.88,3.37]],1.115);
+  cabProfile(body,p.ivory,[[CAB_REAR_X,1.26],[4.32,1.26],[4.32,2.28],[4.08,3.37],[CAB_REAR_X+.03,3.37]],1.115);
   // The sloping front skin gains 20 mm from the extrusion bevel. Both windscreen
   // layers follow that slope with distinct stand-offs throughout their height.
   const frontSkin=z=>4.32-(z-2.28)*.24/(3.37-2.28);
@@ -191,7 +197,8 @@ function chassis(config, shadow) {
   }
   windscreen(p.inset,2.395,3.245,1.040,.029);
   windscreen(p.glass,2.43,3.215,1.015,.037);
-  box(body,p.trim,2.20,2.36,.09,2.99,0,3.395);
+  const roofRear=CAB_REAR_X-.01, roofFront=4.09;
+  box(body,p.trim,roofFront-roofRear,2.36,.09,(roofRear+roofFront)/2,0,3.395).name='cab-roof';
   box(body,p.ivory,.47,2.42,.13,4.04,0,3.37);
   box(body,p.steel,.05,1.99,.42,4.345,0,1.99);
   for(let k=0;k<4;k++) box(body,p.inset,.06,1.83,.024,4.365,0,1.86+.086*k);
@@ -203,14 +210,27 @@ function chassis(config, shadow) {
   for(const side of [-1,1]) {
     // End caps are at ±(1.115 + .025 bevel thickness).
     const y=side*1.151, glassY=side*1.160;
-    plate(body,p.inset,[[2.215,y,2.385],[4.09,y,2.385],[3.918,y,3.228],[2.215,y,3.228]]);
-    plate(body,p.glass,[[2.25,glassY,2.42],[4.052,glassY,2.42],[3.887,glassY,3.193],[2.25,glassY,3.193]]);
-    box(body,p.frame,.22,.037,.043,2.26,y,2.22);
-    box(body,p.steel,1.12,.24,.095,2.16,side*1.06,1.04);
+    const windowRear=CAB_REAR_X+.23;
+    plate(body,p.inset,[[windowRear,y,2.385],[4.09,y,2.385],[3.918,y,3.228],[windowRear,y,3.228]]);
+    plate(body,p.glass,[[windowRear+.035,glassY,2.42],[4.052,glassY,2.42],[3.887,glassY,3.193],[windowRear+.035,glassY,3.193]]);
+    box(body,p.frame,.22,.037,.043,windowRear+.05,y,2.22);
+    box(body,p.steel,1.12,.24,.095,CAB_REAR_X+.40,side*1.06,1.04);
     box(body,p.inset,.075,.42,.20,4.415,side*.85,1.23);
     box(body,p.lamp,.082,.32,.106,4.428,side*.85,1.26);
     rod(body,p.trim,V(3.88,y,2.89),V(3.90,side*1.32,2.90),.028);
     box(body,p.trim,.14,.19,.36,3.90,side*1.33,2.74);
+  }
+  // The side-ranging heads are fastened to the rear door pillars. These two
+  // small brackets are outside the glazing and move with their configured heads.
+  for(const sensor of config.sensors??[]) {
+    if(sensor.mount!=='cab-pillar')continue;
+    const sign=Math.sign(sensor.y), bracket=new THREE.Group();
+    bracket.name='rear-sensor-bracket-'+(sign>0?'left':'right');
+    assembly.add(bracket);
+    const wall=sign*1.137*scale.y, outer=sensor.y+sign*.075*scale.y;
+    const ledge=sensor.z-.095-.014*scale.z;
+    box(bracket,p.trim,.16*scale.x,.024*scale.y,.19*scale.z,sensor.x,wall,ledge+.056*scale.z);
+    box(bracket,p.steel,.16*scale.x,Math.abs(outer-wall),.028*scale.z,sensor.x,(wall+outer)/2,ledge);
   }
   // Dark battery enclosures on both frame rails, between steering axle and tandem.
   for(const [index,b] of (v.battery?.packs??[]).entries()){
@@ -290,7 +310,7 @@ function bristleSurface(group, a, b, radius) {
 
 // Pin positions and roller envelope come from armPose. Beam sections, cylinder
 // diameter, hose routing, casing details and colours are visual approximations.
-function workingArm(g) {
+export function workingArm(g) {
   const group=new THREE.Group();
   group.name='central-cleaning-arm';
   const v=p=>V(p.x,p.y,p.z);
@@ -323,6 +343,29 @@ function workingArm(g) {
   rod(group,frame,offset(bearing,Z,-.06),bearing,.30,32);
   const turret=new THREE.Group();
   turret.name='upper-slew-frame';turret.position.copy(bearing);group.add(turret);
+  // The casing, service plate and fasteners all fit inside the ballast OBB.
+  // Its own vehicle-frame pose is supplied by the shared kinematic model.
+  let ballast=null;
+  if(g.counterweight) {
+    ballast=new THREE.Group();
+    ballast.name='arm-counterweight';group.add(ballast);
+    const {length,width,height}=g.counterweight.size;
+    ballast.scale.set(length,width,height);
+    ballast.userData.massKg=g.counterweight.massKg;
+    const outline=new THREE.Shape();
+    outline.moveTo(-.482,-.43);outline.lineTo(-.43,-.50);outline.lineTo(.46,-.50);
+    outline.lineTo(.50,-.46);outline.lineTo(.50,.46);outline.lineTo(.46,.50);
+    outline.lineTo(-.43,.50);outline.lineTo(-.482,.43);outline.closePath();
+    const casting=mesh(ballast,new THREE.ExtrudeGeometry(outline,{depth:.95,bevelEnabled:false}),ivory,0,0,-.45);
+    casting.name='counterweight-case';
+    box(ballast,frame,.85,.91,.055,.01,0,-.4675).name='counterweight-base';
+    box(ballast,edge,.013,.84,.74,-.487,0,.015);
+    box(ballast,ivory,.007,.81,.71,-.496,0,.015);
+    for(const y of [-.33,.33])for(const z of [-.25,.28])
+      rod(ballast,steel,V(-.493,y,z),V(-.500,y,z),.018,6);
+    for(const side of [-1,1])
+      box(ballast,frame,.10,.012,.036,-.27,side*.494,.31);
+  }
   const tx=V(1,0,0),ty=V(0,1,0),shoulder=V(0,0,p.z-bearing.z);
   const foot=V(-.09,0,.11);
   rod(turret,edge,V(0,0,0),V(0,0,.11),.29,32);
@@ -368,13 +411,18 @@ function workingArm(g) {
   }
 
   // The lift cylinder attaches to a fixed point on the OUTER sleeve.
-  const liftBase=V(.12,0,.19);
+  // Mount the cylinder clevis higher on the rotating yoke and pin the rod
+  // to the inboard sleeve. This clears the tank while retaining leverage on
+  // the fixed boom rather than loading the telescoping insert.
+  const liftBase=V(.12,0,.36);
+  for(const side of [-1,1])
+    section(turret,edge,V(0,side*.12,.16),V(liftBase.x,side*.12,liftBase.z),.055,.10,ty).name='lift-base-clevis';
   const liftBarrel=mesh(turret,new THREE.CylinderGeometry(.090,.090,1,14),frame);
   const liftRod=mesh(turret,new THREE.CylinderGeometry(.047,.047,1,12),steel);
   liftBarrel.name='lift-barrel';liftRod.name='lift-piston';
   const cylinderY=V(0,1,0);
   rod(turret,edge,offset(liftBase,ty,-.14),offset(liftBase,ty,.14),.065,14).name='lift-base-pin';
-  const liftPin=V(sleeveLength*.51,0,-.187);
+  const liftPin=V(sleeveLength*.36,0,-.187);
   rod(boom,edge,liftPin.clone().add(V(0,-.14,0)),liftPin.clone().add(V(0,.14,0)),.065,14).name='lift-sleeve-pin';
   const updateCylinder=(node,start,end)=>{
     const direction=end.clone().sub(start);
@@ -462,6 +510,11 @@ function workingArm(g) {
     // Use horizontal azimuth even at the vertical limit of a custom arm.
     const lateral=V(-Math.sin(pose.yaw),Math.cos(pose.yaw),0);
     turret.rotation.z=pose.yaw;
+    if(ballast) {
+      const {center,axes}=pose.counterweight;
+      ballast.position.copy(v(center));
+      ballast.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(...axes.map(v)));
+    }
     boom.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(axis,lateral,axis.clone().cross(lateral)));
     slider.position.x=pose.pinDistanceM;
     const headAxis=v(pose.axis),headNormal=v(pose.inward);
@@ -487,6 +540,7 @@ function sensorNode(sensor, frustumGroup) {
   const left = V(-Math.sin(sensor.yaw), Math.cos(sensor.yaw), 0);
   const up = forward.clone().cross(left);
   node.position.copy(center);
+  node.name='sensor-'+sensor.id;
   node.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(forward, left, up));
   const c = new THREE.Color(sensor.color);
   box(node,material(0x223638),.19,.23,.19,0,0,0);
