@@ -11,7 +11,11 @@ import {ControlCards} from './control-cards.mjs';
 const el=id=>document.getElementById(id);
 const fmt=new Intl.NumberFormat('zh-CN');
 const publicDemo=document.body.dataset.edition==='public';
-if(!publicDemo) el('scene').add(new Option('德令哈中控 · SOSSIM','delingha'));
+el('fieldEntry').hidden=!publicDemo;
+if(!publicDemo) {
+  el('scene').add(new Option('德令哈中控 · 实际通道与补给','delingha-aisle'));
+  el('scene').add(new Option('德令哈中控 · V31 原始切片','delingha'));
+}
 const tree=new SceneTree();
 const cards=new ControlCards(el('controllerCards'));
 const viewFlags=['showCells','showFrustums','onlyOverlap','showRadius'];
@@ -19,7 +23,7 @@ const sceneRecipes=new Map();
 const recipeKey=source=>source==='factory-small'?'factory':source;
 const setupIntro='选择场景和交互后，加载清洗车辆。';
 const phases={idle:'待命',approach:'驶入维护位',align:'校正车位',settle:'停车确认',
-  connect:'对准插枪',charging:'充电中',full:'已充满',disconnected:'已断开',fault:'对接中止'};
+  'awaiting-connection':'已停稳，等待人工接电',connect:'人工接电中',charging:'充电中',full:'已充满',disconnected:'已断开',fault:'对接中止'};
 let wasm, pendingScene=null, pendingSource='factory', preparing=false, loading=false, sequence=0;
 let config=null, engine, view, frame, occupancy, startPose, selectedIds=Object.freeze([]);
 let selectedVoxel=null, displaySensorMask=0, activeIds=new Set();
@@ -41,6 +45,14 @@ function draw() {
   const size=el('resolution').value;
   const shown=size==='all'?frame:{...frame,cells:frame.cells.filter(cell=>cell.size===Number(size))};
   const flags=Object.fromEntries(viewFlags.map(key=>[key,el(key).checked]));
+  if(!dockState && view.stationViews) {
+    const service=trialState?.service;
+    for(const [id,stationView] of view.stationViews) {
+      if(service?.stationId!==id){stationView.reset();continue;}
+      stationView.update({phase:service.phase,plugged:service.phase==='charging',
+        powerKW:service.phase==='charging'?(service.powerKW??config.docking?.powerKW??0):0});
+    }
+  }
   view.update(shown,{...flags,follow:true,sensorMask:displaySensorMask,cleaning:trialState});
 }
 function inspect() {
@@ -79,7 +91,7 @@ function measure(initialFrame) {
   recordActivity('加载',[...now].filter(id=>!activeIds.has(id)));
   recordActivity('卸载',[...activeIds].filter(id=>!now.has(id)));
   activeIds=now;
-  tree.update(frame,{pose,arm:view.armGeometry,meters:trialState?.meters??0});
+  tree.update(frame,{pose,arm:view.armGeometry,meters:trialState?.meters??0,service:trialState?.service});
   inspect();
   draw();
 }
@@ -102,7 +114,7 @@ function configureOptions(recipe) {
   if(recipe!==undefined && (!Array.isArray(recipe)||recipe.some(id=>!INTERACTIONS.some(option=>option.id===id)))) {
     throw Error('场景含有无法识别的交互模块，请核对 interactions 配置。');
   }
-  const selected=new Set(recipe??INTERACTIONS.map(option=>option.id));
+  const selected=new Set(recipe??INTERACTIONS.filter(option=>option.id!=='service').map(option=>option.id));
   el('interactionOptions').replaceChildren();
   for(const option of INTERACTIONS) {
     const label=document.createElement('label'), input=document.createElement('input');
@@ -141,18 +153,40 @@ function updateTrialPanel() {
   el('trialLive').hidden=!s;
   el('trialCompleted').parentElement.hidden=!selectedIds.includes('telescope');
   el('trialArea').hidden=!selectedIds.includes('telescope');
-  el('trialCompleted').textContent=(s?.completedIds.length??0)+' 面';
+  el('trialCompleted').textContent=(s?.completedIds.length??0)+' / '+(config?.mirrors.length??0)+' 面';
   el('trialCompleted').title=s?.completedIds.join('、')??'';
   el('trialTime').textContent=trialTime.toFixed(1)+' s';
   el('trialArea').textContent=((s?.coverage??0)*100).toFixed(1)+'% · 累计 '+(s?.cleanedAreaM2??0).toFixed(2)+' m²';
   el('trialWaiting').textContent=s?.waiting.join(' · ')??'';
   el('trialWaiting').hidden=!s?.waiting.length;
-  cards.update({state:s,running:!!trialTimer,docking:!!dockState,pose:dockState?.pose??s?.pose??startPose,arm:view?.armGeometry});
+  const missed=el('missedMirrors');
+  const rows=s?.done && selectedIds.includes('telescope')?s.missed:[];
+  if(rows?.length && missed.hidden) {
+    missed.querySelector('summary').textContent='本趟未洗 '+rows.length+' 面 · 查看原因';
+    missed.querySelector('ul').replaceChildren(...rows.map(row=>{
+      const item=document.createElement('li');
+      item.textContent=row.id+' · '+row.reason+' · 已刷 '+(100*row.coverage).toFixed(1)+'%';
+      return item;
+    }));
+  }
+  missed.hidden=!rows?.length;
+  if(missed.hidden)missed.open=false;
+  const service=s?.service;
+  const awaiting=service?.canConfirm===true, charging=service?.phase==='charging';
+  el('serviceActions').hidden=!awaiting && !charging;
+  el('serviceConfirm').hidden=!awaiting;
+  el('serviceConfirm').textContent=service?.kind==='water'?'人工补水完成':'人工接电';
+  el('serviceAdvance').hidden=!charging;
+  el('serviceDisconnect').hidden=!service?.canDisconnect;
+  el('servicePrompt').textContent=awaiting || charging ?
+    (service.stationLabel??'补给位')+' · '+(charging?'正在充电':service.kind==='water'?'已停稳，等待补水':'已对位停稳，等待接电'):'';
+  cards.update({config,state:s,running:!!trialTimer,docking:!!dockState,pose:dockState?.pose??s?.pose??startPose,arm:view?.armGeometry});
 }
 function updateDockPanel() {
   const s=dockState??dock?.snapshot(), phase=dockState?.phase??'idle';
   el('dockPhase').dataset.phase=phase;
   el('dockPhase').textContent=dock?phases[phase]:'未配置';
+  el('dockConnect').hidden=phase!=='awaiting-connection';
   el('dockEnergy').textContent=dock?'电池 '+(100*s.soc).toFixed(1)+'% · '+s.storedKWh.toFixed(1)+' / '+config.vehicle.battery.capacityKWh+' kWh':'当前场景未配置充电对接。';
   el('dockStart').disabled=!dock || !!trialState;
   el('dockStart').hidden=!!dockState;el('dockLive').hidden=!dockState;
@@ -196,6 +230,30 @@ el('trialRun').onclick=()=>{
   },100);
   measure();updateTrialPanel();updateDockPanel();
 };
+el('stationFocus').onclick=()=>{
+  const station=config?.service?.stations.find(s=>tree.selected==='station:'+s.id);
+  if(!station)return;
+  tree.closeInspector();
+  view.focusServiceStation(station);
+  for(const button of document.querySelectorAll('[data-preset]'))button.setAttribute('aria-pressed','false');
+};
+el('serviceConfirm').onclick=()=>{
+  if(!trialState?.service?.canConfirm || !trial)return;
+  trialState=trial.confirmService();
+  measure();updateTrialPanel();
+};
+el('serviceDisconnect').onclick=()=>{
+  if(!trialState?.service?.canDisconnect || !trial)return;
+  trialState=trial.disconnectService();
+  measure();updateTrialPanel();
+};
+el('serviceAdvance').onclick=()=>{
+  if(trialState?.service?.phase!=='charging' || !trial)return;
+  const previous=trialState.service.chargeSeconds;
+  trialState=trial.advanceService(600);
+  trialTime+=trialState.service.chargeSeconds-previous;
+  measure();updateTrialPanel();
+};
 function clearTrial() {
   stopTrialClock();trial=null;trialState=null;trialTime=0;trialCarry=0;
 }
@@ -223,17 +281,27 @@ function startDockClock() {
 el('dockStart').onclick=()=>{
   if(!config || !dock || dockState || trial) return;
   savedPreset=document.querySelector('[data-preset][aria-pressed="true"]')?.dataset.preset??'vehicle';
-  dockState=dock.start();dockView=new DockView(view.scene,dock.station);
+  dockState=dock.start();
+  const nest=config.service?.stations.find(s=>s.kind==='battery');
+  dockView=view.stationViews?.get(nest?.id)??new DockView(view.scene,dock.station);
   dockView.update(dockState);measure();setPreset('dock');updateDockPanel();updateTrialPanel();startDockClock();
 };
 function disconnectDock() {
   clearInterval(dockTimer);dockTimer=null;
   if(dockState) dock.disconnect();
-  dockView?.dispose();dockView=null;dockState=null;
+  if(dockView) {
+    if(view?.stationViews && [...view.stationViews.values()].includes(dockView))dockView.reset();
+    else dockView.dispose();
+  }
+  dockView=null;dockState=null;
 }
 el('dockExit').onclick=()=>{
   if(!dockState) return;
   disconnectDock();measure();setPreset(savedPreset);updateDockPanel();updateTrialPanel();
+};
+el('dockConnect').onclick=()=>{
+  if(dockState?.phase!=='awaiting-connection')return;
+  dockState=dock.confirmConnection();dockView.update(dockState);view.scheduleRender();updateDockPanel();
 };
 el('dockBoost').onclick=()=>{if(dockState?.phase==='charging')tickDock(600);};
 function releaseScene() {
@@ -249,7 +317,11 @@ async function activate(next,ids) {
   startPose=routePose(next.route,0);
   engine=new Engine({...next,occupancy:backend});
   const initialFrame=engine.step(startPose,{armMode:'stowed'});
-  if(next.vehicle.chargePort && next.vehicle.battery && next.docking!==null) dock=new DockingTrial(next.vehicle,startPose,next.docking);
+  if(next.vehicle.chargePort && next.vehicle.battery && next.docking!==null) {
+    const nest=next.service?.stations.find(s=>s.kind==='battery');
+    dock=new DockingTrial(next.vehicle,nest?.bay??startPose,nest?
+      {...next.docking,bayPose:{x:0,y:0,z:0,yaw:0}}:next.docking);
+  }
   config=next;selectedIds=Object.freeze(ids.slice());
   el('workbench').hidden=false;
   el('setupControls').hidden=true;
@@ -296,12 +368,14 @@ async function prepareScene(source,file) {
       if(!file) throw Error('请选择要加载的场景文件。');
       if(file.size>64*1024*1024) throw Error('场景文件超过 64 MiB，请选择镜场或路段切片。');
       next=importScene(JSON.parse(await file.text()));
-    } else if(source==='delingha' && !publicDemo){
+    } else if(['delingha','delingha-aisle'].includes(source) && !publicDemo){
       notify('正在读取德令哈中控冻结路段…');
-      const response=await fetch('./delingha.json',{credentials:'same-origin',cache:'no-store'});
+      const response=await fetch(source==='delingha-aisle'?'./delingha-aisle.json':'./delingha.json',{credentials:'same-origin',cache:'no-store'});
       if(response.status===401||response.status===403) throw Error('请先登录厂内工作台，并确认账户具有德令哈中控镜场的访问权限。');
       if(!response.ok) throw Error('德令哈冻结切片暂时无法读取（'+response.status+'）');
       next=importScene(await response.json());
+    } else if(source==='factory-service') {
+      next=createDemo('large',undefined,{serviceDemo:true});
     } else if(source==='factory-side-change') {
       next=createDemo('large',[
         {id:'厂内前段',fromM:0,mirrorSide:'right'},
@@ -312,13 +386,17 @@ async function prepareScene(source,file) {
     if(seq!==sequence || config || loading) return;
     if(source==='import' && !el('scene').querySelector('option[value="import"]')) el('scene').add(new Option('导入的场景','import'));
     const restored=source==='import'?undefined:sceneRecipes.get(recipeKey(source));
-    configureOptions(restored??next.interactions);
+    configureOptions(restored??next.interactions??(['factory-service','delingha-aisle'].includes(source)?INTERACTIONS.map(spec=>spec.id):undefined));
     pendingScene=next;pendingSource=source;el('scene').value=source;
     if(source==='factory'||source==='factory-small'||source==='factory-side-change') {
       const m=next.mirrors[0],arm=next.vehicle.arm;
       const spacingM=next.mirrors[1].stationM-m.stationM;
       el('mirrorFit').textContent=next.mirrors.length+' 面镜 · 沿线路中心里程每 '+spacingM+' m 一面 · 镜面 '+m.width.toFixed(2)+' × '+m.height.toFixed(2)+' m · 有效刷长 '+arm.brushLength.toFixed(2)+' m · 沿镜面高度上下各余 '+((arm.brushLength-m.height)/2).toFixed(2)+' m（模板配置）。';
       if(source==='factory-side-change') el('mirrorFit').append(' 按行车方向，0 至 80 m 路段在右侧作业，80 m 起在左侧作业。');
+    } else if(source==='factory-service') {
+      el('mirrorFit').textContent='厂内补给演练 · 10 面镜。以较低水量和电量起步，到站停稳后由人工确认补给。';
+    } else if(source==='delingha-aisle') {
+      el('mirrorFit').textContent=next.name+' · '+next.mirrors.length+' 面作业镜 · '+next.source;
     } else el('mirrorFit').textContent=next.name+' · '+next.source+(next.vehicle.arm?' · 有效刷长 '+next.vehicle.arm.brushLength.toFixed(2)+' m':'');
     notify();
   } catch(error) {
@@ -343,7 +421,8 @@ document.addEventListener('visibilitychange',()=>{
 for(const id of [...viewFlags,'resolution']) el(id).onchange=draw;
 for(const button of document.querySelectorAll('[data-preset]')) button.onclick=()=>setPreset(button.dataset.preset);
 configureOptions();
-await prepareScene('factory');
+const requested=new URLSearchParams(location.search).get('scene');
+await prepareScene([...el('scene').options].some(o=>o.value===requested)?requested:'factory');
 try {
   const response=await fetch('./vendor/octomap.wasm');
   if(!response.ok) throw Error('三维内核加载失败（'+response.status+'）');

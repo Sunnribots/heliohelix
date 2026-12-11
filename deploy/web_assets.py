@@ -1,7 +1,7 @@
 """Static assets shared by the field workspace and the public model demo."""
 MODEL_ASSETS = (
     'studio.css', 'app.mjs', 'scene.mjs', 'view.mjs', 'engine.mjs', 'interactions.mjs',
-    'control-cards.mjs', 'scene-tree.mjs',
+    'service.mjs', 'control-cards.mjs', 'scene-tree.mjs',
     'arm-geometry.mjs', 'truck.mjs', 'docking.mjs', 'dock-view.mjs', 'occupancy.mjs',
     'vendor/octomap.wasm', 'vendor/three.module.min.js', 'vendor/helio-cjk.woff2',
     'vendor/FONT-LICENSE.txt', 'vendor/THREE-LICENSE.txt', 'vendor/OCTOMAP-LICENSE.txt',

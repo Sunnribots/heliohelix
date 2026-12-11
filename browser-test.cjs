@@ -100,7 +100,7 @@ const cardIds=page=>page.$$eval(cardSelector,nodes=>nodes.map(node=>node.dataset
 async function choose(page,ids) {
   await page.waitForSelector('#setupControls',{visible:true});
   const options=await page.$$eval('#interactionOptions input',nodes=>nodes.map(node=>node.value));
-  assert.deepEqual([...options].sort(),[...modules].sort());
+  assert.deepEqual([...options].sort(),[...modules,'service'].sort());
   for(const id of options) {
     const selector='#interactionOptions input[value="'+id+'"]';
     if(await page.$eval(selector,el=>el.checked)!==ids.includes(id)) await page.click(selector);
@@ -293,7 +293,7 @@ async function exerciseConsole(page,temp,responses) {
   assert.equal(await page.$('#canvas canvas'),null);
   assert.deepEqual(await cardIds(page),[]);
   if(publicDemo){
-    assert.deepEqual(await page.$$eval('#scene option',opts=>opts.map(el=>el.value)),['factory','factory-small','factory-side-change']);
+    assert.deepEqual(await page.$$eval('#scene option',opts=>opts.map(el=>el.value)),['factory','factory-small','factory-service','factory-side-change']);
     assert.match(await page.title(),/系统建模/);
   }
   await load(page,modules);
@@ -323,6 +323,9 @@ async function exerciseConsole(page,temp,responses) {
   assert.equal(await visible(page,'#loaded'),false);
   await page.click('#dockStart');
   await page.select('#dockRate','60');
+  await page.waitForFunction(()=>document.querySelector('#dockPhase').dataset.phase==='awaiting-connection');
+  assert.equal(parseFloat(await page.$eval('#dockPower',el=>el.textContent)),0);
+  await page.click('#dockConnect');
   await page.waitForFunction(()=>document.querySelector('#dockPhase').dataset.phase==='charging');
   assert.ok(await page.$eval('#trialRun',el=>el.disabled));
   await page.select('#dockRate','1');
@@ -370,6 +373,22 @@ async function exerciseConsole(page,temp,responses) {
   await page.click('#inspectorClose');
   await unload(page);
 
+  await selectModel(page,'factory-service');
+  await load(page,[...modules,'service']);
+  const stations=await page.$$eval('[data-node^="station:"]',nodes=>nodes.map(n=>n.textContent));
+  assert.ok(stations.length>=3,'One nest and alternative water stops must be visible');
+  await page.select('#trialRate','10');
+  await page.click('#trialRun');
+  await page.waitForSelector('#serviceConfirm',{visible:true,timeout:150000});
+  const firstService=await page.$eval('#serviceConfirm',el=>el.textContent);
+  assert.match(firstService,/人工/);
+  await page.click('#serviceConfirm');
+  if(firstService==='人工接电') {
+    await page.waitForSelector('#serviceAdvance',{visible:true});
+    await page.click('#serviceAdvance');
+  }
+  await unload(page);
+
   const fixture=path.join(temp,'sossim.json');
   fs.writeFileSync(fixture,JSON.stringify({heliohelix:{interactions:['ground'],actors:[{id:'crew-01',kind:'person',label:'镜场作业员'},{id:'truck-02',kind:'vehicle',label:'清洗车 02'}]},project:{id:'demo-test',name:'导入测试'},baseline_id:'test',
     geometry:{roads:[{id:'r',key:'r',points:[{x:12,y:8},{x:100,y:8}],width_m:8}],
@@ -399,8 +418,14 @@ async function exerciseConsole(page,temp,responses) {
     await load(page,configured);
     assert.equal(responses.get(base.pathname+'delingha.json'),200);
     await unload(page);
+    await selectModel(page,'delingha-aisle');
+    await page.waitForFunction(()=>document.querySelector('#mirrorFit').textContent.includes('面作业镜'));
+    await load(page,[...modules,'service']);
+    assert.equal(responses.get(base.pathname+'delingha-aisle.json'),200);
+    assert.ok(await page.$$eval('[data-node^="station:"]',nodes=>nodes.length)>=2);
+    await unload(page);
   }
-  if(publicDemo)assert.ok(!responses.has(base.pathname+'delingha.json'));
+  if(publicDemo)for(const name of ['delingha.json','delingha-aisle.json'])assert.ok(!responses.has(base.pathname+name));
 
   await page.setViewport({width:390,height:854,deviceScaleFactor:1,isMobile:true,hasTouch:true});
   await page.waitForSelector('#loadVehicle');

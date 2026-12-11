@@ -257,3 +257,25 @@ test('counterweight registration follows carriage yaw, including wholesale remov
   without.step(pose);
   assert.equal(without.query(0,0,0,0).armMask&16,0);
 });
+
+test('50米内非作业镜与作业镜共享感知、体素与渲染清单，旧足迹离开后卸载且重新加载使用稳定镜号',()=>{
+  const job=panel('job',90,0,2);
+  const {id,x,y,width,height,tilt,azimuth}=panel('old',8,0);
+  const legacy={x,y,width,height,tilt,azimuth};
+  const explicit=panel('physical-obstacle',9,0,3);
+  const config={mirrors:[job],sensors:[camera('front')],service:{obstacleMirrors:[legacy,explicit]}};
+  const engine=new Engine(config),frame=engine.step(pose);
+  assert.equal(frame.stats.loaded,2);
+  assert.equal(config.mirrors.length,1);
+  const bg=frame.mirrors.find(m=>m.x===8);
+  assert.ok(bg.id && bg.background && bg.cols>=1 && bg.rows>=1);
+  assert.equal(bg.z,2);
+  assert.ok(engine.observer.sense(pose,frame.mirrors).some(m=>m.id===bg.id));
+  const cell=engine.query(8.1,.1,2.1);
+  assert.deepEqual(cell.mirrorIds,[bg.id]);assert.deepEqual(cell.sensorIds,['front']);
+  assert.equal(engine.step({x:60,y:0}).stats.removed,2);
+  assert.equal(engine.query(8.1,.1,2.1).mirrorCount,0);
+  assert.ok(engine.step(pose).mirrors.some(m=>m.id===bg.id));
+  const differentOrder=new Engine({...config,service:{obstacleMirrors:[explicit,legacy]}});
+  assert.ok(differentOrder.near(0,0).has(bg.id));
+});

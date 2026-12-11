@@ -452,3 +452,31 @@ for(const sameRoad of [true,false])test(sameRoad
   if(sameRoad)assert.ok(heldDistance>1,'两面无里程标记的镜子之间应实际保持展开行驶');
   assert.equal(parked,!sameRoad);
 });
+
+test('背景镜能被传感器登记和双弓拦车，但任意作业组合均不能选为目标或计入覆盖',()=>{
+  const scene=createDemo(),x=scene.route[0].x;
+  scene.mirrors=scene.mirrors.slice(-1);
+  const m={id:'mapped-only',x:x+4.42,y:1.41,z:1.8,width:1,height:1,azimuth:Math.PI,tilt:Math.PI/2};
+  scene.service={...scene.service,obstacleMirrors:[m]};
+  const e=new Engine(scene),near=[...e.near(x,0).values()];
+  assert.deepEqual(near.map(m=>m.id),['mapped-only']);
+  const bow=new CleaningTrial(scene,['navigation','bow','nextMirror','currentMirror','telescope']);
+  const stopped=bow.step(.1,near);
+  assert.match(stopped.bowHit,/mapped-only/);assert.equal(stopped.pose.x,x);
+  for(const ids of [['currentMirror'],['nextMirror','currentMirror','telescope']]) {
+    const trial=new CleaningTrial(scene,ids),state=trial.step(1,near);
+    assert.equal(state.targetId,null);assert.equal(state.observedId,null);
+    assert.equal(state.cleanedAreaM2,0);assert.deepEqual(state.completedIds,[]);
+  }
+});
+
+test('可见作业镜前方的背景镜能封堵靠镜线路，车身包络触障前停车',()=>{
+  const scene=createDemo(),job=scene.mirrors[0],x=scene.route[0].x;
+  scene.mirrors=[job];
+  scene.service={...scene.service,obstacleMirrors:[{...job,id:'blocked-entry',x:x+5.4,y:0,azimuth:Math.PI,tilt:Math.PI/2}]};
+  const trial=new CleaningTrial(scene,['navigation','nextMirror']),e=new Engine(scene);
+  const state=advance(trial,e,100);
+  assert.equal(state.targetId,null);assert.equal(state.cleanedAreaM2,0);
+  assert.ok(state.waiting.some(text=>text.includes('blocked-entry')));
+  assert.ok(state.pose.x<x+1);
+});

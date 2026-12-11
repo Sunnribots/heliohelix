@@ -157,3 +157,9 @@ main {max-width: 1850px; margin: auto; padding: 16px clamp(12px,2.15vw,38px) 24p
   #interactionOptions {gap: 5px}
   #interactionOptions label {font-size: 12px; padding: 7px 6px}
 }
+
+#fieldEntry {color:var(--accent);font-size:13px;text-underline-offset:3px}
+.service-actions {display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 16px;border-top:1px solid var(--line);font-size:13px}
+.service-actions[hidden] {display:none}
+#missedMirrors {margin:8px 16px;font-size:13px;color:var(--muted)}
+#missedMirrors li {margin-block:4px}

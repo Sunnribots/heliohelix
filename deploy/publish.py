@@ -37,12 +37,22 @@ def point(path, target):
         temp.unlink(missing_ok=True)
 
 
-def publish(source, private, revision):
+def publish(source, private, revision, aisle=None):
     if not re.fullmatch(r'[0-9a-f]{12,40}', revision):
         raise ValueError('Invalid Git revision')
-    doc = json.loads(private.read_text())
-    if doc.get('project', {}).get('id') != 'project-01' or doc.get('site_id') != 'project-01-site-3':
-        raise ValueError('Dataset outside configured project access gate')
+    aisle = aisle or private.with_name('delingha-aisle.json')
+    private_files = {'delingha.json': private, 'delingha-aisle.json': aisle}
+    for path in private_files.values():
+        doc = json.loads(path.read_text())
+        if doc.get('project', {}).get('id') != 'project-01' or doc.get('site_id') != 'project-01-site-3':
+            raise ValueError('Dataset outside configured project access gate: ' + path.name)
+        if path == aisle:
+            geometry = doc.get('geometry', {})
+            stations = doc.get('heliohelix', {}).get('service', {}).get('stations', [])
+            if (doc.get('scene_slice', {}).get('kind') != 'reviewed-single-aisle'
+                    or len(geometry.get('roads', [])) != 1 or not geometry.get('mirrors')
+                    or not {'water', 'battery'}.issubset({s.get('kind') for s in stations})):
+                raise ValueError('Expected one reviewed aisle, its mirrors and planned water and charge stops')
     includes = NGINX.read_bytes()
     inserted = b' include /etc/nginx/heliohelix.inc;\n'
     marker = b' server_name 8.141.17.78;\n'
@@ -67,7 +77,8 @@ def publish(source, private, revision):
                 shutil.copyfile(source/name, target)
                 target.chmod(0o644)
             (pkg/'private').mkdir()
-            shutil.copyfile(private, pkg/'private/delingha.json')
+            for name, path in private_files.items():
+                shutil.copyfile(path, pkg/'private'/name)
             (pkg/'REVISION').write_text(revision+'\n')
             os.rename(pkg, release)
             created = True
@@ -100,8 +111,9 @@ if __name__ == '__main__':
     parser.add_argument('source', type=Path)
     parser.add_argument('private_dataset', type=Path)
     parser.add_argument('revision')
+    parser.add_argument('--aisle',type=Path,help='Private field aisle export; defaults to delingha-aisle.json beside the frozen segment')
     args = parser.parse_args()
     ROOT.mkdir(exist_ok=True)
     with (ROOT/'deploy.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        publish(args.source, args.private_dataset, args.revision)
+        publish(args.source, args.private_dataset, args.revision, args.aisle)

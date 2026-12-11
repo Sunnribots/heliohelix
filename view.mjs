@@ -2,6 +2,7 @@ import * as THREE from './vendor/three.module.min.js';
 import {truckScale,wheelTravel,bowTube,BOW_TUBE_RADIUS,CAB_REAR_X} from './truck.mjs';
 import {armPose} from './arm-geometry.mjs';
 import {groundHeight} from './scene.mjs';
+import {buildServiceStations,shelterEnvelope} from './dock-view.mjs';
 
 const TAU = 2 * Math.PI;
 const Z = new THREE.Vector3(0, 0, 1);
@@ -650,22 +651,6 @@ function buildGround(scene,config,x0,y0) {
   routeRibbon(scene,config);
 }
 
-function buildShed(scene,p) {
-  const group = new THREE.Group();
-  scene.add(group);
-  group.position.set(p.x,p.y,0);
-  if (Number.isFinite(p.yaw)) group.rotation.z=p.yaw;
-  const concrete=material(0xa7aca2), wall=material(0x839490,.27), beams=material(0x465a59,.32);
-  box(group, concrete,8.5,6.2,.15,0,0,.08);
-  for(const y of [-2.65,2.65]) {
-    box(group, wall,6.5,.17,3.45,-.45,y,1.88);
-    for(let x=-3.55;x<3;x+=.45) box(group,beams,.038,.21,3.36,x,y,1.85);
-  }
-  box(group, wall,.18,5.4,3.5,-3.65,0,1.9);
-  box(group, beams,7.64,5.98,.20,-.35,0,3.71);
-  for(const y of [-2.7,2.7]) box(group,material(0xd3a357),.22,.22,2.3,3.05,y,1.15);
-}
-
 function mirrorNode(m, cache,footZ) {
   const group=new THREE.Group();
   group.position.set(m.x,m.y,0);
@@ -775,9 +760,7 @@ export class YardView {
 
     const x0=this.pose.x,y0=this.pose.y;
     buildGround(this.scene,config,x0,y0);
-    // Place the decorative factory shed outside the vehicle inspection sightlines.
-    if(config.provenance?.kind==='template') buildShed(this.scene,{x:x0-28,y:y0+24});
-    else if(config.dock && Number.isFinite(config.dock.x) && Number.isFinite(config.dock.y)) buildShed(this.scene,config.dock);
+    this.stationViews=buildServiceStations(this.scene,config,(x,y)=>groundHeight(config,x,y));
 
     const ringPoints=[];
     for(let i=0;i<150;i++) {
@@ -837,12 +820,13 @@ export class YardView {
     this.camera.aspect=width/height;
     this.camera.updateProjectionMatrix();
     if(this.presetMode==='vehicle' || this.presetMode==='side') this.preset(this.presetMode);
+    else if(this.presetMode==='service-station') this.focusServiceStation(this.focusedStation);
     else this.scheduleRender();
   }
 
   preset(mode) {
     const pose=this.pose;
-    this.presetMode=mode;
+    this.presetMode=mode; this.focusedStation=null; this.follow=true;
     this.target.set(pose.x,pose.y,(pose.z || 0)+.8);
     if(mode==='vehicle' || mode==='side') {
       const length=this.config.vehicle.length;
@@ -878,6 +862,36 @@ export class YardView {
       this.target.x+=(this.arm ? .9:2.3)*Math.cos(pose.yaw)-.6*Math.sin(pose.yaw);
       this.target.y+=(this.arm ? .9:2.3)*Math.sin(pose.yaw)+.6*Math.cos(pose.yaw);
       this.target.z+=this.arm?1.0:.46;
+    }
+    this.updateCamera();
+  }
+
+  focusServiceStation(station) {
+    if(!station?.bay)return;
+    this.focusedStation=station;this.follow=false;this.presetMode='service-station';
+    const bay=station.bay, dim=this.stationViews.get(station.id)?.group.userData.clearance??shelterEnvelope(this.config.vehicle,this.config.sensors);
+    const isNest=station.kind==='battery', halfX=(isNest?dim.length+1:dim.vehicleLength+2)/2;
+    const halfY=(isNest?dim.clearWidth+1:dim.vehicleWidth+4)/2, cs=Math.cos(bay.yaw),sn=Math.sin(bay.yaw);
+    const extent=new THREE.Box3();
+    for(const x of [-halfX,halfX])for(const y of [-halfY,halfY])for(const z of [0,isNest?dim.clearHeight+1:3])
+      extent.expandByPoint(V(bay.x+x*cs-y*sn,bay.y+x*sn+y*cs,(bay.z??0)+z));
+    // Frame the last 14 m of the actual access line, including bends, together with the facility.
+    let remaining=14; const roadHalf=(this.config.road?.width??6)/2;
+    const access=station.access??[];
+    for(let i=access.length-1;i>0 && remaining>0;i--) {
+      const b=access[i],a=access[i-1], span=Math.hypot(a.x-b.x,a.y-b.y);
+      if(!span)continue;
+      const t=Math.min(1,remaining/span), x=b.x+(a.x-b.x)*t, y=b.y+(a.y-b.y)*t, z=(b.z??0)+((a.z??0)-(b.z??0))*t;
+      extent.expandByPoint(V(x-roadHalf,y-roadHalf,z));extent.expandByPoint(V(x+roadHalf,y+roadHalf,z));remaining-=span*t;
+    }
+    extent.getCenter(this.target);this.azimuth=bay.yaw+2.36;this.elevation=.62;
+    const right=V(-Math.sin(this.azimuth),Math.cos(this.azimuth),0);
+    const toward=V(Math.cos(this.azimuth)*Math.cos(this.elevation),Math.sin(this.azimuth)*Math.cos(this.elevation),Math.sin(this.elevation));
+    const up=toward.clone().cross(right),tanV=Math.tan(this.camera.fov*Math.PI/360),tanH=tanV*Math.max(.1,this.camera.aspect);
+    this.distance=1;
+    for(const x of [extent.min.x,extent.max.x])for(const y of [extent.min.y,extent.max.y])for(const z of [extent.min.z,extent.max.z]) {
+      const p=V(x,y,z).sub(this.target);
+      this.distance=Math.max(this.distance,p.dot(toward)+1.12*Math.max(Math.abs(p.dot(right))/tanH,Math.abs(p.dot(up))/tanV));
     }
     this.updateCamera();
   }
@@ -1055,7 +1069,7 @@ export class YardView {
 
   update(frame,options={}) {
     const next=frame.pose, previous=this.pose;
-    if(options.follow!==false) {
+    if(options.follow!==false && this.follow!==false) {
       this.target.x+=next.x-previous.x;
       this.target.y+=next.y-previous.y;
       this.target.z+=(next.z||0)-(previous.z||0);
@@ -1107,6 +1121,7 @@ export class YardView {
     this.renderer.forceContextLoss();
     this.renderer.domElement.remove();
     this.mirrors.clear();
+    this.stationViews.clear(); this.focusedStation=null;
     this.scene.clear();
   }
 }

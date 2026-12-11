@@ -4,7 +4,9 @@
 
 ## 场景与范围
 
-默认厂内镜道、车身尺寸、双前弓和传感器外参均为演示模板。德令哈中控 10 MW 二号场使用 SOSSIM DT V31 冻结路段和 50 m 走廊内的镜位。路段为规划连线，镜位源自影像判读，三维姿态沿用模板。真实镜位文件由部署方单独提供，受项目与场区权限保护。
+厂内试验道使用演示模板。厂内入口的「德令哈中控 · 实际通道与补给」从 SOSSIM DT V31 冻结想定中提取了 10 MW 二号场第 39 环的一条作业通道，保留本场复核的路段、影像判读的镜心和原始镜号。载入后以路段起点为本地坐标原点。镜型、停镜姿态、车巢和补水点采用推演配置。通行净空与泊位仍需现场测绘或实车轨迹校核。原 V31 规划连线切片可另行选择，两份现场切片均受项目与场区权限保护。
+
+「厂内补给演练 · 缺水与低电」预选水电调度并降低初始库存。加载前可以取消这个控制器。触发补给时车辆停车收臂，沿作业道和配置的接入线驶往泊位。水站按可行车路程择近。补给后驶回中断位置，继续计算该面镜的有效覆盖。
 
 可导入带 geometry 的冻结快照、原始 SOSSIM 场景 geometry 响应或 heliohelix.scene.v1 JSON。快照可附 heliohelix.roadId、siteId、vehicle、sensors、mirrorDefaults 和按资产 ID 的 mirrorOverrides。镜心坐标、车体尺寸和量程以米计，朝向和视场角以弧度计。车体坐标 x 向前、y 向左、z 向上。镜面 tilt 从水平面起算，azimuth 是法线的水平朝向。scene.mjs 中的 createDemo() 返回一份完整模板。
 
@@ -27,9 +29,11 @@
 
 车构型通过 `vehicle.wheels`、`drive`、`tank`、`battery`、`chargePort` 配置。行走控制以各驱动轮可用扭矩、半径和等轮荷附着上限计算纵向加速度及行驶距离。演示工作质量 26 t，每个驱动轮最大轮端扭矩 3,200 N·m。转弯按给定路线换算内外轮行程。
 
-两侧电池位于转向轴与后双轴之间的车架外侧，合计演示容量 240 kWh。车电口默认在左侧，位置和朝向可换。点击「开始对接试验」后，车辆上举收臂，从泊位前 6 m 进入。桩和车分别使用自己的端口坐标。控制器按车口偏差调整轨迹，在位置偏差 ≤35 mm、方向偏差 ≤1.5°、车速 ≤0.01 m/s 且连续保持 0.75 s 后才插枪，插接完成才通电。反馈失准会断电。界面显示偏差、站侧功率、包内电量及本次入包能量。
+两侧电池位于转向轴与后双轴之间的车架外侧，合计演示容量 240 kWh。车电口默认在左侧，位置和朝向可换。点击「开始对接试验」后，车辆上举收臂，从泊位前 6 m 进入。桩和车分别使用自己的端口坐标。控制器按车口偏差调整轨迹，在位置偏差 ≤35 mm、方向偏差 ≤1.5°、车速 ≤0.01 m/s 且连续保持 0.75 s 后开放「人工接电」，人员确认后才通电。反馈失准会断电。界面显示偏差、站侧功率、包内电量及本次入包能量。
 
-默认桩功率 120 kW、入包效率 94%，可在充电时按「充电 10 仿真分钟」观察电量变化，满电自动停供。「退出试验」撤枪并恢复先前的路线位置与臂姿，同场景重新对接保留电量。本地场景使用 `docking`、SOSSIM 快照使用 `heliohelix.docking` 配置泊位。`bayPose` 相对路线起点，`stationPort` 相对泊位，`vehicle.chargePort` 相对车体，角度均为弧度。默认充电位是路段起点的演示泊位。容量、动力及对接阈值均为仿真参数，待实车标定。
+默认桩功率 120 kW、入包效率 94%，可在充电时按「充电 10 仿真分钟」观察电量变化，满电自动停供。「退出试验」撤枪并恢复先前的路线位置与臂姿，同场景重新对接保留电量。本地场景使用 `docking`、SOSSIM 快照使用 `heliohelix.docking` 配置泊位。`bayPose` 相对路线起点，`stationPort` 相对泊位，`vehicle.chargePort` 相对车体，角度均为弧度。配置车巢时，独立对接试验使用车巢内的停车位。容量、动力及对接阈值均为仿真参数，待实车标定。
+
+任务使用 `service.stations` 指定补给点。类型 `battery` 表示人工接电的车巢，`water` 表示补水位。`roadStationM` 是从主通道进入支线的里程，`access` 是接入线，`bay` 是停车中心及朝向。SOSSIM 快照通过 `heliohelix.service` 配置。初始库存为 `initialWaterL`、`initialEnergyKWh`，返回阈值为 `waterReserveL`、`energyReserveKWh`。停车到位后由操作员点击「人工补水完成」或「人工接电」。充电按桩功率与入包效率积分，推演可以按 10 分钟快进充电时间。
 
 ## 清洗臂
 
@@ -61,7 +65,7 @@
 
 加载前选择场景及交互项。加载完成后，本次场景的配置锁定，每个勾选项显示为一张控制卡片。暂停、继续、复位和图层调整均保留已加载的配置。结束场景后可配置下一次试验。点击组件树节点可查看车辆、镜面、注册场域和维护舱详情。可选的场景对象 `actors` 可登记人员和其他车辆的 `id`、`kind`、`label`，导入后可在组件树查看。每个控制步最长 0.1 仿真秒。大闭环用车位和前瞻点调节行走；中闭环从活动镜面中检测进入传感器视场、朝向和进场条件合适的目标，再沿镜面切向建立作业趟。小闭环读取当前镜面，调节伸缩和腕姿。前置双弓触镜会停车。地面模块用配置轮位处的高程计算车身俯仰、侧倾和局部不平度。已清洗面积来自滚刷在镜面局部网格上覆盖的格数，同一格重复刷过只计一次。传感器观测采用几何视场模型。
 
-场景的 `interactions` 数组可保存选项，SOSSIM 导入时使用 `heliohelix.interactions`。可选编号为 `navigation`、`nextMirror`、`bow`、`currentMirror`、`ground`、`telescope`、`armParallel`、`brushParallel`。传入空数组加载纯几何构型。依赖缺失时，面板显示等待原因。每个模块的迭代次数可在作业面板查看。
+场景的 `interactions` 数组可保存选项，SOSSIM 导入时使用 `heliohelix.interactions`。可选编号为 `navigation`、`nextMirror`、`bow`、`currentMirror`、`ground`、`telescope`、`armParallel`、`brushParallel` 和补给控制 `service`。传入空数组加载纯几何构型。依赖缺失时，面板显示等待原因。每个模块的迭代次数可在作业面板查看。
 
 加载时可通过 `vehicle.arm.brushFit` 指定参考镜号 `mirrorId` 和单边余量 `edgeMarginM`。已知实际工具长度的车辆可直接配置 `vehicle.arm.brushLength`。可导入米制本地高程网格，例如 `{"kind":"height-grid","originX":0,"originY":0,"spacingM":1,"heights":[[1.24,1.26],[1.25,1.27]]}`；设置在原生场景的 `terrain` 或 SOSSIM 的 `heliohelix.terrain`。网格行沿 y 正向、列沿 x 正向排列，空值表示缺测。
 
@@ -73,9 +77,9 @@ OctoMap 1.10.0 的官方 OcTree 以 WebAssembly 存储 0.5 m 镜面占据。语�
 
 ## 云端验收及发布
 
-将待测版本上传 ECS。在独立目录运行 node --test *.test.mjs，再运行 node benchmark.mjs 和 node benchmark.mjs delingha.json，按米核验沿途镜位并统计耗时。STAGE_DIR 指向候选目录时，browser-test.cjs 使用 ECS Chromium 检查完整界面和真实路段切换。浏览器工具目录由 BROWSER_TOOLS 指定，SCREENSHOT 可指定截图路径。本版本不写业务数据库。
+将待测版本上传 ECS。在独立目录运行 node --test *.test.mjs，再分别对厂内场景、旧切片和第 39 环运行 `node benchmark.mjs`、`node benchmark.mjs delingha.json`、`node benchmark.mjs delingha-aisle.json`，按米核验 50 m 内的任务镜及周边镜，并统计耗时。STAGE_DIR 指向候选目录时，browser-test.cjs 使用 ECS Chromium 检查完整界面和真实路段切换。浏览器工具目录由 BROWSER_TOOLS 指定，SCREENSHOT 可指定截图路径。本版本不写业务数据库。
 
-部署脚本 deploy/publish.py 接受已验收的源码目录、冻结切片文件和 Git 提交号。发布到独立路径，重载 Nginx，沿用 MFOSOSS 登录及德令哈场区权限。release 中 web 与 private 分开存放。发布后通过生产 HTTPS 入口核对版本与访问控制。
+部署脚本 deploy/publish.py 接受已验收的源码目录、冻结切片文件和 Git 提交号。在 SOSSIM 服务目录运行 `node /path/to/deploy/export-delingha-aisle.cjs --frozen` 可导出镜道及周边镜位，再在厂内 ECS 运行 `node deploy/plan-delingha-service.mjs <私有镜道文件>`，得到已校核泊位的切片。将第二步的结果作为 `--aisle` 参数或作为旧切片同目录的 `delingha-aisle.json` 提供给发布脚本。部署沿用 MFOSOSS 登录及德令哈场区权限。release 中 web 与 private 分开存放。发布后通过生产 HTTPS 入口核对版本与访问控制。
 
 vendor/octomap.wasm、three.js 和中文字体可离线加载。native/build-wasm.sh 使用 WASI SDK 25 和 OctoMap 1.10.0 的源码目录构建占据内核；对应许可证位于 vendor。
 

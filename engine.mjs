@@ -207,7 +207,7 @@ function armRegistration(arm, pose) {
 }
 
 export class Engine {
-  constructor({mirrors, sensors, occupancy, vehicle}) {
+  constructor({mirrors, sensors, occupancy, vehicle,service}) {
     this.vehicle = vehicle;
     this.armCache = null;
     this.sensors = sensors;
@@ -220,7 +220,21 @@ export class Engine {
       throw new RangeError('传感器视场或量程无效');
     this.catalog = new Map();
     const ids = new Set();
-    for (const m of mirrors) {
+    const taskIds=new Set(mirrors.map(m=>m.id)),background=[];
+    for(const item of service?.obstacleMirrors??[]) {
+      // Older files only carried footprints. The coordinate-derived ID does
+      // not change when a different part of the field is admitted or unloaded.
+      const id=item.id??('BG@'+item.x+','+item.y);
+      if(taskIds.has(id)) {
+        const existing=mirrors.find(m=>m.id===id);
+        if(existing.x===item.x && existing.y===item.y)continue;
+        throw new RangeError('背景镜与作业镜编号重复 '+id);
+      }
+      const sample=mirrors[0];
+      background.push({...item,id,background:true,z:item.z??sample?.z??2.55,
+        cols:item.cols??Math.max(1,Math.round(item.width/1.5)),rows:item.rows??Math.max(1,Math.round(item.height/1.5))});
+    }
+    for (const m of [...mirrors,...background]) {
       if (m.id == null || ids.has(m.id) || !inWorld(m.x) || !inWorld(m.y)) throw new RangeError('镜号或平面坐标无效');
       ids.add(m.id);
       const index = bucket(m.x, m.y);

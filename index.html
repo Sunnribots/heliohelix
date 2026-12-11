@@ -10,7 +10,7 @@
   <div class="heading"><h1>镜道几何试验台</h1><p id="source">选择场景和交互后，加载清洗车辆。</p></div>
   <div id="message" class="message" role="status" hidden></div>
   <section id="setupControls" aria-label="场景配置">
-    <div class="sources"><label for="scene">试验场景</label><select id="scene"><option value="factory">厂内试验镜道 · 大镜</option><option value="factory-small">厂内试验镜道 · 小镜</option><option value="factory-side-change">厂内非铺装试验道 · 分段换侧（大镜）</option></select><label class="filebutton">导入场景<input id="file" type="file" accept=".json,application/json"></label></div>
+    <div class="sources"><label for="scene">试验场景</label><select id="scene"><option value="factory">厂内试验镜道 · 大镜</option><option value="factory-small">厂内试验镜道 · 小镜</option><option value="factory-service">厂内补给演练 · 缺水与低电</option><option value="factory-side-change">厂内非铺装试验道 · 分段换侧（大镜）</option></select><label class="filebutton">导入场景<input id="file" type="file" accept=".json,application/json"></label><a id="fieldEntry" hidden href="https://8.141.17.78/heliohelix/?scene=delingha-aisle" target="_blank" rel="noopener">德令哈实际通道（厂内登录）↗</a></div>
     <details id="vehicleSetup" class="setup" open>
       <summary>车辆与交互配置 <span id="setupSummary"></span></summary>
       <div class="setup-body"><p id="mirrorFit"></p>
@@ -48,7 +48,7 @@
           </section>
           <section id="inspector" class="float-panel" aria-labelledby="inspectorTitle" hidden>
             <header class="panel-heading"><h2 id="inspectorTitle" tabindex="-1">组件详情</h2><button id="inspectorClose" class="close" aria-label="关闭组件详情">×</button></header>
-            <dl id="nodeDetails" class="properties"></dl>
+            <dl id="nodeDetails" class="properties"></dl><button id="stationFocus" hidden>查看停车位</button>
             <div id="fieldDetails" hidden>
               <dl class="metrics"><div><dt>活动定日镜</dt><dd><b id="loaded">—</b> 面</dd></div><div><dt>刷新计算</dt><dd><b id="refresh">—</b> ms</dd></div><div><dt>多传感器重叠</dt><dd><b id="overlap">—</b> 格</dd></div><div><dt>感知域与镜面相交</dt><dd><b id="interference">—</b> 格</dd></div></dl>
               <p id="timing" class="minor"></p><h3>体素查询</h3><p id="armContact" class="minor"></p><p id="query">点击场内体素，查看层级、传感器和镜号。</p>
@@ -58,7 +58,7 @@
               <div class="dock-head"><span>对接状态</span><output id="dockPhase" data-phase="idle" aria-live="polite">待命</output></div><p id="dockEnergy"></p>
               <div id="dockLive" hidden><dl class="dock-readouts"><div><dt>端口偏差</dt><dd id="dockError">—</dd></div><div><dt>方向偏差</dt><dd id="dockAngle">—</dd></div><div><dt>站侧功率</dt><dd id="dockPower">—</dd></div><div><dt>本次入包</dt><dd id="dockAdded">—</dd></div></dl>
               <label class="row" for="dockRate">仿真速度<select id="dockRate"><option value="1">1×</option><option value="5">5×</option><option value="60">60×</option></select></label></div>
-              <div class="dock-actions"><button id="dockStart" disabled>开始对接试验</button><button id="dockCamera" data-preset="dock" aria-pressed="false" hidden>查看电口</button><button id="dockBoost" hidden>充电 10 仿真分钟</button><button id="dockExit" hidden>退出试验</button></div>
+              <div class="dock-actions"><button id="dockStart" disabled>开始对接试验</button><button id="dockCamera" data-preset="dock" aria-pressed="false" hidden>查看电口</button><button id="dockConnect" class="primary" hidden>人工接电</button><button id="dockBoost" hidden>充电 10 仿真分钟</button><button id="dockExit" hidden>退出试验</button></div>
             </div>
           </section>
         </div>
@@ -68,8 +68,10 @@
     <section class="trial" aria-labelledby="trialTitle">
       <div class="trial-bar"><div class="trial-heading"><h2 id="trialTitle" tabindex="-1">镜间清洗推演</h2><output id="trialPhase" aria-live="polite">待命</output></div>
         <div class="trial-actions"><button id="trialRun" class="primary">运行镜道推演</button><button id="trialReset" disabled>复位</button><label>仿真速度 <select id="trialRate"><option value="1">1×</option><option value="5">5×</option><option value="10">10×</option></select></label></div></div>
+      <div id="serviceActions" class="service-actions" hidden><span id="servicePrompt" role="status"></span><button id="serviceConfirm" class="primary" hidden></button><button id="serviceAdvance" hidden>充电 10 仿真分钟</button><button id="serviceDisconnect" hidden>人工断电，恢复任务</button></div>
       <div id="trialLive" hidden><span>仿真时间 <b id="trialTime">0.0 s</b></span><span>已洗镜面 <b id="trialCompleted">0 面</b></span><span id="trialArea"></span></div>
       <p id="trialWaiting" hidden></p>
+      <details id="missedMirrors" hidden><summary></summary><ul></ul></details>
       <div id="controllerCards" aria-label="已加载控制器"></div>
     </section>
   </div>

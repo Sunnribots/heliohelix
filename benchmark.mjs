@@ -7,6 +7,12 @@ import {createOccupancy} from './occupancy.mjs';
 const scene=process.argv[2]?importScene(JSON.parse(await readFile(process.argv[2],'utf8'))):createDemo();
 const occupancy=await createOccupancy(await readFile(new URL('./vendor/octomap.wasm',import.meta.url)));
 const engine=new Engine({...scene,occupancy});
+const catalog=new Map(scene.mirrors.map(m=>[m.id,m]));
+for(const mirror of scene.service?.obstacleMirrors??[]){
+  const id=mirror.id??('BG@'+mirror.x+','+mirror.y);
+  if(!catalog.has(id))catalog.set(id,{...mirror,id});
+}
+const allMirrors=[...catalog.values()];
 const length=routeLength(scene.route), times=[], counts=[];
 let entered=0,left=0,initial=0,maxInterference=0,maxOverlap=0,maxArmMirror=0;
 try{
@@ -16,7 +22,7 @@ try{
     const started=performance.now(), frame=engine.step(pose);
     const elapsed=performance.now()-started;
     if(i===0) initial=elapsed; else times.push(elapsed);
-    const expected=scene.mirrors.filter(m=>Math.hypot(m.x-pose.x,m.y-pose.y)<=50);
+    const expected=allMirrors.filter(m=>Math.hypot(m.x-pose.x,m.y-pose.y)<=50);
     const ids=new Set(frame.mirrors.map(m=>m.id));
     if(ids.size!==expected.length||expected.some(m=>!ids.has(m.id)))throw Error('50 米镜位集合不匹配');
     entered+=frame.stats.added;left+=frame.stats.removed;

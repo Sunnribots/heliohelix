@@ -9,6 +9,15 @@ location = /heliohelix/delingha.json {
     add_header X-Content-Type-Options nosniff always;
 }
 
+location = /heliohelix/delingha-aisle.json {
+    auth_request /_heliohelix_field_access;
+    alias /opt/heliohelix/current/private/delingha-aisle.json;
+    default_type application/json;
+    add_header X-HelioHelix-Version "@REVISION@" always;
+    add_header Cache-Control "private, no-store" always;
+    add_header X-Content-Type-Options nosniff always;
+}
+
 location ^~ /heliohelix/ {
     auth_request /_heliohelix_workspace_session;
     error_page 401 =401 /_heliohelix_signin;

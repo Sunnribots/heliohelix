@@ -1,12 +1,14 @@
+import {armPose,armCapsules,counterweightCorners} from './arm-geometry.mjs';
+import {bowTube,BOW_TUBE_RADIUS,truckScale} from './truck.mjs';
 // Local axes are forward, left, up. The fixed plug and vehicle socket normals face each other.
 const defaults = {
   entryDistanceM: 6, entryLateralM: -.22, entryYawRad: .035,
   alignDistanceM: 1.8, approachMps: 1, alignMps: .32, minTurnRadiusM: 5.5,
   positionToleranceM: .035, headingToleranceRad: Math.PI / 120, stoppedMps: .01,
-  settleSeconds: .75, insertionSeconds: 1.2, timeoutSeconds: 90,
-  powerKW: 120, efficiency: .94, strokeM: .32
+  settleSeconds: .75, timeoutSeconds: 90,
+  powerKW: 120, efficiency: .94
 };
-const angle = a => Math.atan2(Math.sin(a), Math.cos(a));
+const angle = a => Math.abs(a)<=Math.PI ? a : Math.atan2(Math.sin(a),Math.cos(a));
 const clamp = (value,min,max) => Math.min(max,Math.max(min,value));
 function poseAt(frame, local) {
   const c=Math.cos(frame.yaw), s=Math.sin(frame.yaw);
@@ -31,12 +33,53 @@ export function normalizeDocking(options) {
   if(config.efficiency>1 || config.powerKW*config.efficiency/3600===0 || config.entryDistanceM>=16384 || Math.abs(config.entryLateralM)>=16384
     || config.headingToleranceRad>=Math.PI/2 || Math.abs(config.entryYawRad)>=Math.PI/2
     || config.alignDistanceM>=config.entryDistanceM || config.alignMps>config.approachMps || config.stoppedMps>=config.alignMps
-    || config.positionToleranceM>=config.alignDistanceM || config.strokeM>3 || config.timeoutSeconds>3600) throw new Error('维护舱对接参数超出可用范围');
+    || config.positionToleranceM>=config.alignDistanceM || config.timeoutSeconds>3600) throw new Error('维护舱对接参数超出可用范围');
   config.bayPose=poseValue(config.bayPose??{x:0,y:0,z:0,yaw:0},'舱内停车位');
   config.stationPort=config.stationPort==null?null:poseValue(config.stationPort,'桩侧对接口');
   return config;
 }
 
+// bay is the installed parking pose (world metres); stationPort is expressed in that bay frame.
+export function stationSocket(vehicle,bay,config) {
+  const socket=poseValue(vehicle.chargePort,'车电口');
+  return poseAt(poseValue(bay,'维保停车位'),config?.stationPort??{...socket,yaw:socket.yaw+Math.PI});
+}
+function alignment(socket,pose,port,c,speedMps) {
+  const tip=poseAt(pose,socket);
+  const positionErrorM=Math.hypot(tip.x-port.x,tip.y-port.y,tip.z-port.z);
+  const headingErrorRad=Math.abs(angle(tip.yaw-port.yaw-Math.PI));
+  return {positionErrorM,headingErrorRad,aligned:positionErrorM<=c.positionToleranceM &&
+    headingErrorRad<=c.headingToleranceRad && Number.isFinite(speedMps) && Math.abs(speedMps)<=c.stoppedMps};
+}
+export function parkingAlignment(vehicle,vehiclePose,stationPose,docking,speedMps) {
+  const config=normalizeDocking(docking);
+  if(!config || !vehicle.chargePort) return {aligned:false,positionErrorM:Infinity,headingErrorRad:Infinity};
+  return alignment(vehicle.chargePort,poseValue(vehiclePose,'车辆停车位'),stationSocket(vehicle,stationPose,config),config,speedMps);
+}
+
+// Bound the vehicle in its actual stowed configuration, including the arm guard, counterweight and tall probe tips.
+export function shelterEnvelope(vehicle,sensors=[]) {
+  const l=vehicle.length,w=vehicle.width,h=vehicle.height??3.45;
+  let xmin=-l/2,xmax=l/2,halfWidth=w/2,top=h;
+  function include({x,y,z},r=0) {xmin=Math.min(xmin,x-r);xmax=Math.max(xmax,x+r);halfWidth=Math.max(halfWidth,Math.abs(y)+r);top=Math.max(top,z+r);}
+  const scale=truckScale({...vehicle,height:h});
+  for(const sign of [-1,1]) for(const point of bowTube(sign,scale)) include(point,BOW_TUBE_RADIUS*Math.max(scale.x,scale.y,scale.z)+.035);
+  const arm=armPose(vehicle,'stowed');
+  if(arm) {
+    for(const [a,b,r] of armCapsules(arm)){include(a,r);include(b,r);}
+    if(arm.counterweight) for(const corner of counterweightCorners(arm.counterweight)) include(corner);
+  }
+  for(const sensor of sensors) include(sensor,.19);
+  const parts=[vehicle.tank,...(vehicle.battery?.packs??[])].filter(Boolean);
+  for(const part of parts) {
+    include({x:part.x-part.length/2,y:Math.abs(part.y)+part.width/2,z:part.z+part.height/2});
+    include({x:part.x+part.length/2,y:part.y,z:part.z});
+  }
+  for(const wheel of vehicle.wheels??[]) include({x:wheel.x,y:Math.abs(wheel.y)+wheel.width/2,z:wheel.radius*2});
+  const vehicleWidth=2*halfWidth, length=2*Math.max(-xmin,xmax);
+  return {length:Math.max(14,length+4),clearWidth:Math.max(7.2,vehicleWidth+3.6),
+    doorWidth:Math.max(5.6,vehicleWidth+1.6),clearHeight:Math.max(5.8,top+1.0),vehicleWidth,vehicleTop:top,vehicleLength:length};
+}
 export class DockingTrial {
   constructor(vehicle, routeStart, options) {
     this.config=normalizeDocking(options);
@@ -48,21 +91,23 @@ export class DockingTrial {
     this.stored=capacityKWh*initialSoc;
     this.sessionStartKWh=this.stored;
     const anchor=poseValue(routeStart,'路线起点'), bay=poseAt(anchor,this.config.bayPose);
-    const port=poseAt(bay,this.config.stationPort??{...this.socket,yaw:this.socket.yaw+Math.PI});
+    const port=stationSocket(vehicle,bay,this.config);
     // Resolve the desired axle/body pose from the fixed plug and configured socket, keeping the floor height fixed.
     const yaw=angle(port.yaw+Math.PI-this.socket.yaw), tip=poseAt({x:0,y:0,z:0,yaw},this.socket);
     this.target={x:port.x-tip.x,y:port.y-tip.y,z:bay.z,yaw};
-    this.station={bay,port,strokeM:this.config.strokeM,length:vehicle.length,width:vehicle.width};
+    this.station={bay,port,vehicle,length:vehicle.length,width:vehicle.width};
     this.entry=poseAt(bay,{x:-this.config.entryDistanceM,y:this.config.entryLateralM,z:0,yaw:this.config.entryYawRad});
     if(![bay,port,this.target,this.entry].every(inMap)) throw new Error('维护舱、进舱点或桩口超出本地八叉树范围');
     this.pose={...this.entry};
     this.externalFeedback=false;
     this.phase='idle'; this.speed=0; this.plug=0; this.elapsed=0; this.phaseTime=0;
   }
-  start() {
+  start({pose=this.entry,storedKWh=this.stored}={}) {
     if(!['idle','fault','disconnected'].includes(this.phase)) return this.snapshot();
-    this.sessionStartKWh=this.stored; this.externalFeedback=false;
-    this.pose={...this.entry}; this.speed=0; this.plug=0; this.elapsed=0; this.transition('approach');
+    const initial=poseValue(pose,'实际进舱车位');
+    if(!Number.isFinite(storedKWh)||storedKWh<0||storedKWh>this.capacity) throw new RangeError('实际入舱电量无效');
+    this.stored=storedKWh; this.sessionStartKWh=this.stored; this.externalFeedback=false;
+    this.pose=initial; this.speed=0; this.plug=0; this.elapsed=0; this.transition('approach');
     return this.snapshot();
   }
   disconnect() {
@@ -70,14 +115,19 @@ export class DockingTrial {
     return this.snapshot();
   }
   transition(phase) { this.phase=phase; this.phaseTime=0; }
-  errors() {
-    const socket=poseAt(this.pose,this.socket), plug=this.station.port;
-    return {positionErrorM:Math.hypot(socket.x-plug.x,socket.y-plug.y,socket.z-plug.z),
-      headingErrorRad:Math.abs(angle(socket.yaw-plug.yaw-Math.PI))};
+  errors() { return alignment(this.socket,this.pose,this.station.port,this.config,this.speed); }
+  canMate() { return this.errors().aligned; }
+  confirmConnection() {
+    if(this.phase==='awaiting-connection' && this.canMate()) {
+      this.plug=1; this.transition(this.stored>=this.capacity?'full':'charging');
+    }
+    return this.snapshot();
   }
-  canMate() {
-    const {positionErrorM,headingErrorRad}=this.errors(), c=this.config;
-    return positionErrorM<=c.positionToleranceM && headingErrorRad<=c.headingToleranceRad && Math.abs(this.speed)<=c.stoppedMps;
+  confirmSwap() {
+    if(this.phase==='awaiting-connection' && this.canMate()) {
+      this.stored=this.capacity; this.sessionStartKWh=this.stored; this.transition('full');
+    }
+    return this.snapshot();
   }
   fail() { this.speed=0; this.plug=0; this.transition('fault'); }
   drive(dt,external) {
@@ -116,11 +166,11 @@ export class DockingTrial {
     }
     if(!this.canMate()) {
       if(this.phase==='settle') this.transition('align');
-      else if(['connect','charging','full'].includes(this.phase)) this.fail();
+      else if(['awaiting-connection','charging','full'].includes(this.phase)) this.fail();
     } else if(observation && (this.phase==='approach'||this.phase==='align')) this.transition('settle');
     let left=dt;
     while(left>0) {
-      if(['idle','disconnected','fault','full'].includes(this.phase)) break;
+      if(['idle','disconnected','fault','full','awaiting-connection'].includes(this.phase)) break;
       if(this.phase==='charging') {
         const rate=this.config.powerKW*this.config.efficiency/3600;
         const remaining=this.capacity-this.stored;
@@ -135,16 +185,10 @@ export class DockingTrial {
         used=Math.min(left,budget,observation?Infinity:.05);
         this.drive(used,!!observation);
       } else {
-        // Split exactly at settling and insertion boundaries: partial ticks must not discard charging time.
-        const settling=this.phase==='settle', duration=settling?this.config.settleSeconds:this.config.insertionSeconds;
-        const remaining=duration-this.phaseTime;
+        const remaining=this.config.settleSeconds-this.phaseTime;
         used=Math.min(left,budget,remaining);
         this.phaseTime+=used;
-        if(!settling) this.plug=Math.min(1,this.phaseTime/duration);
-        if(used>=remaining) {
-          if(settling) this.transition('connect');
-          else {this.plug=1; this.transition(this.stored>=this.capacity?'full':'charging');}
-        }
+        if(used>=remaining) this.transition('awaiting-connection');
       }
       left-=used;
       this.elapsed+=used;

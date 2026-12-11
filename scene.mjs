@@ -134,6 +134,79 @@ export function routePose(route, meters = 0) {
   return lastPose ?? {x: route[0].x, y: route[0].y, z: heightOf(route[0]), yaw: 0};
 }
 
+const resourceFields = ['initialWaterL','initialEnergyKWh','waterReserveL','energyReserveKWh',
+  'waterLPerM2','driveKWhPerKm','washKWhPerM2','auxKW'];
+
+function serviceOptions(service, route, mirrors=[]) {
+  if (service === undefined) return {};
+  if (!isRecord(service) || !Array.isArray(service.stations)) throw Error('补给配置需提供站点数组');
+  const ids = new Set(), extent = routeLength(route);
+  const stations = service.stations.map(station => {
+    if (!isRecord(station) || typeof station.id !== 'string' || !station.id || ids.has(station.id) ||
+        !['water','battery'].includes(station.kind) || !Number.isFinite(station.roadStationM) ||
+        station.roadStationM < 0 || station.roadStationM > extent) throw Error('补给点需提供唯一编号、类型和有效主路径里程');
+    ids.add(station.id);
+    const links = {};
+    for (const [key,type] of [['enabled','boolean'],['reachable','boolean'],['entryReverse','boolean'],['roadId','string'],['siteId','string']]) {
+      if (station[key] === undefined) continue;
+      if (typeof station[key] !== type || type==='string' && !station[key]) throw Error('补给点 '+station.id+' 的 '+key+' 无效');
+      links[key] = station[key];
+    }
+    const {bay, roadStationM} = station;
+    const access = checkedRoute(station.access);
+    const last = access.at(-1), before = access.at(-2);
+    const heading = Math.atan2(last.y-before.y,last.x-before.x);
+    if (!validPoint(bay) || !safeWorldPoint(bay) || !Number.isFinite(bay.yaw) ||
+        distance(access[0],routePose(route,roadStationM)) > .05 ||
+        distance(last,bay) > .05 || Math.abs(heightOf(last)-heightOf(bay)) > .05 ||
+        distance(last,before) < 3 || Math.cos(heading-bay.yaw+(station.entryReverse?Math.PI:0)) < Math.cos(radians(3))) {
+      throw Error('补给点 '+station.id+' 的接入线需由主路径接出，直线驶入泊位并与泊位姿态对齐');
+    }
+    return {id:station.id,label:String(station.label??station.id),kind:station.kind,roadStationM,access,...links,
+      bay:{x:bay.x,y:bay.y,...(bay.z===undefined?{}:{z:bay.z}),yaw:bay.yaw},
+      ...(typeof station.evidence==='string'?{evidence:station.evidence}:{})};
+  });
+  const config = {stations};
+  if (service.obstacleMirrors !== undefined) {
+    const mirrorIds = new Set(mirrors.map(m=>m.id));
+    if (!Array.isArray(service.obstacleMirrors) || service.obstacleMirrors.length>1000 ||
+        service.obstacleMirrors.some(m=>{
+          if (!validPoint(m)||!safeWorldPoint(m)||![m.azimuth,m.tilt,m.width,m.height].every(Number.isFinite)||
+              m.width<=0||m.height<=0||m.width>100||m.height>100||
+              [m.cols,m.rows].some(n=>n!==undefined&&(!Number.isInteger(n)||n<1||n>64)))return true;
+          if (m.id===undefined) return false;
+          if (typeof m.id!=='string'||!m.id||mirrorIds.has(m.id)) return true;
+          mirrorIds.add(m.id);
+          return false;
+        })) throw Error('补给路径的障碍镜面几何或编号无效');
+    config.obstacleMirrors = service.obstacleMirrors.map(({id,x,y,z,azimuth,tilt,width,height,cols,rows,evidence})=>({
+      x,y,azimuth,tilt,width,height,...(id===undefined?{}:{id}),...(z===undefined?{}:{z}),
+      ...(cols===undefined?{}:{cols}),...(rows===undefined?{}:{rows}),...(typeof evidence==='string'?{evidence}:{})}));
+  }
+  for (const key of resourceFields) {
+    if (service[key] === undefined) continue;
+    if (!Number.isFinite(service[key]) || service[key] < 0) throw Error('补给参数 '+key+' 需为非负数');
+    config[key] = service[key];
+  }
+  return {service:config};
+}
+
+function factoryService(route, workSections, serviceDemo) {
+  const stations = [['yard-water-1','厂内补水位 1','water',4],
+    ['yard-battery','厂内规划充电车巢','battery',34], ['yard-water-2','厂内补水位 2','water',63]]
+    .map(([id,label,kind,roadStationM])=>{
+      const {x,y,yaw} = routePose(route,roadStationM);
+      const side = workSections.findLast(row=>row.fromM<=roadStationM).mirrorSide==='right'?1:-1;
+      const local = (forward,lateral)=>({x:x+forward*Math.cos(yaw)-side*lateral*Math.sin(yaw),
+        y:y+forward*Math.sin(yaw)+side*lateral*Math.cos(yaw)});
+      const access = [[0,0],[5,0.2],[9,2],[12,6],[13,11],[13,25]].map(([f,l])=>local(f,l));
+      return {id,label,kind,roadStationM,access,bay:{...access.at(-1),yaw:yaw+side*Math.PI/2},evidence:'模板规划位'};
+    });
+  return serviceOptions({stations,...(serviceDemo?{
+    initialWaterL:503,initialEnergyKWh:29,waterReserveL:500,energyReserveKWh:28.8
+  }:{})},route);
+}
+
 function checkedVehicle(extras = {}, overrides = {}, mirrors = []) {
   const vehicle = {...vehicleTemplate, ...extras, ...overrides};
   for (const part of ['arm','tank','drive','battery','chargePort']) {
@@ -248,7 +321,7 @@ function validateWorkSections(workSections,route) {
 
 // Sections use chainage along the direction of travel. A bend within a section
 // changes the local normal, while preserving the configured working side.
-export function createDemo(format='large',workSections=[{id:'yard-aisle',fromM:0,mirrorSide:'right'}]) {
+export function createDemo(format='large',workSections=[{id:'yard-aisle',fromM:0,mirrorSide:'right'}],{serviceDemo=false}={}) {
   if (!Object.hasOwn(referenceMirrors,format)) throw Error('未知试验镜型');
   const mirrorShape=referenceMirrors[format];
   const route = [{x: -48, y: 0}, {x: -8, y: 0}, {x: 32, y: 0}, {x: 58, y: 3}, {x: 90, y: 3}, {x: 117.5, y: -2}];
@@ -280,7 +353,7 @@ export function createDemo(format='large',workSections=[{id:'yard-aisle',fromM:0
   const sensors=checkedSensors(truckSensors(vehicle));
   vehicle.transportWidth=transportWidth(vehicle,sensors);
   return {schema: 'heliohelix.scene.v1', name: '厂内试验镜道', source: '演示厂区 · 三轴六驱清洗卡车',
-    vehicle, docking:dockingFor(vehicle), sensors, route, mirrors,
+    vehicle, docking:dockingFor(vehicle), sensors, route, mirrors,...factoryService(route,workSections,serviceDemo),
     road: {id: 'test-lane', width: 6, oneWay: false, role: 'aisle',surface:'unpaved',workSections:workSections.map(row=>({...row}))}, terrain:{...trialTerrain},
     provenance: {kind: 'template', origin: {x: 0, y: 0}, positioned: mirrors.length,mirrorFormat:format,
       mirrorSizeSource:format==='large'?largeFormatSource:formatSource}};
@@ -293,8 +366,8 @@ export default createDemo;
 export function importScene(doc, options = {}) {
   if (!isRecord(doc)) throw new Error('请选择场景 JSON 对象');
   if(doc.template==='factory' && !doc.route && !doc.geometry && !doc.snapshot) {
-    const demo=createDemo(doc.mirrorFormat,doc.workSections);
-    return importScene({...demo,heliohelix:doc.heliohelix,interactions:doc.interactions,actors:doc.actors},options);
+    const demo=createDemo(doc.mirrorFormat,doc.workSections,{serviceDemo:doc.serviceDemo===true});
+    return importScene({...demo,service:doc.service??demo.service,heliohelix:doc.heliohelix,interactions:doc.interactions,actors:doc.actors},options);
   }
   const snapshot = doc.snapshot ?? doc;
   const geometry = snapshot.geometry ?? snapshot;
@@ -344,6 +417,7 @@ export function importScene(doc, options = {}) {
       vehicle, docking:dockingFor(vehicle,config.docking === undefined ? doc.docking : config.docking),
       ...actorOptions(config.actors ?? doc.actors),
       ...interactionOptions(config.interactions ?? doc.interactions ?? vehicle.interactions),
+      ...serviceOptions(config.service ?? doc.service,route,mirrors),
       ...(config.terrain??doc.terrain ? {terrain:checkedTerrain(config.terrain??doc.terrain)} : {}),sensors,mirrors,
       road,route};
   }
@@ -383,13 +457,18 @@ export function importScene(doc, options = {}) {
   const placed = fieldRows.filter(validPoint);
   const mirrors = checkedMirrors(placed, config.mirrorDefaults, config.mirrorOverrides ?? {}, origin);
   const version = snapshot.baseline_id ?? snapshot.version?.version_id ?? snapshot.layout?.id ?? snapshot.geometry_revision ?? null;
+  const slice = snapshot.scene_slice;
+  const section = slice?.mirrorSide && {id:'selected-field-aisle',fromM:0,mirrorSide:slice.mirrorSide};
+  if (section) validateWorkSections([section],route);
   return {schema: 'heliohelix.scene.v1', name: String(snapshot.project?.name || 'SOSSIM 镜场'),
-    source: ['SOSSIM', snapshot.geometry_revision == null ? '' : 'DT V' + snapshot.geometry_revision, road.key || road.id, '三维姿态为模板'].filter(Boolean).join(' · '),
+    source: ['SOSSIM', snapshot.geometry_revision == null ? '' : 'DT V' + snapshot.geometry_revision,
+      slice?.displayName ?? (road.key || road.id),slice?.source ?? '三维姿态为模板'].filter(Boolean).join(' · '),
     ...actorOptions(config.actors),
     ...interactionOptions(config.interactions ?? snapshot.interactions ?? vehicle.interactions),...(config.terrain ? {terrain:checkedTerrain(config.terrain)} : {}),
-    vehicle, docking:dockingFor(vehicle,config.docking), sensors, route, mirrors,
+    vehicle, docking:dockingFor(vehicle,config.docking), sensors, route, mirrors,...serviceOptions(config.service,route,mirrors),
     road: {id: road.id, key: road.key, width: road.width_m, oneWay: road.one_way === true, role: road.role,
-      siteId: field, surface: road.surface, evidence: road.evidence ?? null, from: road.from, to: road.to},
+      siteId: field, surface: road.surface, evidence: road.evidence ?? null, from: road.from, to: road.to,
+      ...(section?{workSections:[section]}:{})},
     provenance: {kind: 'sossim', baselineId: snapshot.baseline_id ?? null, snapshotId: snapshot.snapshot_id ?? null, slice: snapshot.scene_slice ?? null, geometryRevision: snapshot.geometry_revision ?? null,
       projectId: snapshot.project?.id ?? null, version, siteId: field, anchor: snapshot.anchor ?? null, origin,
       unpositioned: fieldRows.length - placed.length, positioned: placed.length, defaults: '未提供的三维参数采用双弓演示模板'}};

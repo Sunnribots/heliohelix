@@ -80,8 +80,46 @@ test('native configuration is round-trippable and enforces valid units and uniqu
   assert.deepEqual(parsed.mirrors,data.mirrors);
   assert.deepEqual(parsed.sensors,data.sensors);
   assert.deepEqual(parsed.route,data.route);
+  assert.deepEqual(parsed.service,data.service);
   assert.throws(() => importScene({...data,sensors:[{...data.sensors[0],hfov:90}]}),/视场角/);
   assert.throws(() => importScene({...data,mirrors:[data.mirrors[0],data.mirrors[0]]}),/重复/);
+});
+
+test('厂内低储量想定独立保留补给位及设定，常规厂内开始时用车辆默认储量',()=>{
+  const ordinary=createDemo();
+  const exercise=importScene({template:'factory',serviceDemo:true});
+  assert.deepEqual(exercise.service.stations,ordinary.service.stations);
+  assert.deepEqual(ordinary.service.stations.map(s=>s.kind),['water','battery','water']);
+  assert.equal(ordinary.service.initialWaterL,undefined);
+  assert.equal(ordinary.service.initialEnergyKWh,undefined);
+  assert.equal(exercise.service.initialWaterL,503);
+  assert.equal(exercise.service.initialEnergyKWh,29);
+  const station=ordinary.service.stations[0];
+  const service={stations:[{...station,access:[p(100,100),...station.access.slice(1)]}]};
+  assert.throws(()=>importScene({...ordinary,service}),/接入线/);
+  assert.throws(()=>importScene({...ordinary,service:{stations:[{...station,bay:{...station.bay,yaw:0}}]}}),/接入线/);
+  const backing={...station,entryReverse:true,bay:{...station.bay,yaw:station.bay.yaw+Math.PI}};
+  assert.deepEqual(importScene({...ordinary,service:{stations:[backing]}}).service.stations,[backing]);
+});
+
+test('同侧路段切片保留源路证据和镜点，补给坐标采用导入后的局部坐标',()=>{
+  const doc=snapshot();
+  doc.scene_slice={mirrorSide:'right',source:'镜心影像判读；姿态及泊位规划'};
+  doc.geometry.roads.at(-1).evidence='operator_confirmed';
+  const station={id:'planned',kind:'water',roadStationM:5,access:[p(0,5),p(14,5)],
+    bay:{...p(14,5),yaw:0},evidence:'规划位',enabled:false,reachable:true,roadId:'ring-1',siteId:'site-1'};
+  const obstacle={id:'outside-work',x:5,y:6,z:2.55,cols:2,rows:3,azimuth:0,tilt:1,width:2,height:1,evidence:'image_interpreted'};
+  const scene=importScene(doc,{service:{stations:[station],obstacleMirrors:[obstacle]}});
+  assert.deepEqual(scene.route,[p(0,0),p(0,20),p(30,20)]);
+  assert.equal(scene.road.evidence,'operator_confirmed');
+  assert.equal(scene.road.workSections[0].mirrorSide,'right');
+  assert.equal(scene.mirrors[0].x,5);
+  assert.equal(scene.mirrors[0].y,10);
+  assert.equal(scene.service.stations[0].evidence,'规划位');
+  assert.deepEqual(scene.service.stations[0],{...station,label:'planned'});
+  assert.deepEqual(scene.service.obstacleMirrors,[obstacle]);
+  assert.throws(()=>importScene(doc,{service:{stations:[{...station,enabled:'false'}]}}),/enabled/);
+  assert.throws(()=>importScene(doc,{service:{stations:[station],obstacleMirrors:[{...obstacle,id:'M1'}]}}),/编号/);
 });
 
 test('rejects extreme FOV, work volume, world positions and panel sizes before registration', () => {

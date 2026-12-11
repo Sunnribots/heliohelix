@@ -13,7 +13,15 @@ function jointHold({state,arm}) {
   return Math.abs(arm.pitch-t.heldBoomPitchRad)<1e-6 && Math.abs(yawError)<1e-6 ? '俯仰、回转保持' : '关节角偏离';
 }
 
+const quantity=(value,capacity,unit)=>Number.isFinite(value)&&Number.isFinite(capacity)?value.toFixed(1)+' / '+capacity.toFixed(1)+' '+unit:'—';
 const definitions = {
+  service: [
+    ['battery','电量',({state,config})=>quantity(state?.service?.energyKWh??config.service?.initialEnergyKWh??(config.vehicle.battery?.initialSoc*config.vehicle.battery?.capacityKWh),config.vehicle.battery?.capacityKWh,'kWh')],
+    ['water','余水',({state,config})=>quantity(state?.service?.waterL??config.service?.initialWaterL??config.vehicle.tank?.capacityL,config.vehicle.tank?.capacityL,'L')],
+    ['destination','补给位',({state})=>state?.service?.stationLabel??'—'],
+    ['distance','剩余路程',({state})=>metres(state?.service?.remainingM,1)],
+    ['completedStops','已补给',({state})=>(state?.service?.completedStops??0)+' 次']
+  ],
   navigation: [
     ['meters','路段里程',({state})=>metres(state?.meters??0,1)],
     ['heading','车辆航向',({pose})=>degrees(pose.yaw)],

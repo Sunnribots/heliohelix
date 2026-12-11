@@ -1,0 +1,154 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {CleaningTrial,INTERACTIONS} from './interactions.mjs';
+import {createDemo,importScene,routePose} from './scene.mjs';
+import {Engine} from './engine.mjs';
+
+const all=INTERACTIONS.map(s=>s.id);
+const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+function simulate(trial,until,observe=()=>{},limit=5000) {
+  const engine=new Engine(trial.scene);
+  let state=trial.snapshot();
+  for(let n=0;n<limit&&!until(state);n++) {
+    const previous=state;
+    state=trial.step(.1,engine.near(trial.pose.x,trial.pose.y).values());
+    observe(state,previous);
+    assert.notEqual(state.service?.phase,'blocked',state.service?.reason);
+    if(state.done)break;
+  }
+  assert.ok(until(state),JSON.stringify({phase:state.phase,service:state.service,target:state.targetId,meters:state.meters}));
+  return state;
+}
+const awaiting=s=>s.service.phase==='awaiting';
+const atWork=s=>s.service.phase==='work';
+
+test('水电皆低先进入充电位，停稳接电、功率积分、最近水位人工补水后沿路返回',()=>{
+  const scene=createDemo();
+  scene.service={...scene.service,initialWaterL:0,waterReserveL:5,initialEnergyKWh:28,energyReserveKWh:28.8};
+  const trial=new CleaningTrial(scene,all),interrupted={...trial.pose};
+  assert.equal(trial.confirmService().service.energyKWh,28);
+  const checkMotion=(s,previous)=>{
+    assert.ok(distance(s.pose,previous.pose)<=.141,'单步车辆不能瞬移');
+    assert.equal(s.cleanedAreaM2,0,'补给期间不刷镜');
+    if(['outbound','returning'].includes(s.service.phase))assert.equal(s.armMode,'stowed');
+  };
+  const parked=simulate(trial,awaiting,checkMotion),battery=scene.service.stations.find(v=>v.kind==='battery');
+  assert.equal(parked.service.stationId,battery.id);
+  assert.ok(distance(parked.pose,battery.bay)<.04);
+  const before=parked.service.energyKWh;
+  assert.equal(trial.advanceService(600).service.energyKWh,before);
+  assert.equal(trial.step(10,[]).service.energyKWh,before);
+  assert.equal(trial.confirmService().service.phase,'charging');
+  const minute=trial.advanceService(60).service;
+  assert.ok(Math.abs(minute.energyKWh-before-scene.docking.powerKW*scene.docking.efficiency/60)<1e-8);
+  assert.ok(Math.abs(minute.chargeSeconds-60)<1e-7);
+  const full=trial.advanceService(1e6);
+  assert.equal(full.service.energyKWh,full.service.energyCapacityKWh);
+  assert.equal(full.service.completedStops,1);
+  assert.equal(full.service.kind,'water');
+  assert.ok(distance(full.pose,battery.bay)<.04);
+  const water=simulate(trial,awaiting,checkMotion);
+  assert.equal(water.service.waterL,0);
+  assert.equal(water.service.stationId,'yard-water-2','从电池站按实际接入线和主道里程选择最近水位');
+  assert.ok(distance(water.pose,scene.service.stations.find(v=>v.id===water.service.stationId).bay)<.04);
+  const filled=trial.confirmService();
+  assert.equal(filled.service.waterL,filled.service.waterCapacityL);
+  assert.equal(filled.service.completedStops,2);
+  assert.equal(trial.confirmService().service.completedStops,2);
+  const restored=simulate(trial,atWork,checkMotion);
+  assert.ok(distance(restored.pose,interrupted)<1e-6);
+  assert.ok(restored.service.odometerM>80);
+});
+
+test('清洗中途水低时保留未完镜的逐格覆盖，停稳收臂、原位续洗且只扣新覆盖的水',()=>{
+  const scene=createDemo();
+  scene.mirrors=scene.mirrors.slice(0,2);
+  scene.service={...scene.service,initialWaterL:3,waterReserveL:2,initialEnergyKWh:180,waterLPerM2:1};
+  const trial=new CleaningTrial(scene,all);
+  const cut=simulate(trial,s=>!!s.service.kind);
+  assert.ok(cut.cleanedAreaM2>0 && cut.cleanedAreaM2<scene.mirrors[0].width*scene.mirrors[0].height);
+  assert.deepEqual(cut.completedIds,[]);
+  assert.ok(Math.abs(cut.service.waterL-(3-cut.cleanedAreaM2))<1e-7);
+  const partial=cut.cleanedAreaM2;
+  const parked=simulate(trial,awaiting,(s,p)=>{
+    assert.equal(s.cleanedAreaM2,partial);
+    if(distance(s.pose,p.pose)>1e-8)assert.ok(s.armMode==='stowed' && s.armExtensionM===0 && s.armDeployment===0);
+  });
+  assert.equal(parked.service.stationId,'yard-water-1');
+  trial.confirmService();
+  const resumed=simulate(trial,atWork);
+  assert.ok(distance(resumed.pose,cut.pose)<1e-6);
+  assert.equal(resumed.cleanedAreaM2,partial);
+  const end=simulate(trial,s=>s.done);
+  const total=scene.mirrors.reduce((n,m)=>n+m.width*m.height,0);
+  assert.deepEqual(end.completedIds,scene.mirrors.map(m=>m.id));
+  assert.ok(Math.abs(end.cleanedAreaM2-total)<1e-8);
+  assert.ok(Math.abs(end.service.waterL-(scene.vehicle.tank.capacityL-total+partial))<1e-6);
+});
+
+test('不可达水位不参与最近站选择；无回路、无站和无电时原地待援',()=>{
+  const base=createDemo(),trialScene=()=>({...base,service:{...base.service,initialWaterL:0,waterReserveL:5}});
+  const close=base.service.stations[0];
+  const p=close.access.at(-1);
+  const scene=trialScene();
+  scene.mirrors=[{...base.mirrors[0],x:p.x,y:p.y}];
+  const truck=new CleaningTrial(scene,['navigation','service']);
+  assert.equal(truck.step(.1,[]).service.stationId,'yard-water-2','近水位的接入线被镜面封堵');
+  const closed=trialScene();
+  closed.service.stations=closed.service.stations.map(st=>st.id===close.id?{...st,enabled:false}:st);
+  const imported=new CleaningTrial(importScene(closed),['navigation','service']);
+  assert.equal(imported.step(.1,[]).service.stationId,'yard-water-2','关闭近水位的配置须经导入后依然生效');
+  for(const variant of ['one-way','no-stations','empty-battery']) {
+    const scene=trialScene();
+    if(variant==='one-way')scene.road={...scene.road,oneWay:true};
+    if(variant==='no-stations')scene.service.stations=[];
+    if(variant==='empty-battery')scene.service.initialEnergyKWh=0;
+    const trial=new CleaningTrial(scene,['navigation','service']);
+    const s=trial.step(1,[]);
+    assert.equal(s.service.phase,'blocked',variant);
+    assert.ok(s.service.reason);
+    assert.equal(s.service.canConfirm,false);
+    assert.deepEqual(s.pose,routePose(scene.route,0));
+    assert.equal(trial.confirmService().service.completedStops,0);
+  }
+});
+
+test('充电中丢失停车反馈后保持已计电量，复位前不得继续充电；未勾选补给不参与调度',()=>{
+  const scene=createDemo();
+  scene.service={...scene.service,initialEnergyKWh:28,energyReserveKWh:28.8};
+  assert.equal(new CleaningTrial(scene,['navigation']).step(.1,[]).service,null);
+  const trial=new CleaningTrial(scene,['navigation','service']);
+  simulate(trial,awaiting);trial.confirmService();
+  const energy=trial.advanceService(3).service.energyKWh;
+  trial.pose={...trial.pose,x:trial.pose.x+1};
+  const s=trial.advanceService(60);
+  assert.equal(s.service.phase,'blocked');
+  assert.equal(s.service.energyKWh,energy);
+  assert.equal(trial.confirmService().service.completedStops,0);
+});
+
+test('偏置充电桩按真实车电口终点驶入和原路驶出，人工确认前按配置位置门限验证',()=>{
+  const scene=createDemo(),socket=scene.vehicle.chargePort;
+  scene.service={...scene.service,initialEnergyKWh:28,energyReserveKWh:28.8};
+  scene.docking={...scene.docking,positionToleranceM:.015,
+    stationPort:{...socket,x:socket.x+.25,yaw:socket.yaw+Math.PI}};
+  const battery=scene.service.stations.find(s=>s.kind==='battery'),trial=new CleaningTrial(scene,['navigation','service']);
+  const initial={...trial.pose};
+  const check=(s,prior)=>assert.ok(distance(s.pose,prior.pose)<.141);
+  const parked=simulate(trial,awaiting,check);
+  assert.ok(Math.abs(distance(parked.pose,battery.bay)-.25)<1e-5);
+  const measured={...trial.pose};
+  trial.pose={...trial.pose,x:trial.pose.x+.025};
+  assert.equal(trial.confirmService().service.phase,'awaiting','门限外不能人为接通');
+  trial.pose=measured;
+  assert.equal(trial.confirmService().service.phase,'charging');
+  assert.equal(trial.disconnectService().service.phase,'charging','尚未补充任何电量时不可提前返程');
+  const charged=trial.advanceService(180).service;
+  assert.ok(charged.canDisconnect && charged.energyKWh<charged.energyCapacityKWh);
+  const released=trial.disconnectService();
+  assert.equal(released.service.phase,'returning');
+  assert.equal(released.phase,released.service.label);
+  assert.equal(released.service.energyKWh,charged.energyKWh,'拔枪后保留当前实际电量');
+  const resumed=simulate(trial,atWork,check);
+  assert.ok(distance(resumed.pose,initial)<1e-6);
+});

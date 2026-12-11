@@ -1,5 +1,6 @@
 // The tree is a view of the loaded scene and its current 50 m neighbourhood.
 import {DEFAULT_COUNTERWEIGHT} from './arm-geometry.mjs';
+import {shelterEnvelope} from './docking.mjs';
 import {vehicleMassProperties} from './truck.mjs';
 
 const byId = id => document.getElementById(id);
@@ -92,6 +93,7 @@ export class SceneTree {
     byId('nodeDetails').replaceChildren();
     this.records.clear();
     this.config=null;
+    this.taskMirrorIds=null;
     this.mirrorList=null;
     this.activeMirrors=[];
     this.telemetry={};
@@ -117,6 +119,7 @@ export class SceneTree {
   load(config) {
     this.reset();
     this.config=config;
+    this.taskMirrorIds=new Set(config.mirrors.map(m=>m.id));
     const tree=byId('componentTree'), v=config.vehicle;
     const environment=this.group(tree,'镜场环境',true).branches;
     this.node(environment,'field','注册场域');
@@ -130,6 +133,24 @@ export class SceneTree {
     this.mirrorCount=element('span','0');this.mirrorCount.className='node-count';
     this.mirrorList.summary.append(this.mirrorCount);
     if(config.docking && v.battery && v.chargePort)this.node(environment,'dock','维护舱充电');
+    if(config.service?.stations.length) {
+      const facilities=this.group(environment,'补给设施',true).branches;
+      const nest=shelterEnvelope(v,config.sensors);
+      for(const station of config.service.stations) {
+        this.node(facilities,'station:'+station.id,station.label??station.id,()=>[
+          ['用途',station.kind==='battery'?'车巢充电位':'补水停车位'],
+          ['接入通道里程',metres(station.roadStationM)],['停车中心',coordinates(station.bay)],
+          ['停车朝向',degrees(station.bay.yaw)],['进出通道',station.access.length+' 个连接点'],
+          ...(station.kind==='battery'?[
+            ['车巢净长 × 净宽',metres(nest.length)+' × '+metres(nest.clearWidth)],
+            ['门净宽 × 净高',metres(nest.doorWidth)+' × '+metres(nest.clearHeight)]
+          ]:[]),
+          ['位置依据',station.evidence??'场景配置'],
+          ['作业状态',()=>this.telemetry.service?.stationId===station.id?
+            (this.telemetry.service.label??'已调度'):'空闲']
+        ]);
+      }
+    }
     const truck=this.group(tree,'清洗车辆',true).branches;
     this.node(truck,'vehicle','车体与底盘',()=>[
       ['长 × 宽 × 高',dimensions(v)],['车轮 / 驱动轮',v.wheels.length+' / '+v.wheels.filter(w=>w.driven).length],
@@ -190,6 +211,7 @@ export class SceneTree {
     byId('inspectorTitle').textContent=entry.label;
     byId('fieldDetails').hidden=key!=='field';
     byId('dockDetails').hidden=key!=='dock';
+    byId('stationFocus').hidden=!key.startsWith('station:');
     const dl=byId('nodeDetails');
     dl.replaceChildren();
     for(const [name,value] of entry.rows()) {
@@ -216,6 +238,7 @@ export class SceneTree {
       for(const m of mirrors) {
         const key='mirror:'+m.id;
         if(!this.records.has(key))this.node(this.mirrorList.branches,key,m.id,()=>[
+          ['本趟用途',this.taskMirrorIds.has(m.id)?'作业镜面':'周边感知与避障'],
           ['长 × 高',m.width.toFixed(2)+' × '+m.height.toFixed(2)+' m'],['镜心坐标',coordinates(m)],
           ['方位 / 倾角',degrees(m.azimuth)+' / '+degrees(m.tilt)],
           ...mirrorSectionRows(m,this.config.road)
