@@ -16,10 +16,18 @@ function cable(parent,material,points,radius) {
 function label(parent,text,x,y,z,size) {
   if(typeof document==='undefined') return;
   const canvas=document.createElement('canvas'); canvas.width=512;canvas.height=86;
-  const ctx=canvas.getContext('2d'); ctx.fillStyle='#214a48';ctx.fillRect(0,0,512,86);
-  ctx.font='bold 38px sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle='#f5f1dc';ctx.fillText(text,256,44,480);
+  const ctx=canvas.getContext('2d'), font='bold 38px HelioCJK';
   const tex=new THREE.CanvasTexture(canvas);tex.colorSpace=THREE.SRGBColorSpace;
   const sprite=new THREE.Sprite(new THREE.SpriteMaterial({map:tex}));sprite.position.set(x,y,z);sprite.scale.set(size,size*86/512,1);parent.add(sprite);
+  function draw() {
+    ctx.fillStyle='#214a48';ctx.fillRect(0,0,512,86);
+    ctx.font=font+', sans-serif';ctx.textAlign='center';ctx.textBaseline='middle';
+    ctx.fillStyle='#f5f1dc';ctx.fillText(text,256,44,480);tex.needsUpdate=true;
+  }
+  draw();
+  if(document.fonts && !document.fonts.check(font,text)) {
+    document.fonts.load(font,text).then(()=>{if(sprite.parent)draw();},()=>{});
+  }
 }
 function worldGroup(parent,pose) {
   const g=new THREE.Group();g.position.set(pose.x,pose.y,pose.z??0);g.rotation.z=pose.yaw;parent.add(g);return g;
