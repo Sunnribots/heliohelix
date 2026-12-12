@@ -44,6 +44,14 @@
           </select>
           <p id="facingNote" role="status"></p>
         </div>
+        <div id="departureRow" hidden>
+          <label for="departureMode">出车工况</label>
+          <select id="departureMode" aria-describedby="departureNote" disabled>
+            <option value="normal">常规出车</option>
+            <option value="exercise">补给演练 · 低水低电</option>
+          </select>
+          <p id="departureNote" role="status"></p>
+        </div>
         <fieldset><legend>参与每步推演的交互 <span class="model-hint">点击右侧三点配置模型，加载后锁定勾选项</span></legend><div id="interactionOptions"></div></fieldset>
         <div class="setup-actions"><button id="loadVehicle" class="primary" disabled>加载车辆配置</button><span id="setupNote">正在读取仿真内核…</span></div>
       </div>
@@ -122,6 +130,7 @@
             <div class="trial-actions">
               <button id="trialRun" class="primary">运行镜道推演</button>
               <button id="trialResume" class="primary" aria-describedby="passProgress trialWaiting" hidden>继续推演</button>
+              <button id="trialSeek" hidden title="逐步推演，在下一个擦镜位停下，保留沿途水电和信号">快进到擦镜位</button>
               <button id="trialReset" disabled>复位</button><label><span>仿真速度</span> <select aria-label="仿真速度" id="trialRate"><option value="tour" hidden id="tourRate">连续演示</option><option value="1">1×</option><option value="5">5×</option><option value="10">10×</option></select></label></div>
           </section>
         </div>

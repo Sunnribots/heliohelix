@@ -11,31 +11,33 @@ function path(points) {
   return line;
 }
 
-// Keep the source XY plane (east, north) for every road. Build each stroke
-// once so a vehicle update only moves the map underneath the cursor.
-function network(roads,route,roadId,tower,samples,stations) {
-  const layers=[new Path2D(),new Path2D(),new Path2D(),new Path2D()];
-  const rings=new Map();
-  const bounds={left:Infinity,right:-Infinity,top:-Infinity,bottom:Infinity};
-  function include(p) {
+function extendBounds(bounds,points) {
+  for(const p of points) {
     bounds.left=Math.min(bounds.left,p.x);
     bounds.right=Math.max(bounds.right,p.x);
     bounds.bottom=Math.min(bounds.bottom,p.y);
     bounds.top=Math.max(bounds.top,p.y);
   }
-  for(const p of route)include(p);
-  for(const s of stations) {
-    for(const p of s.access)include(p);
-    for(const p of s.exit??[])include(p);
-    include(s.bay);
-  }
+  return bounds;
+}
+
+// Keep the source XY plane (east, north) for every road. Build each stroke
+// once so a vehicle update only moves the map underneath the cursor.
+function network(roads,route,roadId,tower,samples,stations) {
+  const layers=[new Path2D(),new Path2D(),new Path2D(),new Path2D()];
+  const rings=new Map();
+  const bounds=extendBounds({left:Infinity,right:-Infinity,top:-Infinity,bottom:Infinity},route);
+  for(const s of stations)extendBounds(bounds,s.access);
+  extendBounds(bounds,stations.map(s=>s.bay));
+  const accessBounds={...bounds};
+  for(const s of stations)extendBounds(bounds,s.exit??[]);
   // A route overview should show the full supply journey but not zoom out
   // to fit a distant tower or a long background road.
   const workBounds={...bounds};
-  if(tower)include(tower);
-  for(const p of samples)include(p);
+  if(tower)extendBounds(bounds,[tower]);
+  extendBounds(bounds,samples);
   for(const road of roads) {
-    for(const p of road.points)include(p);
+    extendBounds(bounds,road.points);
     const layer=(road.kind==='main'?2:0)+(road.planned?0:1);
     if(road.id!==roadId)layers[layer].addPath(path(road.points));
     if(!road.ringId || road.kind==='main')continue;
@@ -50,7 +52,7 @@ function network(roads,route,roadId,tower,samples,stations) {
     }
   }
   layers.push(path(route));
-  return {layers,rings,bounds,workBounds};
+  return {layers,rings,bounds,workBounds,accessBounds};
 }
 
 // Split the drive at the controller's XY chainages, even when a section
@@ -201,20 +203,23 @@ function stationPins(ctx,stations,activeId,project,w,h,reserved) {
   }
 }
 
-function checkpointPin(ctx,{x,y},w,h,reserved) {
+function checkpointPin(ctx,{x,y},w,h,reserved,text='接续点') {
   if(x<15 || x>w-15 || y<10 || y>h-10)return;
-  const ty=[y-18,y+18].find(py=>py>=9 && py<=h-9 &&
-    !reserved.some(r=>Math.abs(x-r.x)<r.width && Math.abs(py-r.y)<r.height));
-  if(ty===undefined)return;
   ctx.beginPath();ctx.arc(x,y,4,0,2*Math.PI);
   ctx.fillStyle=primary;ctx.fill();ctx.strokeStyle='white';ctx.lineWidth=1.5;ctx.stroke();
-  label(ctx,'接续点',x,ty,primary);
-  reserved.push({x,y:ty,width:28,height:17},{x,y,width:16,height:12});
+  reserved.push({x,y,width:16,height:12});
+  const half=ctx.measureText(text).width/2+4;
+  const tx=Math.max(half,Math.min(w-half,x));
+  const ty=[y-18,y+18].find(py=>py>=9 && py<=h-9 &&
+    !reserved.some(r=>Math.abs(tx-r.x)<r.width+half && Math.abs(py-r.y)<r.height));
+  if(ty===undefined)return;
+  label(ctx,text,tx,ty,primary);
+  reserved.push({x:tx,y:ty,width:half+10,height:17});
 }
 
 function serviceTitle(service) {
   if(!service || service.phase==='work')return '';
-  if(service.phase==='returning')return '返回作业';
+  if(service.phase==='returning')return service.resumeLabel?'驶向'+service.resumeLabel:'返回作业';
   if(service.phase==='blocked')return '补给受阻';
   if(!service.kind)return '准备补给';
   const water=service.kind==='water';
@@ -369,7 +374,15 @@ export class FieldMap {
     if(this.multi) {
       const section=this.sections.findLast(s=>s.fromM<=meters);
       this.stationId=service?.stationId;
-      this.checkpoint=this.stationId?routePose(this.route,meters):null;
+      this.checkpoint=this.stationId?routePose(this.route,service.resumeM??meters):null;
+      this.resumeLabel=service?.resumeLabel??undefined;
+      // Reuse the itinerary selected by the controller. Including fallback
+      // exits in the active overview would shrink a short turn to a few pixels.
+      const points=service?.returnPath;
+      if(!points?.length)this.direct=null;
+      else if(points!==this.direct?.points)this.direct={
+        points,line:path(points),bounds:extendBounds({...this.network.accessBounds},points)
+      };
       this.detail=service?.legLabel || service?.stationLabel || '';
       this.ringId=section?.kind==='wash' && section.ringId!=null?String(section.ringId):null;
       const phase=serviceTitle(service);
@@ -381,6 +394,7 @@ export class FieldMap {
     if(!this.panel || !this.pose)return;
     const stationId=this.focusId??this.stationId;
     const selected=this.spurs.find(s=>s.station.id===stationId);
+    const direct=selected && stationId===this.stationId?this.direct:null;
     if(this.multi) {
       const name=this.focusId && selected?.station.label;
       const title=name || this.title,detail=name || this.detail;
@@ -396,7 +410,7 @@ export class FieldMap {
     ctx.clearRect(0,0,w,h);
     const {layers,rings,bounds,workBounds}=this.network;
     const routeView=this.range.value==='route';
-    const {scale,dx,dy,project}=projection(this.pose,routeView?workBounds:bounds,w,h,routeView?0:Number(this.range.value));
+    const {scale,dx,dy,project}=projection(this.pose,routeView?(direct?.bounds??workBounds):bounds,w,h,routeView?0:Number(this.range.value));
     ctx.save();
     ctx.translate(dx,dy);ctx.scale(scale,-scale);
     ctx.lineJoin='round';
@@ -407,7 +421,7 @@ export class FieldMap {
     stroke(ctx,layers[3],trunk,2.6/scale);
     stroke(ctx,this.continuation,'#417062',2.1/scale,dash);
     ctx.globalAlpha=selected ? .34 : .9;
-    for(const spur of this.spurs)if(spur!==selected && spur.exit)stroke(ctx,spur.exit,exitColor,2.5/scale);
+    if(!direct)for(const spur of this.spurs)if(spur!==selected && spur.exit)stroke(ctx,spur.exit,exitColor,2.5/scale);
     for(const spur of this.spurs)if(spur!==selected)stroke(ctx,spur.access,accessColor,2/scale,dash);
     ctx.globalAlpha=1;
     if(this.multi) {
@@ -415,8 +429,9 @@ export class FieldMap {
       stroke(ctx,this.paths.transit,'#5752af',3.2/scale,[7/scale,3/scale]);
     } else stroke(ctx,layers[4],primary,3.2/scale);
     if(selected) {
-      if(selected.exit)stroke(ctx,selected.exit,exitColor,3.6/scale);
       stroke(ctx,selected.access,accessColor,3/scale,[6/scale,4/scale]);
+      const exit=direct?.line??selected.exit;
+      if(exit)stroke(ctx,exit,exitColor,3.6/scale);
     }
     ctx.restore();
     // The design vertices lie on the green line. Suppress their white
@@ -443,8 +458,8 @@ export class FieldMap {
     if(this.multi) {
       const ordered=selected?[selected.station,...this.stations.filter(s=>s!==selected.station)]:this.stations;
       stationPins(ctx,ordered,stationId,project,w,h,reserved);
-      if(this.checkpoint)checkpointPin(ctx,project(this.checkpoint),w,h,reserved);
-      if(selected)returnArrows(ctx,selected.station.exit,project,w,h,reserved);
+      if(this.checkpoint)checkpointPin(ctx,project(this.checkpoint),w,h,reserved,this.resumeLabel);
+      if(selected)returnArrows(ctx,direct?.points??selected.station.exit,project,w,h,reserved);
       else for(const station of ordered)returnArrows(ctx,station.exit,project,w,h,reserved);
     }
     if(this.panel.classList.contains('expanded') && this.endpoints.length) {

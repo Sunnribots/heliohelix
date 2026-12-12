@@ -1255,6 +1255,8 @@ export class CleaningTrial {
     }):[];
     return {pose:{...this.pose},steering:this.steering?.snapshot()??null,rtk:this.rtk,meters:this.meters,workSection:this.sectionAt()?.id??null,service:this.service?.snapshot()??null,armMode:this.armMode,armExtensionM:this.armExtensionM,
       armTargetExtensionM:this.armTargetExtensionM,armExtensionVelocityMps:this.slide.velocity,
+      atWashEntry:this.plan?.stage==='wash' && Math.abs(this.plan.position-this.plan.entry)<=1e-5 &&
+        !this.contactReady && this.current===this.target && !this.bowHit,
       armDeployment:this.slew.position/(Math.PI/2),armMotionPhase:this.armMotionPhase,contactHeldS:this.contactHeldS,
       transfer:this.transfer?{fromId:this.transfer.fromId,toId:this.transfer.toId,stage:this.transfer.stage,
         holdExtensionM:this.transfer.holdExtensionM,minClearanceM:this.transfer.minClearanceM,clearanceM:this.transfer.clearanceM,

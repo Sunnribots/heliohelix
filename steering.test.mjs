@@ -23,6 +23,18 @@ test('前瞻循迹从零速滚动起步，转向按里程和时间双限幅，�
   assert.deepEqual(steer.snapshot(),stopped);
 });
 
+test('转出路口时按实际位移限幅回正，原地不动轮',()=>{
+  const {vehicle}=createDemo(),wheel=new RollingSteering(vehicle);
+  const a={x:0,y:0,yaw:0};
+  wheel.advance(a,{x:3,y:0,yaw:-.48},2);
+  for(const d of [0,.04,.08,.11,.14]){
+    const before=wheel.snapshot(),b=wheel.preview(a,a,{x:5,y:0},d,.1);
+    wheel.advance(a,b,.1);
+    const limit=Math.min(Math.hypot(b.x,b.y)*steeringRate.radPerM,steeringRate.radPerS*.1);
+    for(const [i,v] of wheel.snapshot().wheelRad.entries())assert.ok(Math.abs(v-before.wheelRad[i])<=limit+1e-12);
+  }
+});
+
 test('五次靠镜曲线衔接离开和到达时的切向与曲率，极值包含段内峰值',()=>{
   const p={runway:8,initialSlope:.05,washSlope:.01,washBend:.002,initialLateral:4.2,desired:4.5,side:1};
   const {b,c,d,e,peak}=smoothRunIn(p,.01);

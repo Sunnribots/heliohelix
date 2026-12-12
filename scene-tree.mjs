@@ -39,6 +39,31 @@ function mirrorSectionRows(mirror,road,tower) {
 
 const armModes = {stowed:'上举收纳','left-low':'左侧下带','left-high':'左侧上带','right-low':'右侧下带','right-high':'右侧上带'};
 
+function returnRows(station,service) {
+  if(!station.exit?.length)return [];
+  const configured=metres(routeLength(station.exit)),at=metres(station.returnStationM);
+  const active=()=>{
+    const s=service();
+    return s?.stationId===station.id && s.returnPath?.length?s:null;
+  };
+  let points,distance;
+  return [
+    ['返程路线',()=>{
+      const s=active();
+      return s?'从泊位向前驶出，经主干道直达'+s.resumeLabel:
+        '从泊位向前驶出，经规划路线汇入作业线，沿线回到镜道接续点';
+    }],
+    ['出站至汇入口',()=>{
+      const path=active()?.returnPath;
+      if(!path)return configured;
+      if(points!==path){points=path;distance=metres(routeLength(path));}
+      return distance;
+    }],
+    ['汇入作业线',()=>metres(active()?.resumeM??station.returnStationM)],
+    ['备用原路',()=>active()?configured+' · 在 '+at+' 汇入':'—']
+  ];
+}
+
 function element(tag,text) {
   const node=document.createElement(tag);
   if(text!==undefined)node.textContent=text;
@@ -222,11 +247,7 @@ export class SceneTree {
           ['用途',station.kind==='battery'?'车巢充电位':'补水停车位'],
           ['驶离作业线',metres(station.roadStationM)],['进站距离',metres(routeLength(station.access))],
           ['停车中心',coordinates(station.bay)],['停车朝向',degrees(station.bay.yaw)],
-          ...(station.exit?.length?[
-            ['出站至汇入口',metres(routeLength(station.exit))],
-            ['汇入作业线',metres(station.returnStationM)],
-            ['返程路线','从泊位向前驶出，经规划路线汇入作业线，沿线回到镜道接续点']
-          ]:[]),
+          ...returnRows(station,()=>this.telemetry.service),
           ...(station.kind==='battery'?[
             ['车巢净长 × 净宽',metres(nest.length)+' × '+metres(nest.clearWidth)],
             ['门净宽 × 净高',metres(nest.doorWidth)+' × '+metres(nest.clearHeight)]

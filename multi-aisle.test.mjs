@@ -6,7 +6,7 @@ import {importScene,routeLength} from './scene.mjs';
 import {Engine} from './engine.mjs';
 import {SignalHistory} from './signal-history.mjs';
 import {CleaningTrial,INTERACTIONS} from './interactions.mjs';
-import {RoutePlanner} from './service.mjs';
+import {RoutePlanner,departureScene} from './service.mjs';
 
 test('跨环裁剪保留中间折点，不能接入断路、逆行、窄路或其他场区',()=>{
   const row={site_id:'project-01-site-1',width_m:4,enabled:true,points:[{x:1,y:2},{x:5,y:4}]};
@@ -63,6 +63,72 @@ test('暂停续行保留当前状态，末段可启动循环，跨轮不再停�
 });
 
 // Site coordinates remain on the protected ECS and never enter Git.
+test('南主干道接入新环依赖同场路口、正确行驶方向和扫掠净空', {skip:!process.env.HELIO_MULTI_FIELD},()=>{
+  const scene=importScene(JSON.parse(readFileSync(process.env.HELIO_MULTI_FIELD)));
+  const p=new RoutePlanner(scene),lane=scene.road.workSections[2];
+  const station=scene.service.stations.find(s=>s.id==='planned-water-1');
+  const exit=p.exit(station),home=p.ringEntry(exit,lane);
+  assert.ok(home.distance<230 && home.resumeM===lane.fromM);
+  const end=home.path.at(-1),goal=p.road(lane.fromM);
+  assert.ok(Math.hypot(end.x-goal.x,end.y-goal.y)<1e-6);
+  assert.equal(p.ringEntry(exit.map(v=>({...v,yaw:v.yaw+Math.PI})),lane),null);
+  assert.equal(p.ringEntry(exit,{...lane,sourceIds:[]}),null);
+  const checkpoint={pose:p.road(46),meters:46,entry:lane};
+  const prior=p.plan({...checkpoint,entry:null},station);
+  assert.ok(prior.home.distance>2000 && prior.home.resumeM==null);
+  const obstacle=home.path.at(-50),clear=p.clear.bind(p);
+  p.clear=v=>Math.hypot(v.x-obstacle.x,v.y-obstacle.y)>.18 && clear(v);
+  assert.equal(p.ringEntry(exit,lane),null);
+  assert.equal(p.plan(checkpoint,station).home.distance,prior.home.distance);
+});
+
+for(const mode of ['normal','exercise'])test('50 MW 换环直达下一擦镜位 · '+mode,{skip:!process.env.HELIO_MULTI_FIELD},()=>{
+  const original=importScene(JSON.parse(readFileSync(process.env.HELIO_MULTI_FIELD)));
+  const scene=departureScene(original,mode),engine=new Engine(scene),low=mode==='exercise';
+  const trial=new CleaningTrial(scene,INTERACTIONS.map(i=>i.id),{observer:engine.observer});
+  let s=trial.snapshot(),last,next,returnM,join;
+  assert.equal(original.service.initialWaterL,610);
+  assert.equal(original.service.initialEnergyKWh,33);
+  assert.equal(s.service.waterL,low?610:scene.vehicle.tank.capacityL);
+  assert.equal(s.service.energyKWh,low?33:scene.vehicle.battery.capacityKWh*scene.vehicle.battery.initialSoc);
+  for(let i=0;i<40000 && !s.done;i++){
+    const prev=s,{x,y,yaw}=s.pose;
+    s=trial.step(.1,engine.near(x,y).values());
+    const dx=s.pose.x-x,dy=s.pose.y-y,d=Math.hypot(dx,dy);
+    assert.ok(d<.2 && dx*Math.cos(yaw)+dy*Math.sin(yaw)>=-1e-7,'禁止跳位或倒车');
+    for(const [k,angle] of s.steering.wheelRad.entries())
+      assert.ok(Math.abs(angle-prev.steering.wheelRad[k])<=Math.min(d*20,2.4)*Math.PI/180+1e-8);
+    assert.notEqual(s.service.phase,'blocked');
+    if(s.completedIds.length===5) {
+      last??=s;
+      if(s.phase==='沿镜面清洗')next??=s;
+    }
+    if(s.service.phase!=='work') {
+      assert.equal(s.completedIds.length,5);
+      assert.equal(s.armMode,'stowed');
+      assert.equal(s.meters,prev.meters);
+      assert.equal(s.service.budget.mirrors,18);
+      if(s.service.phase==='returning' && returnM==null) {
+        returnM=s.service.remainingM;
+        assert.ok(s.service.returnPath.length>0);
+        assert.equal(s.service.resumeM,scene.road.workSections[2].fromM);
+      }
+    } else if(prev.service.phase==='returning') {
+      join=s.meters;
+      assert.equal(join,prev.service.resumeM);
+      assert.equal(s.workSection,'east-59');
+    }
+    if(s.continuation==='extend')s=trial.resume();
+  }
+  assert.ok(s.done && s.completedIds.length===23 && !s.missed.length);
+  assert.equal(s.service.completedStops,low?2:0);
+  if(low)assert.ok(returnM<230 && join>last.meters);
+  const gapM=next.service.odometerM-last.service.odometerM;
+  assert.ok(gapM<(low?460:50));
+  assert.ok(s.service.odometerM<(low?660:250));
+  console.log({mode,gapM,gapS:next.elapsedS-last.elapsedS,returnM,totalM:s.service.odometerM,washes:s.totalWashes});
+});
+
 test('50 MW 洗完第 58 环再补给，预算包含第 59 环续洗段，收臂换环后驶到出口', {skip:!process.env.HELIO_MULTI_FIELD},()=>{
   const doc=JSON.parse(readFileSync(process.env.HELIO_MULTI_FIELD));
   const scene=importScene(doc),planner=new RoutePlanner(scene),engine=new Engine(scene);

@@ -18,6 +18,15 @@ const speedMps=1.4;
 // Template gantry speeds, in m/s. Stroke comes from the same inlet geometry as the 3D model.
 const traverseMps=.45, plungeMps=.35;
 
+// Only the built-in multi-aisle trial opts in. Never change an imported
+// inventory, or replenish a truck when resuming or repeating a pass.
+export function departureScene(scene,mode) {
+  const {vehicle,service}=scene;
+  const stock=mode==='normal'?{initialWaterL:vehicle.tank.capacityL,
+    initialEnergyKWh:vehicle.battery.capacityKWh*vehicle.battery.initialSoc}:{};
+  return {...scene,service:{...service,...stock,allowRingEntry:true}};
+}
+
 export class RoutePlanner {
   constructor(scene) {
     this.scene=scene;
@@ -238,6 +247,58 @@ export class RoutePlanner {
     }
     return null;
   }
+  // The DT main road and the next ring share an actual endpoint. An observed
+  // crossing of two unrelated polylines is never sufficient to infer a turn.
+  ringEntry(exit,lane) {
+    const {road,fieldContext,vehicle}=this.scene;
+    const sections=road.workSections,index=sections?.findIndex(s=>s.id===lane.id);
+    const link=sections?.[index-1];
+    if(link?.kind!=='transit' || lane.kind!=='wash' || !road.siteId || !fieldContext?.roads ||
+       !link.sourceIds?.length || !lane.sourceIds?.length)return null;
+    const find=id=>fieldContext.roads.find(r=>r.id===id && r.site_id===road.siteId &&
+      r.widthM>=vehicle.transportWidth && r.points?.length>1);
+    const main=find(link.sourceIds.at(-1)),ring=find(lane.sourceIds[0]);
+    if(main?.kind!=='main' || ring?.kind!=='ring' || String(ring.ringId)!==String(lane.ringId))return null;
+    const node=ring.points[0];
+    if(span(main.points.at(-1),node)>.02)return null;
+    // Exit traffic runs up the radial, opposite to its DT point order.
+    const up=main.points.at(-2),heading=Math.atan2(up.y-node.y,up.x-node.x);
+    const entry=this.road(lane.fromM);
+    // Leave two metres of straight travel to unwind the front wheels while
+    // rolling, before the first mirror is unlocked at the section boundary.
+    const goal={...entry,x:entry.x-2*Math.cos(entry.yaw),y:entry.y-2*Math.sin(entry.yaw)};
+    const lead=span(goal,node),radius=vehicle.drive.minTurnRadiusM??6;
+    if(lead<radius || lead>18 || Math.abs(rad(goal.yaw-Math.atan2(goal.y-node.y,goal.x-node.x)))>.10)return null;
+    const joint=exit.findIndex(p=>span(p,node)<.25 && Math.abs(rad(p.yaw-heading))<.06);
+    if(joint<1)return null;
+    let i=joint;
+    while(i>0 && span(exit[i],node)<lead)i--;
+    const start=exit[i],turn=rad(goal.yaw-start.yaw);
+    if(i===0 || span(exit[0],start)<12 || Math.abs(turn)<1 || Math.abs(turn)>2 ||
+       Math.abs(rad(start.yaw-Math.atan2(node.y-start.y,node.x-start.x)))>.06 ||
+       Math.abs((start.z??0)-(goal.z??0))>.05)return null;
+    // Round this particular junction with a tangent cubic. Sample the
+    // complete vehicle envelope and check curvature before offering it.
+    const handle=4/3*Math.tan(Math.abs(turn)/4)/Math.tan(Math.abs(turn)/2);
+    const a=handle*span(start,node),b=handle*lead;
+    const n=Math.ceil(2*lead/.16),curve=[start];
+    for(let j=1;j<=n;j++) {
+      const t=j/n,u=1-t;
+      const axis=(k,f)=>{
+        const e=goal[k]-start[k],v=a*f(start.yaw),w=b*f(goal.yaw);
+        return [start[k]+t*t*(3-2*t)*e+3*t*u*(u*v-t*w),
+          2*t*u*e+u*(1-3*t)*v+t*(3*t-2)*w];
+      };
+      const [x,dx]=axis('x',Math.cos),[y,dy]=axis('y',Math.sin);
+      const p={...poseAt(start,goal,t),x,y,yaw:Math.atan2(dy,dx)},q=curve.at(-1);
+      if(Math.abs(rad(p.yaw-q.yaw))>span(p,q)/radius+1e-8)return null;
+      curve.push(p);
+    }
+    for(let k=1;k<=12;k++)curve.push(poseAt(goal,entry,k/12));
+    const label='第 '+lane.ringId+' 环入口';
+    const home=this.itinerary([...this.departure(exit.slice(0,i+1)),['转入'+label,curve]]);
+    return home?{...home,resumeM:lane.fromM,resumeLabel:label}:null;
+  }
   plan(checkpoint,station,origin=null) {
     const road=this.scene.road;
     if(!road || station.enabled===false || station.reachable===false ||
@@ -250,7 +311,11 @@ export class RoutePlanner {
     if(!spur)return null;
     const exit=this.exit(station,spur.at(-1));
     if(!exit)return null;
-    const home=this.reconnect(checkpoint,station.returnStationM,exit,true);
+    const direct=checkpoint.entry && station.siteId===road.siteId && station.roadId===road.id &&
+      station.roadStationM>=checkpoint.meters && station.roadStationM<checkpoint.entry.fromM &&
+      this.ringEntry(exit,checkpoint.entry);
+    const home=direct && direct.distance<routeMeters(exit)?direct:
+      this.reconnect(checkpoint,station.returnStationM,exit,true);
     if(!home)return null;
     let route;
     if(!origin)route=this.reconnect(checkpoint,station.roadStationM,spur,false);
@@ -355,6 +420,13 @@ export class ServiceController {
     const need=this.demand();
     if(!need){this.budget.admitted=true;return;}
     this.checkpoint={pose:{...trial.pose},meters:trial.meters};
+    const prior=this.lanes[this.laneIndex-1],next=this.lanes[this.laneIndex];
+    if(this.config.allowRingEntry && prior?.mirrors.length && next.mirrors.length &&
+       prior.mirrors.every(m=>trial.completed.has(m.id)) && next.fromM>trial.meters &&
+       next.fromM<trial.end && trial.target==null && trial.armMode==='stowed' &&
+       next.mirrors.every(m=>m.stationM>=next.fromM && !trial.completed.has(m.id) && !trial.surfaces.has(m.id))) {
+      this.checkpoint.entry=next;
+    }
     this.kind=need;this.phase='stow';trial.speed=0;
   }
   use(distance,area,seconds) {
@@ -384,10 +456,13 @@ export class ServiceController {
   }
   choose(kind,origin=null,available=this.energyKWh) {
     let best=null;
+    // Compare complete journeys when different return entrances are available.
+    const cost=r=>r.distance+(this.checkpoint.entry?r.home.distance:0);
     for(const station of this.config.stations??[]) {
       if(station.kind!==kind || kind==='battery' && (!this.scene.vehicle.chargePort || !this.scene.docking))continue;
       const route=this.planner.plan(this.checkpoint,station,origin);
-      if(!route || best&&route.distance>=best.distance)continue;
+      if(!route)continue;
+      if(best && cost(route)>=cost(best))continue;
       if(this.energyCapacityKWh) {
         // The charger can restore energy at the bay. Water stops must cover
         // both the run to the station and the independently planned return.
@@ -474,9 +549,10 @@ export class ServiceController {
     if(this.cursor>=this.path.length) {
       trial.speed=0;this.remainingM=0;
       if(this.phase==='returning') {
-        // The last sample is the exact interrupted pose; no relocation is
-        // needed to reconnect the preserved mirror plan and coverage grid.
-        trial.meters=this.checkpoint.meters;
+        // Only advance the task station once the truck physically reaches
+        // the planned join. No pose assignment or artificial odometer jump.
+        trial.meters=this.home.resumeM??this.checkpoint.meters;
+        if(this.home.resumeM!=null)this.forecast(trial);
         trial.previousId=null;trial.current=null;trial.transfer=null;
         this.phase='work';this.checkpoint=null;this.station=null;this.kind=null;
       } else {
@@ -617,6 +693,9 @@ export class ServiceController {
     const legLabel=this.phase==='outbound'||this.phase==='returning'?
       this.legs.find(leg=>leg.end>=this.cursor)?.label:null;
     return {phase:this.phase,label:labels[this.phase],legLabel,reason:this.reason,kind:this.kind,
+      resumeM:this.station?this.home?.resumeM??null:null,
+      resumeLabel:this.station?this.home?.resumeLabel??null:null,
+      returnPath:this.station && this.home?.resumeM!=null?this.home.path:null,
       budget:this.budget?{...this.budget}:null,
       canRetry:this.phase==='blocked' && !!this.retryContext,
       stationId:this.station?.id??null,stationLabel:this.station?.label??this.station?.id??null,

@@ -6,7 +6,8 @@ const path = require('node:path');
 
 const publicDemo=process.env.HELIOHELIX_PUBLIC==='1';
 const echoOnly=process.env.HELIOHELIX_ECHO==='1';
-const cornerOnly=process.env.HELIOHELIX_CORNERS==='1';
+const entryOnly=process.env.HELIOHELIX_ENTRY==='1';
+const cornerOnly=entryOnly || process.env.HELIOHELIX_CORNERS==='1';
 // Keep the same layout but reduce software WebGL work for repeated ECS checks.
 const cornerScale=cornerOnly && !Object.keys(process.env).some(k=>k.endsWith('_SCREENSHOT')) ? .5:1;
 const viewportOnly=process.env.HELIOHELIX_VIEWPORT==='1';
@@ -96,7 +97,7 @@ async function main() {
     if(!publicDemo)start.search=(echoOnly||viewportOnly||cornerOnly)?'?scene=delingha-multi&facing=tower':'?scene=factory';
     const response=await page.goto(start.href,{waitUntil:'domcontentloaded'});
     assert.equal(response.status(),200);
-    const result=cornerOnly?await exerciseCorners(page,temp):viewportOnly?await exerciseViewport(page,responses):
+    const result=entryOnly?await exerciseEntry(page):cornerOnly?await exerciseCorners(page,temp):viewportOnly?await exerciseViewport(page,responses):
       echoOnly?await exerciseEcho(page,responses):await exerciseConsole(page,temp,responses);
     assert.deepEqual(faults,[]);
     assert.deepEqual(failed,[]);
@@ -597,6 +598,78 @@ async function exerciseViewport(page,responses) {
   await checkController(page,null);
   await unload(page);
   return {scene,tools:ids.length,subset,paused,layouts};
+}
+
+async function exerciseEntry(page) {
+  const ids=[...modules,'service'],results=[];
+  await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled);
+  await choose(page,ids);
+  assert.equal(await visible(page,'#departureRow'),!publicDemo);
+  if(!publicDemo) {
+    assert.equal(await page.$eval('#departureMode',el=>el.value),'normal');
+    assert.match(await page.$eval('#departureNote',el=>el.textContent),/10,000 L.*96 kWh/);
+    if(process.env.SETUP_SCREENSHOT)await page.screenshot({path:process.env.SETUP_SCREENSHOT});
+  }
+  for(const mode of publicDemo?['factory']:['normal','exercise']){
+    if(mode==='exercise'){
+      await page.select('#departureMode','exercise');
+      await page.select('#mirrorFacing','road');
+      await page.select('#mirrorFacing','tower');
+      assert.match(await page.$eval('#departureNote',el=>el.textContent),/610 L.*33 kWh/);
+    }
+    await load(page,ids);
+    assert.ok(await page.$eval('#departureMode',el=>el.disabled));
+    const rate=await page.$eval('#trialRate',el=>el.value);
+    await page.setViewport({width:390,height:844,deviceScaleFactor:.5});
+    assert.ok(await page.$eval('.trial-actions',el=>el.scrollWidth<=el.clientWidth+1));
+    await page.setViewport({width:1512,height:854,deviceScaleFactor:cornerScale});
+    const trace=await page.evaluateHandle(()=>{
+      const result={direct:false};
+      const watch=new MutationObserver(()=>{
+        if(document.querySelector('#routeProgress').textContent.includes('接续 第 59 环入口'))result.direct=true;
+      });
+      watch.observe(document.querySelector('#routeProgress'),{childList:true});
+      return {result,watch};
+    });
+    let previous=0;
+    for(let k=0;k<(publicDemo?2:6);k++){
+      await page.click('#trialSeek');
+      await page.waitForFunction(time=>parseFloat(document.querySelector('#trialTime').textContent)>time &&
+        !document.querySelector('#trialResume').hidden,{polling:100,timeout:180000},previous);
+      const state=await page.evaluate(()=>{
+        const text=id=>document.getElementById(id).textContent;
+        const read=key=>parseFloat(document.querySelector('[data-metric="'+key+'"]').textContent);
+        return {phase:text('trialPhase'),time:parseFloat(text('trialTime')),completed:parseInt(text('trialCompleted')),
+          stops:read('completedStops'),odometer:read('odometer'),rate:document.querySelector('#trialRate').value};
+      });
+      console.log('arrival',mode,k+1,state.time,state.odometer,state.stops,state.phase);
+      assert.match(state.phase,/已到擦镜位/,JSON.stringify(state));
+      assert.equal(state.rate,rate);
+      assert.equal(state.completed,k);
+      assert.equal(state.stops,k===5 && mode==='exercise'?2:0);
+      previous=state.time;
+      if(!publicDemo && k===5) {
+        assert.ok(state.odometer<(mode==='normal'?95:495),JSON.stringify(state));
+        assert.match(await page.$eval('#trialTitle',el=>el.textContent),/59 环/);
+        if(mode==='exercise' && process.env.ENTRY_SCREENSHOT) {
+          await showController(page,'service');
+          await page.screenshot({path:process.env.ENTRY_SCREENSHOT});
+        }
+      }
+      if(k===(publicDemo?1:5))results.push({mode,...state});
+    }
+    assert.equal(await trace.evaluate(({result,watch})=>{watch.disconnect();return result.direct;}),mode==='exercise');
+    await trace.dispose();
+    await page.click('#trialResume');
+    await page.waitForFunction(time=>parseFloat(document.querySelector('#trialTime').textContent)>time,{},previous);
+    await page.click('#trialRun');
+    await page.click('#trialReset');
+    await unload(page);
+  }
+  await choose(page,['navigation']);
+  await load(page,['navigation']);
+  assert.equal(await visible(page,'#trialSeek'),false);
+  return {results};
 }
 
 // Exercise both measured approaches through the same dialog an operator uses.
@@ -1158,7 +1231,7 @@ async function checkSupplyReturn(page) {
     const text=id=>document.getElementById(id).textContent;
     const metric=key=>document.querySelector('[data-metric="'+key+'"]').textContent;
     const trace={stages:[],legs:[],forwardM:0,resumed:false,error:null};
-    let checkpoint,origin,prev;
+    let checkpoint,prev;
     const position=()=>metric('position').split(',').map(parseFloat);
     const capture=()=>{
       if(trace.error||trace.resumed)return;
@@ -1168,9 +1241,8 @@ async function checkSupplyReturn(page) {
       if(stage==='blocked'||text('message')){trace.error='Service interrupted';return;}
       if(stage==='work') {
         if(trace.legs.length) {
-          const [x,y]=position();
-          if(Math.hypot(x-origin[0],y-origin[1])>.2 || checkpoint!==metric('meters') ||
-              text('routeProgress').includes('镜道接续点'))trace.error='Failed to resume at checkpoint';
+          if(parseFloat(metric('meters'))<=parseFloat(checkpoint) || !text('trialTitle').includes('59 环') ||
+              text('routeProgress').includes('接续 第'))trace.error='Failed to rejoin next ring';
           trace.resumed=true;
         }
         return;
@@ -1178,8 +1250,7 @@ async function checkSupplyReturn(page) {
       if(text('trialCompleted')!=='5 / 16 面' || !metric('lane').includes('第 59 环'))
         trace.error='Service must start between rings';
       checkpoint??=metric('meters');
-      origin??=position();
-      if(metric('meters')!==checkpoint || !text('routeProgress').includes('镜道接续点 '+checkpoint))
+      if(metric('meters')!==checkpoint || stage==='returning' && !text('routeProgress').includes('接续 第 59 环入口'))
         trace.error='Task chainage drifted during supply';
       if(stage!=='outbound' && stage!=='returning')return;
       const leg=metric('serviceLeg');
@@ -1215,7 +1286,7 @@ async function checkSupplyReturn(page) {
     assert.ok(trace.stages.includes('outbound') && trace.stages.includes('returning') &&
       trace.stages.includes('filling') && trace.stages.includes('charging'),JSON.stringify(trace));
     assert.ok(trace.forwardM>8,JSON.stringify(trace));
-    assert.deepEqual(trace.legs.slice(0,3),['前进驶出补给位','沿主干道行驶','重新驶入作业环道']);
+    assert.deepEqual(trace.legs.slice(0,3),['前进驶出补给位','沿主干道行驶','转入第 59 环入口']);
     await page.waitForSelector('#trialResume',{visible:true,timeout:480000});
     assert.equal(await visible(page,'#trialRun'),false);
     assert.equal(await visible(page,'#serviceActions'),false);
@@ -1246,6 +1317,7 @@ async function checkField50(page,responses) {
   assert.match(fit,/充电仓 1 处.*补水点 3 处.*新增 2 处为仿真候选/);
   assert.match(fit,/首段 16 面作业镜.*继续推演.*第 59 环再洗 [1-9]/);
   if(process.env.MULTI_SETUP)await page.screenshot({path:process.env.MULTI_SETUP});
+  await page.select('#departureMode','exercise');
   await load(page,[...modules,'service']);
   assert.equal(await page.$eval('#trialRate',el=>el.value),'tour');
   assert.match(await page.$eval('#sceneDescription',e=>e.textContent),/通行线.*推算.*新增 2 处为仿真候选/);

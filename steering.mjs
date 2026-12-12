@@ -30,7 +30,12 @@ export class RollingSteering {
     const dx=target.x-fix.x,dy=target.y-fix.y;
     const cross=dy*Math.cos(pose.yaw)-dx*Math.sin(pose.yaw);
     const k=2*cross/Math.max(.01,dx*dx+dy*dy);
-    const inner=this.limit(k,distance,seconds);
+    // The odometer and the steering check see the displacement chord.
+    // Bound steering by the shortest possible chord at this step's arc
+    // length, even when rolling out of a tight turn with a large wheel angle.
+    const half=distance*this.maxK/2;
+    const chordFloor=half<1e-7?distance:distance*Math.sin(half)/half;
+    const inner=this.limit(k,chordFloor,seconds);
     const turn=distance*this.curvature((this.inner+inner)/2);
     const mid=pose.yaw+turn/2;
     const chord=Math.abs(turn)<1e-7?distance:distance*Math.sin(turn/2)/(turn/2);
