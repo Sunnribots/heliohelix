@@ -64,17 +64,17 @@ export class ModelDialog {
     return this.getContext().models?.[id]??modelDefaults(id,MODEL_SPECS[id].options[0].id);
   }
 
-  button(spec,locked) {
+  button(spec,workspace) {
     const button=make('button');
     button.type='button';
-    button.className='model-more';
     button.dataset.modelFor=spec.id;
     button.setAttribute('aria-haspopup','dialog');
     button.setAttribute('aria-controls','modelDialog');
-    button.title=locked?'查看模型与反馈':'配置交互模型';
+    button.onclick=()=>this.open(spec,button,workspace);
+    button.className='model-more';
+    button.title=workspace?'模型选择与反馈':'配置交互模型';
     button.setAttribute('aria-label',button.title+' · '+spec.label);
     button.innerHTML='<svg viewBox="0 0 20 20" width="19" height="19" fill="currentColor" aria-hidden="true"><circle cx="10" cy="4" r="1.7"/><circle cx="10" cy="10" r="1.7"/><circle cx="10" cy="16" r="1.7"/></svg>';
-    button.onclick=()=>this.open(spec,button,locked);
     return button;
   }
 
@@ -91,19 +91,20 @@ export class ModelDialog {
   setDisabled(disabled) {
     const setup=el('interactionOptions');
     for(const button of setup.querySelectorAll('.model-more'))button.disabled=disabled;
-    if(disabled && this.dialog.open && !this.readOnly)this.dialog.close();
+    if(disabled && this.dialog.open && !this.workspace)this.dialog.close();
     if(!disabled)this.refresh();
   }
 
   refresh() {
-    for(const node of el('interactionOptions').querySelectorAll('[data-model-name]'))
+    for(const node of document.querySelectorAll('[data-model-name]'))
       this.describe(node,node.dataset.modelName);
   }
 
   describe(node,id) {
     const model=this.settings(id).model;
     node.dataset.model=model;
-    setText(node,MODEL_SPECS[id].options.find(o=>o.id===model).label);
+    const name=MODEL_SPECS[id].options.find(o=>o.id===model).label;
+    setText(node,name);
   }
 
   summary(spec) {
@@ -115,34 +116,40 @@ export class ModelDialog {
     return line;
   }
 
-  open(spec,button,locked) {
+  open(spec,button,workspace) {
     const context=this.getContext();
-    if(!context.scene || this.dialog.open || (!locked && context.locked))return;
+    if(!context.scene || this.dialog.open || context.busy || context.loaded!==workspace)return;
     const model=MODEL_SPECS[spec.id],settings=this.settings(spec.id);
     this.id=spec.id;
     this.trigger=button;
-    this.readOnly=locked;
+    this.workspace=workspace;
+    this.readOnly=context.docking;
+    this.initial=settings;
     this.scene=context.scene;
     this.drafts=new Map();
     this.dialog.dataset.module=this.id;
-    this.dialog.dataset.locked=String(locked);
+    this.dialog.dataset.locked=String(this.readOnly);
     el('modelTitle').textContent=spec.label;
-    el('modelKind').textContent=locked?'模型与反馈':'交互配置';
+    el('modelKind').textContent=workspace?'模型与反馈':'交互配置';
     el('modelScene').textContent=context.name;
     el('modelSensor').textContent=model.sensor;
     el('modelDomain').textContent=model.domain;
     el('modelFeedback').textContent=model.feedback;
-    el('modelLock').hidden=!locked;
-    el('modelInactive').hidden=locked || button.closest('.model-option').querySelector('input').checked;
-    el('modelSave').hidden=locked;
-    el('modelCancel').textContent=locked?'关闭':'取消';
+    const lock=el('modelLock');
+    lock.hidden=!this.readOnly && !context.state;
+    const name=model.options.find(o=>o.id===settings.model).label;
+    lock.textContent=this.readOnly?'维护舱对接期间仅可查看模型，请先退出对接试验。':
+      '本轮使用「'+name+'」。更换模型或参数需要复位，确认前保留当前进度。';
+    el('modelInactive').hidden=workspace || button.closest('.model-option').querySelector('input').checked;
+    el('modelSave').hidden=this.readOnly;
+    el('modelCancel').textContent=this.readOnly?'关闭':'取消';
     this.choice.replaceChildren(...model.options.map(o=>new Option(o.label,o.id)));
-    this.choice.disabled=locked;
+    this.choice.disabled=this.readOnly;
     this.showChoice(settings.model,settings);
     this.dialog.showModal();
     this.dialog.querySelector('.model-body').scrollTop=0;
     this.update(context.state);
-    (locked?el('modelClose'):this.choice).focus({preventScroll:true});
+    (this.readOnly?el('modelClose'):this.choice).focus({preventScroll:true});
   }
 
   showChoice(id,draft) {
@@ -151,7 +158,6 @@ export class ModelDialog {
     el('modelDescription').textContent=this.current.description;
     const fields=this.current.fields;
     el('modelDefaults').hidden=this.readOnly || !fields.length;
-    el('modelTelemetry').hidden=!(this.readOnly && this.id==='navigation' && id!=='ideal');
     this.error('');
     const defaults=modelDefaults(this.id,id);
     const container=el('modelParameters');
@@ -171,12 +177,29 @@ export class ModelDialog {
       input.step=field.step??'any';
       input.value=draft?.[field.key]??defaults[field.key];
       input.disabled=this.readOnly;
-      input.oninput=()=>this.error('');
+      input.oninput=()=>{this.error('');this.updateDraft();};
       label.append(caption,input);
       if(field.hint)label.append(make('small',field.hint));
       container.append(label);
       this.inputs.set(field.key,input);
     }
+    this.updateDraft();
+  }
+
+  changed() {
+    return this.current.id!==this.initial.model ||
+      this.current.fields.some(({key})=>this.inputs.get(key).valueAsNumber!==this.initial[key]);
+  }
+
+  updateDraft() {
+    const {state}=this.getContext(),changed=this.changed();
+    const save=el('modelSave');
+    save.textContent=!this.workspace?'保存配置':state && changed?'复位并应用…':'应用模型';
+    save.disabled=this.readOnly || (this.workspace && !changed);
+    // Readouts describe the active receiver. Don't attribute its echoes to
+    // a different draft or to parameters which haven't been applied yet.
+    el('modelTelemetry').hidden=!this.workspace || changed || this.id!=='navigation' || this.current.id!=='multipath';
+    this.update(state);
   }
 
   values() {
@@ -192,10 +215,11 @@ export class ModelDialog {
   commit() {
     if(!this.dialog.open || this.readOnly)return;
     const context=this.getContext();
-    if(context.locked || context.scene!==this.scene) {
+    if(context.busy || context.docking || context.loaded!==this.workspace || context.scene!==this.scene) {
       this.dialog.close();
       return;
     }
+    if(this.workspace && !this.changed())return;
     const settings={model:this.current.id};
     for(const field of this.current.fields) {
       const input=this.inputs.get(field.key);
@@ -208,7 +232,7 @@ export class ModelDialog {
       settings[field.key]=input.valueAsNumber;
     }
     try {
-      this.save(this.id,checkModel(this.id,settings));
+      if(!this.save(this.id,checkModel(this.id,settings)))return;
       this.refresh();
       this.dialog.close();
     } catch(error) {

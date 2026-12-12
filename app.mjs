@@ -7,7 +7,7 @@ import {YardView} from './view.mjs';
 import {createDemo, importScene, routePose} from './scene.mjs';
 import {createOccupancy} from './occupancy.mjs';
 import {SceneTree} from './scene-tree.mjs';
-import {resolveModels,checkModel} from './models.mjs';
+import {resolveModels} from './models.mjs';
 import {ModelDialog} from './model-dialog.mjs';
 import {ControlCards} from './control-cards.mjs';
 
@@ -28,11 +28,21 @@ const sceneModels=new Map();
 const models=new ModelDialog({
   getContext:()=>({
     scene:config??pendingScene,name:sceneList.selectedOptions[0]?.textContent??'',
-    models:config?.models??sceneModels.get(pendingSource),locked:!!config||loading||preparing,state:trialState
+    models:config?.models??sceneModels.get(pendingSource),loaded:!!config,
+    busy:loading||preparing,docking:!!dockState,state:trialState
   }),
   save(id,settings) {
-    if(config||loading||preparing||!pendingScene)throw Error('当前场景不可更改配置');
-    const selected=resolveModels({...sceneModels.get(pendingSource),[id]:checkModel(id,settings)});
+    if(loading||preparing||!pendingScene||dockState||(config && !selectedIds.includes(id)))
+      throw Error('当前场景不可更改配置');
+    const selected=resolveModels({...sceneModels.get(pendingSource),[id]:settings});
+    if(trial) {
+      if(!window.confirm('应用新模型需要复位，车辆将回到起点，本轮清洗进度、耗时和水电记录将被清除。确认复位并应用？'))return false;
+      clearTrial();
+      measure();
+    }
+    // The geometry, enabled controllers and camera stay loaded. Only a new
+    // trial may consume the new snapshot, never an in-progress CleaningTrial.
+    if(config)config={...config,models:selected};
     sceneModels.set(pendingSource,selected);
     // Only numeric controller settings for built-in scenes are persisted.
     // Imported configurations never leave the current tab.
@@ -40,6 +50,8 @@ const models=new ModelDialog({
       try {localStorage.setItem(modelKey(pendingSource),JSON.stringify(selected));}
       catch {sceneNotice('无法写入浏览器偏好，模型方案仅对本页有效。');}
     }
+    if(config){updateTrialPanel();updateDockPanel();}
+    return true;
   }
 });
 const cards=new ControlCards(el('controllerCards'),models,el('controllerTools'),()=>{
@@ -210,7 +222,7 @@ function updateSetup() {
   el('setupSummary').textContent=ids.length+' / '+el('interactionOptions').childElementCount+' 项';
   el('setupNote').textContent=!wasm?'正在读取仿真内核…':loading?'正在加载车辆…':preparing?'正在准备场景…':!pendingScene?'请选择可用的场景。':
     missing.length?'缺少输入的控制器将等待。'+missing.join('；'):
-    ids.length?'加载后，本场景使用所选控制器。':'本场景将仅展示几何模型。';
+    ids.length?'加载后锁定勾选项，待命时可通过卡片的「⋮」切换模型。':'本场景将仅展示几何模型。';
 }
 function updateTrialPanel() {
   const s=trialState,service=s?.service;

@@ -147,6 +147,16 @@ async function load(page,ids) {
   assert.deepEqual((await cardIds(page)).sort(),[...ids].sort(),'Active cards must exactly match the committed configuration');
   const tools=await page.$$eval(toolSelector,nodes=>nodes.map(node=>node.dataset.controller));
   assert.deepEqual(tools.sort(),[...ids].sort(),'Toolbar must exactly match enabled controllers');
+  assert.equal(await page.$('#controllerTools :is([data-model-for],select,[aria-haspopup="dialog"],button:not([data-controller]))'),
+    null,'The toolbar must only toggle cards, not offer separate model controls');
+  const labels=await page.$$eval(toolSelector,nodes=>nodes.map(button=>{
+    const id=button.dataset.controller;
+    const small=button.querySelector('small[data-model-name="'+id+'"]');
+    const summary=document.querySelector('#controllerCards [data-model-name="'+id+'"]');
+    return small?.dataset.model && small.dataset.model===summary?.dataset.model &&
+      small.textContent.trim() && small.textContent===summary.textContent ? id : null;
+  }));
+  assert.deepEqual(labels.sort(),[...ids].sort(),'Each tool must name its applied model');
   await checkController(page,null);
   for(const node of await page.$$(cardSelector)) {
     assert.ok(await node.$('[data-status]'));
@@ -405,7 +415,7 @@ async function exerciseViewport(page,responses) {
     await frames();
     await checkController(page,selected);
     const size=await layoutMetrics(page);
-    const issues=await page.evaluate((button,panel)=>{
+    const issues=await page.evaluate((button,panel,models)=>{
       const problems=[];
       const bounds=selector=>{
         const el=document.querySelector(selector),r=el.getBoundingClientRect();
@@ -415,6 +425,13 @@ async function exerciseViewport(page,responses) {
       };
       const view=bounds('#canvas canvas'),tools=bounds('#toolRail');
       if(tools.left<view.left+view.width*.60)problems.push('tools not on right');
+      for(const target of document.querySelectorAll(models)) {
+        const tag=target.querySelector('small'),r=tag.getBoundingClientRect();
+        if(!r.width || !r.height || r.left<tools.left-1 || r.right>tools.right+1 ||
+          r.top<tools.top-1 || r.bottom>tools.bottom+1 || tag.scrollWidth>tag.clientWidth+1 ||
+          tag.scrollHeight>tag.clientHeight+1 || !target.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)))
+          problems.push(target.dataset.controller+' model label clipped or obscured');
+      }
       const play=document.querySelector('#trialRun').hidden?'#trialResume':'#trialRun';
       for(const selector of [button,'#exitScene','#trialRate','#trialReset',play]) {
         const r=bounds(selector);
@@ -428,7 +445,7 @@ async function exerciseViewport(page,responses) {
         if(r.right>tools.left+1)problems.push('card covers toolbar');
       }
       return problems;
-    },tool(selected??'navigation'),selected?card(selected):null);
+    },tool(selected??'navigation'),selected?card(selected):null,toolSelector);
     assert.deepEqual(issues,[],JSON.stringify({size,selected,issues}));
     return size;
   };
@@ -439,6 +456,37 @@ async function exerciseViewport(page,responses) {
   await load(page,ids);
   await verifyLocked(page,ids);
   await page.evaluate(()=>document.fonts.ready);
+  const canvas=await page.$('#canvas canvas');
+  const checkNavigation=async model=>{
+    assert.ok(await canvas.evaluate(el=>el===document.querySelector('#canvas canvas')),'Changing model reloaded WebGL');
+    const expected=model==='ideal'?'理想定位':'RTK 镜面多径';
+    for(const parent of [tool('navigation'),card('navigation')]) {
+      const current=await page.$eval(parent+' [data-model-name="navigation"]',el=>[el.dataset.model,el.textContent.trim()]);
+      assert.deepEqual(current,[model,expected]);
+    }
+  };
+  const toggleByLabel=async selected=>{
+    await page.click(tool('navigation')+' small[data-model-name="navigation"]');
+    assert.equal(await visible(page,'#modelDialog'),false,'Model labels must only toggle the card');
+    await checkController(page,selected);
+  };
+  const editNavigation=async (from,to,started)=>{
+    await showController(page,'navigation');
+    await page.click(card('navigation')+' button[data-model-for="navigation"]');
+    await page.waitForSelector('#modelDialog[open]',{visible:true});
+    assert.equal(await visible(page,'#modelLock'),started);
+    assert.deepEqual(await page.$eval('#modelChoice',el=>[el.disabled,el.value]),[false,from]);
+    await page.select('#modelChoice',to);
+    await checkNavigation(from);
+  };
+  await toggleByLabel('navigation');
+  await editNavigation('ideal','multipath',false);
+  assert.equal(await page.$eval('#modelDialog [data-parameter="amplitude"]',el=>el.disabled),false);
+  if(process.env.SELECTOR_SCREENSHOT)await page.screenshot({path:process.env.SELECTOR_SCREENSHOT});
+  await page.click('#modelSave');
+  await page.waitForSelector('#modelDialog',{hidden:true});
+  await checkNavigation('multipath');
+  await toggleByLabel(null);
   const desktop=await fit(null);
   if(process.env.VIEWPORT_SCREENSHOT)await page.screenshot({path:process.env.VIEWPORT_SCREENSHOT});
   for(const id of ids)await showController(page,id);
@@ -453,6 +501,9 @@ async function exerciseViewport(page,responses) {
   const advance=t=>page.waitForFunction(time=>parseFloat(document.querySelector('#trialTime').textContent)>time,{},t);
   await advance(1);
   await fit('navigation');
+  const echoRow=card('navigation')+' [data-metric="echoes"]';
+  assert.ok(await visible(page,echoRow));
+  assert.match(await page.$eval(echoRow,el=>el.textContent),/\d/);
   const start=await clock();
   await showController(page,'telescope');
   await advance(Math.max(12,start));
@@ -462,13 +513,18 @@ async function exerciseViewport(page,responses) {
   if(process.env.VIEWPORT_CARD_SCREENSHOT)await page.screenshot({path:process.env.VIEWPORT_CARD_SCREENSHOT});
   await page.click(card('telescope')+' [data-model-for="telescope"]');
   await page.waitForSelector('#modelDialog[open]',{visible:true});
-  assert.ok(await page.$eval('#modelChoice',el=>el.disabled));
+  assert.ok(await visible(page,'#modelLock'));
+  assert.equal(await page.$eval('#modelChoice',el=>el.disabled),false);
   await page.keyboard.press('Escape');
   await page.waitForSelector('#modelDialog',{hidden:true});
   await checkController(page,'telescope');
   await page.keyboard.press('Escape');
   await checkController(page,null);
   assert.equal(await page.evaluate(()=>document.activeElement.dataset.controller),'telescope');
+  assert.equal(await clock(),paused);
+  await editNavigation('multipath','ideal',true);
+  await page.click('#modelCancel');
+  await checkNavigation('multipath');
   assert.equal(await clock(),paused);
   await page.click('#trialResume');
   await advance(paused);
@@ -503,6 +559,31 @@ async function exerciseViewport(page,responses) {
     await checkController(page,null);
     layouts.push(collapsed);
   }
+  const beforeReset=await clock();
+  await editNavigation('multipath','ideal',true);
+  for(const accept of [false,true]) {
+    let kind;
+    const respond=dialog=>{
+      kind=dialog.type();
+      return accept?dialog.accept():dialog.dismiss();
+    };
+    page.once('dialog',respond);
+    // A synchronous click returns after the native confirmation was answered.
+    try {await page.$eval('#modelSave',button=>button.click());}
+    finally {page.off('dialog',respond);}
+    assert.equal(kind,'confirm','A started trial requires explicit reset confirmation');
+    if(!accept) {
+      assert.ok(await visible(page,'#modelDialog'));
+      await checkNavigation('multipath');
+      assert.equal(await clock(),beforeReset);
+    }
+  }
+  await page.waitForSelector('#modelDialog',{hidden:true});
+  await checkNavigation('ideal');
+  assert.equal(await clock(),0);
+  assert.ok(await visible(page,'#trialRun'));
+  await showController(page,'navigation');
+  assert.equal(await visible(page,echoRow),false);
   await unload(page);
   const subset=['navigation','ground'];
   await choose(page,subset);
@@ -531,13 +612,13 @@ async function exerciseEcho(page,responses) {
     const state=await page.$eval(choice,el=>({
       value:el.value,models:Array.from(el.options,o=>o.value),disabled:el.disabled
     }));
-    assert.equal(state.disabled,loaded);
+    assert.equal(state.disabled,false);
     assert.ok(state.models.length>=2,id+' must offer a model comparison');
     assert.equal(state.value,await selected(id,loaded));
     assert.ok(await page.evaluate(()=>['modelTitle','modelScene','modelSensor','modelDomain','modelFeedback']
       .every(key=>document.getElementById(key).textContent.trim())),id+' lacks sensor, domain or feedback details');
-    assert.equal(await visible(page,'#modelSave'),!loaded);
-    assert.equal(await visible(page,'#modelLock'),loaded);
+    assert.ok(await visible(page,'#modelSave'));
+    assert.equal(await visible(page,'#modelLock'),loaded && await visible(page,'#trialLive'));
     return state;
   };
   const close=async(save=false)=>{
@@ -620,7 +701,7 @@ async function exerciseEcho(page,responses) {
   if(process.env.ECHO_CARDS_SCREENSHOT)await page.screenshot({path:process.env.ECHO_CARDS_SCREENSHOT});
   assert.equal((await open('navigation',true)).value,'multipath');
   assert.equal(await page.$eval(amp,el=>el.valueAsNumber),.55);
-  assert.ok(await page.$$eval('#modelDialog input[data-parameter]',els=>els.every(el=>el.disabled)));
+  assert.ok(await page.$$eval('#modelDialog input[data-parameter]',els=>els.length && els.every(el=>!el.disabled)));
   assert.ok(await visible(page,'#modelTelemetry'));
   const observation=key=>page.$eval('#modelTelemetry [data-observation="'+key+'"]',el=>el.textContent);
   const epochs=await observation('echoEpochs');

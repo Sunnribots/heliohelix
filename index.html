@@ -44,7 +44,7 @@
           </select>
           <p id="facingNote" role="status"></p>
         </div>
-        <fieldset><legend>参与每步推演的交互 <span class="model-hint">点击右侧三点配置模型，加载后锁定</span></legend><div id="interactionOptions"></div></fieldset>
+        <fieldset><legend>参与每步推演的交互 <span class="model-hint">点击右侧三点配置模型，加载后锁定勾选项</span></legend><div id="interactionOptions"></div></fieldset>
         <div class="setup-actions"><button id="loadVehicle" class="primary" disabled>加载车辆配置</button><span id="setupNote">正在读取仿真内核…</span></div>
       </div>
     </details>
@@ -131,7 +131,7 @@
       <button type="button" id="modelClose" class="close" aria-label="关闭模型配置">×</button>
     </header>
     <div class="model-body">
-      <p id="modelLock" hidden>本次推演已锁定。若需修改，请结束场景，在加载车辆前重新配置。</p>
+      <p id="modelLock" hidden></p>
       <dl class="model-loop">
         <div><dt>传感输入</dt><dd id="modelSensor"></dd></div>
         <div><dt>感知域</dt><dd id="modelDomain"></dd></div>

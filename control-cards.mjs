@@ -111,7 +111,7 @@ const tools={
   service:['水电补给','M8 3C6 7 2 11 2 15a6 6 0 0 0 11 3M16 4l-5 8h5l-1 8 7-11h-6z']
 };
 
-function controllerTool(spec) {
+function controllerTool(spec,models) {
   const button=element('button'),[name,path]=tools[spec.id];
   button.type='button';
   button.className='viewport-tool';
@@ -121,7 +121,12 @@ function controllerTool(spec) {
   button.setAttribute('aria-expanded','false');
   button.setAttribute('aria-controls','controller-'+spec.id);
   button.innerHTML='<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+path+'"/></svg>';
-  button.append(element('span',name));
+  const model=element('small');
+  model.id='tool-model-'+spec.id;
+  model.dataset.modelName=spec.id;
+  models.describe(model,spec.id);
+  button.setAttribute('aria-describedby',model.id);
+  button.append(element('span',name),model);
   return button;
 }
 
@@ -162,7 +167,7 @@ export class ControlCards {
     for(const spec of specs) {
       const article=element('article'), header=element('header'), status=element('span','待命');
       article.className='controller-card'; article.dataset.module=spec.id;
-      const tool=controllerTool(spec);
+      const tool=controllerTool(spec,this.models);
       this.rail.append(tool);
       article.id='controller-'+spec.id;
       article.hidden=true;
@@ -171,22 +176,20 @@ export class ControlCards {
       header.append(element('h3',spec.label),status);
       const list=element('dl');
       const metrics=[...definitions[spec.id]];
-      if(this.models) {
-        header.append(this.models.button(spec,true));
-        article.append(header,this.models.summary(spec));
-        if(spec.id==='navigation' && this.models.settings(spec.id).model!=='ideal')metrics.push(...rtkFields);
-      } else article.append(header);
+      header.append(this.models.button(spec,true));
+      article.append(header,this.models.summary(spec));
+      if(spec.id==='navigation')metrics.push(...rtkFields);
       const close=element('button','×');
       close.className='close';
       close.type='button';
       close.setAttribute('aria-label','关闭交互卡片');
       close.onclick=()=>this.close(true);
       header.append(close);
-      const fields=metrics.map(([key,label,read])=>{
+      const fields=metrics.map(([key,label,read],index)=>{
         const row=element('div'), value=element('dd');
         value.dataset.metric=key;
         row.append(element('dt',label),value); list.append(row);
-        return {value,read};
+        return {value,read,rtkOnly:index>=definitions[spec.id].length};
       });
       const footer=element('footer'), count=element('output','0');
       count.dataset.count='';
@@ -199,7 +202,8 @@ export class ControlCards {
   }
   update(context) {
     const {state,running,docking}=context;
-    this.models?.update(state);
+    this.models.update(state);
+    const useRtk=context.config.models.navigation.model==='multipath';
     for(const {spec,fields,status,count,missing} of this.cards) {
       const iterations=state?.counts[spec.id]??0;
       let label='待命';
@@ -210,7 +214,11 @@ export class ControlCards {
       else if(state) label='运行中';
       if(status.textContent!==label)status.textContent=label;
       count.textContent=String(iterations);
-      for(const {value,read} of fields) {
+      for(const {value,read,rtkOnly} of fields) {
+        if(rtkOnly) {
+          value.parentElement.hidden=!useRtk;
+          if(!useRtk)continue;
+        }
         const next=read(context);
         if(value.textContent!==next) value.textContent=next;
       }
