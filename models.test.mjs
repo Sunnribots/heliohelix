@@ -32,13 +32,13 @@ test('每项控制器都有可验证的方案，场景只读快照与原始配�
   const off=new CleaningTrial(saved,[]);
   assert.equal(off.needsNearbyMirrors,false);
   assert.equal(off.step(.1).rtk,null);
-  assert.equal(new CleaningTrial(scene,['navigation']).step(.1).rtk,null);
+  assert.ok(new CleaningTrial(scene,['navigation']).step(.1).rtk.usable);
 });
 
 test('仅开大闭环也采样邻近镜面，观测改变循迹指令，不把定位误差当成真值位移',()=>{
   const scene=createDemo(),origin=routePose(scene.route,0);
   const near=[...new Engine(scene).near(origin.x,origin.y).values()];
-  const model=start(scene,{navigation}),base=new CleaningTrial(scene,['navigation']);
+  const model=start(scene,{navigation}),base=start(scene,{navigation:{model:'ideal'}});
   assert.ok(model.needsNearbyMirrors);
   const r=model.step(.1,near),ideal=base.step(.1,near);
   assert.ok(r.rtk.echoes>0 && r.rtk.errorM>0 && r.rtk.usable);

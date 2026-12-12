@@ -62,13 +62,20 @@ const definitions = {
   ],
   nextMirror: [
     ['target','目标镜面',({state})=>state?.targetId??'—'],
-    ['completed','已洗镜面',({state})=>(state?.completedIds.length??0)+' 面']
+    ['estimated','控制器判完',({state})=>(state?.estimatedIds?.length??0)+' 面'],
+    ['completed','实刷完整覆盖',({state})=>(state?.completedIds.length??0)+' 面']
   ],
   bow: [
     ['contact','双弓触碰',({state})=>state?.bowHit??(state?'未触发':'—')]
   ],
   currentMirror: [
-    ['observed','观测镜号',({state})=>state?.observedId??'—']
+    ['observed','观测镜号',({state})=>state?.observedId??'—'],
+    ['workSensor','测距来源',({state,config})=>config.sensors.find(s=>s.id===state?.workSensorId)?.label??'—'],
+    ['workSamples','拟合回波',({state})=>(state?.workSamples??0)+' 点'],
+    ['currentPermit','近距许可',({state})=>{
+      const target=state?.targetId??state?.observedId;
+      return target==null?'—':state.observedId===target?'有效':'未获准';
+    }]
   ],
   ground: [
     ['surface','路面模型',({config})=>!config.terrain?'默认平地':config.terrain.kind==='height-grid'?'导入网格':'模拟砂土'],
@@ -93,7 +100,8 @@ const definitions = {
     ['mode','作业侧位',({state,arm})=>modes[state?.armMode??arm?.mode]??'—']
   ],
   armParallel: [
-    ['gap','刷面净间隙',({state})=>mm(state?.gapM)],
+    ['measuredGap','测得间隙',({state})=>errorMm(state?.measuredGapM)],
+    ['gap','物理间隙真值',({state})=>errorMm(state?.gapM)],
     ['contact','接触保持',({state})=>Number.isFinite(state?.contactHeldS)?state.contactHeldS.toFixed(1)+' s':'—']
   ],
   brushParallel: [
@@ -105,6 +113,10 @@ const definitions = {
 
 const errorMm=n=>Number.isFinite(n)?(1000*n).toFixed(1)+' mm':'—';
 const cornerFields=[
+  ['lighting','背景光损失',({config})=>{
+    const lighting=config.lighting;
+    return !lighting?'—':lighting.period==='day'?'白昼 · '+lighting.dayLossDb+' dB':'夜间 · 0 dB';
+  },'lidar'],
   ['echoMirror','回波镜号',({state})=>state?.cornerEcho?.mirrorId??'—'],
   ['cornerCount','有效角点 / 门限',({state,config})=>(state?.cornerEcho?.corners??0)+' / '+config.models.nextMirror.minCorners],
   ['cornerFaces','正 / 背 / 侧回波',({state})=>{
@@ -112,7 +124,11 @@ const cornerFields=[
     return e?[e.front,e.back,e.side].join(' / ')+' 条':'—';
   },'lidar'],
   ['cornerOmni','全向反射回波',({state})=>(state?.cornerEcho?.omni??0)+' 条','mmwave'],
-  ['cornerRange','最近角标距离',({state})=>metres(state?.cornerEcho?.rangeM)],
+  ['cornerRange','最近角标距离',({state})=>metres(state?.cornerEcho?.rangeM,3)],
+  ['cornerFit','估算方位 / 倾角',({state})=>{
+    const e=state?.cornerEcho;
+    return !e?.echoes?'—':e.estimate?degrees(e.estimate.azimuth)+' / '+degrees(e.estimate.tilt):'解算条件不足';
+  }],
   ['cornerLateral','镜面横距',({state})=>metres(state?.cornerEcho?.lateralM,3)],
   ['lockAhead','锁定时前向距离',({state})=>metres(state?.cornerLock?.aheadM)],
   ['lockSide','锁定时侧贴回波',({state})=>state?.cornerLock?state.cornerLock.side+' 条':'—','lidar']

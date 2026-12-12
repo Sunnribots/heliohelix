@@ -21,19 +21,21 @@ export class SignalHistory {
     this.revision++;
   }
 
-  record(time,pass,pose,near,echoes,sensorMask,targetId=null) {
+  record(time,pass,pose,near,echoes,sensorMask,targetId=null,observedId) {
     const last=this.samples.at(-1);
     const echo=targetId==null?null:echoes?.find(row=>row.mirrorId===targetId);
+    const currentPermit=observedId===undefined || targetId==null?null:observedId===targetId;
     // Retain the exact tick of a new lock, loss or reacquisition, including
-    // brief outages between the normal half-second samples.
+    // brief side sensor outages between the normal half-second samples.
     if(last && !last.gap && last.pass===pass && last.targetId===targetId &&
+       last.currentPermit===currentPermit &&
        (last.lateralM!=null)===(echo?.lateralM!=null) && time-last.time<.5-1e-8)return;
     // Both offsets refer to the very same acquisition pose, even on a tick
     // where the vehicle moves or switches to the next target after washing.
     const mirror=targetId==null?null:near.find(m=>m.id===targetId);
     const trueLateralM=mirror?(pose.x-mirror.x)*Math.cos(mirror.azimuth)+
       (pose.y-mirror.y)*Math.sin(mirror.azimuth):null;
-    this.append({time,pass,trueLateralM,lateralM:echo?.lateralM??null,
+    this.append({time,pass,observedId:observedId??null,currentPermit,trueLateralM,lateralM:echo?.lateralM??null,
       ...this.sampler.sample(pose,near,echoes,sensorMask,targetId)});
   }
 
@@ -43,13 +45,17 @@ export class SignalHistory {
     const row=this.samples.at(-1);
     if(!row || row.gap || row.time!==trial.elapsedS || row.pass!==trial.pass)return;
     const arm=trial.enabled.has('telescope') && trial.scene.vehicle.arm;
-    const valid=arm && trial.targetGapM!=null && trial.gap!=null && trial.current===row.targetId;
+    const valid=arm && trial.targetGapM!=null && trial.gap!=null && trial.current!=null && trial.current===row.targetId;
+    const measured=valid && Number.isFinite(trial.measuredGapM);
     Object.assign(row,{
+      lighting:trial.lighting,
       armMotionPhase:arm?trial.armMotionPhase:null,
       armTargetExtensionM:arm?trial.armTargetExtensionM:null,
       armExtensionM:arm?trial.armExtensionM:null,
       targetGapM:valid?trial.targetGapM:null,gapM:valid?trial.gap:null,
       gapErrorMm:valid?(trial.gap-trial.targetGapM)*1000:null,
+      measuredGapM:measured?trial.measuredGapM:null,
+      measuredGapErrorMm:measured?(trial.measuredGapM-trial.targetGapM)*1000:null,
       parallelErrorRad:valid?trial.angle:null
     });
   }

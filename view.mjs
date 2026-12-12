@@ -168,6 +168,26 @@ function frontBows(body,p) {
   }
 }
 
+// Rendering only. Parent both ends of each beam to the cab so the lights
+// follow steering and terrain without per-frame targets or shadow passes.
+function nightLamps(body, p) {
+  p.lamp.emissive.setHex(0xffedc6);
+  p.tail.emissive.setHex(0xbb2215);
+  function beam(origin, aim, color, intensity, distance, angle) {
+    const light=new THREE.SpotLight(color,intensity,distance,angle,.68,2);
+    light.position.copy(origin);
+    light.target.position.copy(aim);
+    body.add(light,light.target);
+  }
+  // Merge the two forward lamps into one pool of light on the track.
+  beam(V(4.5,0,1.26),V(12,0,0),0xffe1b0,170,19,.46);
+  for(const side of [-1,1]) {
+    const x=CAB_REAR_X+.19;
+    box(body,p.lamp,.26,.04,.065,x,side*1.19,3.395);
+    beam(V(x,side*1.23,3.395),V(1,side*4.2,1.65),0xfff2d9,36,8,1.05);
+  }
+}
+
 export function chassis(config, shadow) {
   const assembly=new THREE.Group(), body=new THREE.Group();
   assembly.add(body);
@@ -180,6 +200,7 @@ export function chassis(config, shadow) {
     tail:material(0xb73430,.15),pack:material(0x33434a,.40),inset:material(0x162327,.15)
   };
   p.glass.side=THREE.DoubleSide;
+  if(config.lighting?.period==='night')nightLamps(body,p);
   contactShadow(body,shadow,10.9,3.70);
   // Longitudinal frame members and crossmembers remain visible between the battery boxes.
   for(const y of [-.53,.53]) box(body,p.frame,8.99,.18,.41,-.11,y,1.00);
@@ -693,7 +714,8 @@ function fieldRoads(config) {
   if(links.length) {
     const surface=new THREE.BufferGeometry();
     surface.setAttribute('position',new THREE.Float32BufferAttribute(links,3));
-    mesh(group,surface,new THREE.MeshBasicMaterial({color:0xb3a589,transparent:true,opacity:.5,depthWrite:false}));
+    const color=config.lighting?.period==='night'?0x42556a:0xb3a589;
+    mesh(group,surface,new THREE.MeshBasicMaterial({color,transparent:true,opacity:.5,depthWrite:false}));
   }
   layers.forEach((points,i)=>{
     if(!points.length)return;
@@ -848,23 +870,26 @@ export class YardView {
     this.container=container;
     this.config=config;
     this.scene=new THREE.Scene();
-    this.scene.background=new THREE.Color(0xd5e2e4);
-    this.scene.fog=new THREE.FogExp2(0xd5e2e4,.005);
+    const night=config.lighting?.period==='night';
+    const sky=night?0x152641:0xd5e2e4;
+    this.scene.background=new THREE.Color(sky);
+    this.scene.fog=new THREE.FogExp2(sky,night ? .007 : .005);
     this.camera=new THREE.PerspectiveCamera(41,1,.12,3500);
     this.camera.up.copy(Z);
     this.renderer=new THREE.WebGLRenderer({antialias:true,alpha:false,powerPreference:'high-performance'});
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1,1.75));
     this.renderer.outputColorSpace=THREE.SRGBColorSpace;
-    this.renderer.setClearColor(0xd5e2e4);
+    this.renderer.setClearColor(sky);
     const canvas=this.renderer.domElement;
     canvas.style.cssText='display:block;width:100%;height:100%;touch-action:none;cursor:grab;';
     canvas.setAttribute('aria-label','厂内三维场景，可拖动旋转、滚轮缩放，按住 Shift 拖动平移');
     container.append(canvas);
-    const light=new THREE.DirectionalLight(0xfff3d6,2.0);
+    const light=new THREE.DirectionalLight(night?0x9dc4ff:0xfff3d6,night ? .60 : 2.0);
     light.position.set(-30,-45,65);
-    const skylight=new THREE.HemisphereLight(0xeaf5ff,0x9daba5,2.05);
+    const skylight=night ? new THREE.HemisphereLight(0x92b6f2,0x536480,.72)
+      : new THREE.HemisphereLight(0xeaf5ff,0x9daba5,2.05);
     skylight.position.set(0,0,1);
-    const fill=new THREE.DirectionalLight(0xd9edff,1.05);
+    const fill=new THREE.DirectionalLight(night?0xaacfff:0xd9edff,night ? .30 : 1.05);
     fill.position.set(25,12,24);
     this.scene.add(light,skylight,fill);
     this.route=config.route;
@@ -908,7 +933,7 @@ export class YardView {
       face:material(0x759caa,.20,.37),frame:material(0x66797a,.42),foot:material(0x9b9c91),
       edge:new THREE.MeshBasicMaterial({color:0x72e1ec}),direction:new THREE.MeshBasicMaterial({color:0x186f7e}),
       brace:new THREE.LineBasicMaterial({color:0x364d50}),
-      joint:new THREE.LineBasicMaterial({color:0xbacdd0}), post,unitCube:new THREE.BoxGeometry(1,1,1)
+      joint:new THREE.LineBasicMaterial({color:night?0x6f8a9b:0xbacdd0}), post,unitCube:new THREE.BoxGeometry(1,1,1)
     };
     this.sharedMirrorAssets=new Set(Object.values(this.mirrorAssets));
     this.voxelGeo=new THREE.BoxGeometry(1,1,1);

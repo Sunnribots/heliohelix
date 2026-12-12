@@ -64,11 +64,10 @@ main {max-width: 1850px; margin: auto; padding: 16px clamp(12px,2.15vw,38px) 24p
 .setup summary {padding: 13px 18px; font-size: 15px; font-weight: 650}
 .setup summary span {margin-left: 8px; color: var(--muted); font-size: 12px; font-weight: 400}
 .setup-body {padding: 0 18px 18px}
-#scene,#mirrorFacing,#departureMode {max-width:100%}
-#facingRow,#departureRow {display:flex; align-items:center; flex-wrap:wrap; gap:7px 12px; margin-top:10px}
-#facingRow label,#departureRow label {font-size:13px; font-weight:600}
-#facingNote,#departureNote {flex:1 1 320px}
-#departureNote {font-variant-numeric:tabular-nums}
+#scene,#mirrorFacing,#period,#departureMode {max-width:100%}
+#facingRow,#periodRow,#departureRow {display:flex; align-items:center; flex-wrap:wrap; gap:7px 12px; margin-top:10px}
+#facingRow label,#periodRow label,#departureRow label {font-size:13px; font-weight:600}
+#facingNote,#periodNote,#departureNote {flex:1 1 320px;font-variant-numeric:tabular-nums}
 #facingNote[data-blocked="true"] {color:#864818}
 .setup fieldset {margin: 14px 0; border: 0; padding: 0}
 .setup legend {font-size: 13px; font-weight: 600; padding: 0; margin-bottom: 7px}
@@ -100,6 +99,8 @@ main:has(#workbench:not([hidden])) {max-width:none;flex:1;padding:0}
 #sceneInfo summary {display:flex;align-items:center;gap:7px;font-size:13px;color:#e0ebe4;line-height:1.7}
 #sceneInfo summary::-webkit-details-marker {display:none}
 #sceneLabel {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#periodLabel {flex:none;color:#ffdc8d;font-size:12px}
+#periodLabel[data-period="night"] {color:#b7d7ff}
 #sceneInfo svg {flex:none;color:#b1c9bc}
 #sceneInfo[open] svg {transform:rotate(180deg)}
 #sceneInfo>div {position:absolute;top:calc(100% + 7px);left:12px;width:min(430px,calc(100% - 24px));font-size:13px;line-height:1.7;

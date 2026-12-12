@@ -72,7 +72,7 @@ test('50 m 内按镜心加载、去重并复用，越界卸载不改变历史帧
 });
 
 test('多传感器融合按角点去重，未达确认数时有信号但未解算，无回波质量为空',()=>{
-  const receivers=[front,{...front,id:'B'}],near=[{...mirror,azimuth:Math.PI/2}];
+  const receivers=[front,{...front,id:'B'}],near=[{...mirror,azimuth:Math.PI/2,tilt:1.2}];
   const edges={...lidar,frontMm:0,backMm:0};
   const {frame}=sample(edges,near,receivers);
   assert.equal(frame.sensors.length,2);

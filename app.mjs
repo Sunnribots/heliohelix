@@ -8,7 +8,7 @@ import {YardView} from './view.mjs';
 import {createDemo, importScene, routePose} from './scene.mjs';
 import {createOccupancy} from './occupancy.mjs';
 import {SceneTree} from './scene-tree.mjs';
-import {resolveModels} from './models.mjs';
+import {resolveLighting,resolveModels} from './models.mjs';
 import {ModelDialog} from './model-dialog.mjs';
 import {ControlCards} from './control-cards.mjs';
 import {SignalHistory} from './signal-history.mjs';
@@ -31,13 +31,14 @@ const sceneModels=new Map();
 const models=new ModelDialog({
   getContext:()=>({
     scene:config??pendingScene,name:sceneList.selectedOptions[0]?.textContent??'',
-    models:config?.models??sceneModels.get(pendingSource),loaded:!!config,
+    models:config?.models??sceneModels.get(pendingSource)?.selected,loaded:!!config,
     busy:loading||preparing,docking:!!dockState,state:trialState
   }),
   save(id,settings) {
     if(loading||preparing||!pendingScene||dockState||(config && !selectedIds.includes(id)))
       throw Error('当前场景不可更改配置');
-    const selected=resolveModels({...sceneModels.get(pendingSource),[id]:settings});
+    const choices={...sceneModels.get(pendingSource).choices,[id]:settings};
+    const selected=resolveModels({...pendingScene.models,...choices});
     if(trial) {
       if(!window.confirm('应用新模型需要复位，车辆将回到起点，清洗进度、耗时、水电和信号记录将被清除。确认复位并应用？'))return false;
       clearTrial();
@@ -49,13 +50,8 @@ const models=new ModelDialog({
       config={...config,models:selected};
       if(id==='nextMirror')view.setCornerModel(selected.nextMirror);
     }
-    sceneModels.set(pendingSource,selected);
-    // Only numeric controller settings for built-in scenes are persisted.
-    // Imported configurations never leave the current tab.
-    if(!importedFiles.has(pendingSource)) {
-      try {localStorage.setItem(modelKey(pendingSource),JSON.stringify(selected));}
-      catch {sceneNotice('无法写入浏览器偏好，模型方案仅对本页有效。');}
-    }
+    sceneModels.set(pendingSource,{choices,selected});
+    if(!importedFiles.has(pendingSource))saveModels(pendingSource,choices);
     if(config){updateTrialPanel();updateDockPanel();}
     return true;
   }
@@ -109,6 +105,7 @@ sceneInfo.addEventListener('keydown',e=>{
 const viewFlags=['showCells','showFrustums','onlyOverlap','showRadius','showRoads','showFacing'];
 const sceneRecipes=new Map();
 const sceneFacings=new Map();
+const scenePeriods=new Map();
 const sceneList=el('scene');
 const builtins=[...sceneList.options];
 const removed=new Set();
@@ -116,17 +113,38 @@ const removed=new Set();
 // be saved in browser preferences, never a project snapshot or a file name.
 const importedFiles=new Map();
 const deletionKey=id=>'heliohelix.'+document.body.dataset.edition+'.removed.'+id;
-const modelKey=source=>'heliohelix.'+document.body.dataset.edition+'.models.v1.'+source;
+const modelKey=(source,version=2)=>'heliohelix.'+document.body.dataset.edition+'.models.v'+version+'.'+source;
+function saveModels(source,choices) {
+  // Store only deliberate overrides so changing one model never pins every default.
+  try {
+    localStorage.setItem(modelKey(source),JSON.stringify(choices));
+    localStorage.removeItem(modelKey(source,1));
+  } catch {sceneNotice('无法写入浏览器偏好，模型方案仅对本页有效。');}
+}
 function loadModels(source,scene,imported) {
   if(sceneModels.has(source))return;
-  let saved;
+  let choices={};
   if(!imported) {
     try {
-      const stored=localStorage.getItem(modelKey(source));
-      if(stored)saved=resolveModels(JSON.parse(stored));
+      const current=localStorage.getItem(modelKey(source));
+      const stored=current??localStorage.getItem(modelKey(source,1));
+      if(stored) {
+        const saved=JSON.parse(stored);
+        resolveModels(saved);
+        if(current===null) {
+          // v1 expanded a single edit to a full snapshot. Its parameterless
+          // defaults cannot be distinguished from explicit comparison runs.
+          const defaults={navigation:'ideal',nextMirror:'instant',currentMirror:'all',
+            armParallel:'exact',brushParallel:'exact',bow:'contact',ground:'standard',telescope:'servo',service:'scene'};
+          for(const [id,model] of Object.entries(defaults))if(saved[id]?.model===model)delete saved[id];
+          sceneNotice('已沿用上次调整的参数。旧版默认项已更新，理想模型可在「⋮」中重新选择。');
+          saveModels(source,saved);
+        }
+        choices=saved;
+      }
     } catch {sceneNotice('无法读取上次的模型方案，已使用场景默认值。');}
   }
-  sceneModels.set(source,saved??resolveModels(scene.models));
+  sceneModels.set(source,{choices,selected:resolveModels({...scene.models,...choices})});
 }
 const recipeKey=source=>source==='factory-small'?'factory':source;
 const setupIntro='选择场景和交互后，加载清洗车辆。';
@@ -256,6 +274,20 @@ el('departureMode').onchange=event=>{
   if(!event.target.disabled && hasDepartureChoice())departureMode=event.target.value;
   updateSetup();
 };
+function selectedLighting() {
+  const period=scenePeriods.get(pendingSource)??pendingScene?.lighting?.period;
+  return resolveLighting({...pendingScene?.lighting,period});
+}
+function lightingNote({dayLossDb,lampKW}) {
+  return '示例参数 · 白昼背景光噪声折算为 '+dayLossDb+' dB 的激光回波损失。夜间作业灯功率 '+lampKW+' kW，启用水电消耗后计入用电。';
+}
+el('period').onchange=event=>{
+  if(!config && !loading && !preparing && pendingScene && ['day','night'].includes(event.target.value)) {
+    scenePeriods.set(pendingSource,event.target.value);
+    syncSceneUrl(pendingSource);
+  }
+  updateSetup();
+};
 function updateSetup() {
   const locked=!!config || loading;
   el('setupControls').hidden=!!config;
@@ -269,6 +301,10 @@ function updateSetup() {
   el('restoreScenes').disabled=locked || preparing;
   el('restoreScenes').textContent='恢复内置场景（'+removed.size+'）';
   el('mirrorFacing').disabled=locked || preparing || !facingDoc;
+  const lighting=config?.lighting??selectedLighting();
+  el('period').disabled=locked || preparing || !pendingScene;
+  el('period').value=lighting.period;
+  el('periodNote').textContent=lightingNote(lighting);
   models.setDisabled(locked||preparing||!pendingScene);
   el('loadVehicle').disabled=locked || !wasm || preparing || !pendingScene;
   const ids=picks();
@@ -649,7 +685,11 @@ async function activate(next,ids) {
   }
   el('source').textContent=config.name+' · '+v.wheels.length+'×'+driven+' · '+source;
   el('sceneLabel').textContent=sceneList.selectedOptions[0]?.textContent??config.name;
-  el('sceneDescription').textContent=el('source').textContent;
+  const periodName=config.lighting.period==='night'?'夜间':'白昼';
+  el('periodLabel').dataset.period=config.lighting.period;
+  el('periodLabel').textContent=periodName;
+  sceneInfo.querySelector('summary').setAttribute('aria-label',periodName+' · 当前场景与数据来源');
+  el('sceneDescription').textContent=el('source').textContent+' · '+periodName+'。'+lightingNote(config.lighting);
   sceneInfo.open=!!config.road?.previewOnly;
   measure(initialFrame);setPreset(config.fieldContext?'wash':'vehicle');updateTrialPanel();updateDockPanel();
   el('sceneTreeToggle').focus({preventScroll:true});
@@ -659,7 +699,7 @@ el('loadVehicle').onclick=async()=>{
   if(config || loading || !pendingScene || !wasm || preparing) return;
   loading=true;updateSetup();
   try {
-    await activate({...sceneForLoad(),models:sceneModels.get(pendingSource)},picks());
+    await activate({...sceneForLoad(),lighting:selectedLighting(),models:sceneModels.get(pendingSource).selected},picks());
   }
   catch(error){releaseScene();notify(error.message);}
   finally {loading=false;updateSetup();}
@@ -681,6 +721,8 @@ function syncSceneUrl(source) {
   else if(!publicDemo||source!=='factory'||url.searchParams.has('scene'))url.searchParams.set('scene',source);
   if(source && !importedFiles.has(source) && facingDoc)url.searchParams.set('facing',pendingScene.cleaningPose.facing);
   else url.searchParams.delete('facing');
+  if(source && !importedFiles.has(source) && scenePeriods.has(source))url.searchParams.set('period',scenePeriods.get(source));
+  else url.searchParams.delete('period');
   if(url.href!==location.href)history.replaceState(history.state,'',url);
 }
 function backToLane(scene) {
@@ -816,7 +858,7 @@ function saveRemoval(id,deleted) {
     sceneNotice('浏览器未能保存列表变更，本次操作仅在当前页面有效。');
   }
 }
-function selectRemaining(preferred,requestedFacing) {
+function selectRemaining(preferred,requestedFacing,requestedPeriod) {
   const available=[...sceneList.options].some(option=>option.value===preferred);
   pendingSource=available?preferred:(sceneList.options[0]?.value??'');
   sceneList.value=pendingSource;
@@ -825,6 +867,7 @@ function selectRemaining(preferred,requestedFacing) {
   el('facingRow').hidden=true;
   el('mirrorFit').textContent='';
   el('interactionOptions').replaceChildren();
+  if(pendingSource && ['day','night'].includes(requestedPeriod))scenePeriods.set(pendingSource,requestedPeriod);
   if(pendingSource)return prepareScene(pendingSource,null,available?requestedFacing:null);
   syncSceneUrl('');
   notify();
@@ -852,9 +895,13 @@ deleteDialog.onclose=()=>{
   }
   sceneList.remove(index);
   sceneFacings.delete(id);
+  scenePeriods.delete(id);
   if(id==='delingha-multi')departureMode='normal';
   sceneModels.delete(id);
-  try {localStorage.removeItem(modelKey(id));} catch {}
+  try {
+    localStorage.removeItem(modelKey(id));
+    localStorage.removeItem(modelKey(id,1));
+  } catch {}
   if(![...sceneList.options].some(o=>recipeKey(o.value)===recipeKey(id)))sceneRecipes.delete(recipeKey(id));
   const next=sceneList.options[index]??sceneList.options[index-1];
   syncSceneUrl('');
@@ -901,7 +948,7 @@ try {
   }
 } catch {} // Some embedded browsers disable local storage.
 if(removed.has(requested))sceneNotice('链接中的场景已从此浏览器删除。可点击「恢复内置场景」找回。');
-await selectRemaining(requested??defaultScene,params.get('facing'));
+await selectRemaining(requested??defaultScene,params.get('facing'),params.get('period'));
 try {
   const response=await fetch('./vendor/octomap.wasm');
   if(!response.ok) throw Error('三维内核加载失败（'+response.status+'）');

@@ -7,7 +7,8 @@ const path = require('node:path');
 const publicDemo=process.env.HELIOHELIX_PUBLIC==='1';
 const echoOnly=process.env.HELIOHELIX_ECHO==='1';
 const entryOnly=process.env.HELIOHELIX_ENTRY==='1';
-const cornerOnly=entryOnly || process.env.HELIOHELIX_CORNERS==='1';
+const lightOnly=process.env.HELIOHELIX_LIGHT==='1';
+const cornerOnly=lightOnly || entryOnly || process.env.HELIOHELIX_CORNERS==='1';
 // Keep the same layout but reduce software WebGL work for repeated ECS checks.
 const cornerScale=cornerOnly && !Object.keys(process.env).some(k=>k.endsWith('_SCREENSHOT')) ? .5:1;
 const viewportOnly=process.env.HELIOHELIX_VIEWPORT==='1';
@@ -65,9 +66,13 @@ async function inspectCanvas(page) {
     image.close();
     const rgba = context.getImageData(0,0,sample.width,sample.height).data;
     const buckets = new Set();
-    for (let i=0; i<rgba.length; i+=4) buckets.add(((rgba[i] >> 4) << 8) + ((rgba[i+1] >> 4) << 4) + (rgba[i+2] >> 4));
+    let luma=0;
+    for (let i=0; i<rgba.length; i+=4) {
+      buckets.add(((rgba[i] >> 4) << 8) + ((rgba[i+1] >> 4) << 4) + (rgba[i+2] >> 4));
+      luma+=.2126*rgba[i]+.7152*rgba[i+1]+.0722*rgba[i+2];
+    }
     const gl = document.querySelector('canvas').getContext('webgl2');
-    return {colorBuckets:buckets.size,renderer:gl && gl.getParameter(gl.RENDERER)};
+    return {colorBuckets:buckets.size,meanLuma:Math.round(luma/(rgba.length/4)),renderer:gl && gl.getParameter(gl.RENDERER)};
   },Buffer.from(bytes).toString('base64'));
   assert.ok(result.renderer,'WebGL2 context missing');
   assert.ok(result.colorBuckets >= 12,'Scene lacks geometry / colour variation: '+JSON.stringify(result));
@@ -83,7 +88,7 @@ async function main() {
     const args = chromium.args.filter(a => !['--single-process','--in-process-gpu','--disable-webgl','--disable-gpu'].includes(a));
     if (!args.some(a => a.startsWith('--use-angle='))) args.push('--use-gl=angle','--use-angle=swiftshader');
     args.push('--enable-webgl','--enable-unsafe-swiftshader');
-    browser = await puppeteer.launch({executablePath,args,headless:true,userDataDir:temp,protocolTimeout:960000});
+    browser = await puppeteer.launch({executablePath,args,headless:true,userDataDir:temp,protocolTimeout:lightOnly?90000:960000});
     const page = await browser.newPage();
     page.setDefaultTimeout(60000);
     const faults = [], failed = [];
@@ -92,12 +97,13 @@ async function main() {
     page.on('response',r => responses.set(new URL(r.url()).pathname,r.status()));
     page.on('requestfailed',r => {if (r.resourceType() !== 'image') failed.push(r.url()+': '+r.failure()?.errorText);});
     if (process.env.STAGE_DIR) await stageIntercept(page,process.env.STAGE_DIR);
-    await page.setViewport({width:viewportOnly||cornerOnly?1512:880,height:854,deviceScaleFactor:cornerScale});
+    await page.setViewport(lightOnly?{width:1120,height:740,deviceScaleFactor:.5}:
+      {width:viewportOnly||cornerOnly?1512:880,height:854,deviceScaleFactor:cornerScale});
     const start=new URL(base);
     if(!publicDemo)start.search=(echoOnly||viewportOnly||cornerOnly)?'?scene=delingha-multi&facing=tower':'?scene=factory';
     const response=await page.goto(start.href,{waitUntil:'domcontentloaded'});
     assert.equal(response.status(),200);
-    const result=entryOnly?await exerciseEntry(page):cornerOnly?await exerciseCorners(page,temp):viewportOnly?await exerciseViewport(page,responses):
+    const result=lightOnly?await exerciseLight(page,responses):entryOnly?await exerciseEntry(page):cornerOnly?await exerciseCorners(page,temp):viewportOnly?await exerciseViewport(page,responses):
       echoOnly?await exerciseEcho(page,responses):await exerciseConsole(page,temp,responses);
     assert.deepEqual(faults,[]);
     assert.deepEqual(failed,[]);
@@ -115,6 +121,13 @@ const tool=id=>toolSelector+'[data-controller="'+id+'"]';
 const card=id=>cardSelector+'[data-module="'+id+'"]';
 const visible=(page,selector)=>page.evaluate(sel=>Boolean(document.querySelector(sel)?.getClientRects().length),selector);
 const cardIds=page=>page.$$eval(cardSelector,nodes=>nodes.map(node=>node.dataset.module));
+const sensorDefaults={navigation:'multipath',nextMirror:'lidar',currentMirror:'gated',armParallel:'offset',brushParallel:'offset'};
+async function checkSensorDefaults(page,root='#interactionOptions') {
+  const models=await page.$$eval(root+' [data-model-name]',nodes=>Object.fromEntries(
+    nodes.map(node=>[node.dataset.modelName,node.dataset.model])));
+  for(const [id,model] of Object.entries(sensorDefaults))assert.equal(models[id],model,root+' '+id);
+  return models;
+}
 
 async function checkController(page,selected) {
   const expected=selected?[selected]:[];
@@ -174,7 +187,7 @@ async function load(page,ids) {
 
 // Synthetic change events exercise the activation guards independently of disabled form controls.
 async function verifyLocked(page,ids,provoke=false) {
-  for(const selector of ['#scene','#file','#interactionOptions input','#loadVehicle','#deleteScene','#restoreScenes']) {
+  for(const selector of ['#scene','#period','#file','#interactionOptions input','#loadVehicle','#deleteScene','#restoreScenes']) {
     assert.equal(await visible(page,selector),false,'Configuration leaked into the active scene: '+selector);
   }
   assert.equal(await visible(page,'#exitScene'),true);
@@ -484,6 +497,12 @@ async function exerciseViewport(page,responses) {
     await checkNavigation(from);
   };
   await toggleByLabel('navigation');
+  await checkSensorDefaults(page,'#controllerTools');
+  // The old ideal baseline is now an explicit opt-in comparison.
+  await editNavigation('multipath','ideal',false);
+  await page.click('#modelSave');
+  await page.waitForSelector('#modelDialog',{hidden:true});
+  await checkNavigation('ideal');
   await editNavigation('ideal','multipath',false);
   assert.equal(await page.$eval('#modelDialog [data-parameter="amplitude"]',el=>el.disabled),false);
   if(process.env.SELECTOR_SCREENSHOT)await page.screenshot({path:process.env.SELECTOR_SCREENSHOT});
@@ -598,6 +617,75 @@ async function exerciseViewport(page,responses) {
   await checkController(page,null);
   await unload(page);
   return {scene,tools:ids.length,subset,paused,layouts};
+}
+
+// HELIOHELIX_LIGHT=1 uses the same scene and first wash entry twice. The
+// fresh profile gives the day baseline, the night reload simulates an upgrade.
+async function exerciseLight(page,responses) {
+  const scene=publicDemo?'factory':'delingha-multi',ids=[...modules,'service'],results={};
+  for(const period of ['day','night']) {
+    const night=period==='night';
+    if(night) {
+      await unload(page);
+      await page.evaluate(source=>{
+        const prefix='heliohelix.'+document.body.dataset.edition+'.models.';
+        localStorage.removeItem(prefix+'v2.'+source);
+        localStorage.setItem(prefix+'v1.'+source,JSON.stringify({
+          navigation:{model:'ideal'},nextMirror:{model:'instant'},currentMirror:{model:'all'},
+          armParallel:{model:'exact'},brushParallel:{model:'exact'},bow:{model:'margin',marginMm:84},
+          ground:{model:'standard'},telescope:{model:'servo'},service:{model:'scene'}
+        }));
+      },scene);
+      await page.select('#period','night');
+      assert.equal(new URL(page.url()).searchParams.get('period'),'night');
+      assert.equal((await page.reload({waitUntil:'domcontentloaded'})).status(),200);
+    }
+    await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled);
+    assert.equal(await page.$eval('#scene',el=>el.value),scene);
+    assert.equal(responses.get(base.pathname+'delingha-multi.json'),publicDemo?undefined:200);
+    assert.deepEqual(await page.$eval('#period',el=>[el.value,el.disabled]),[period,false]);
+    let models=await checkSensorDefaults(page);
+    if(night) {
+      assert.equal(models.bow,'margin','Migration discarded a non-default sensor setting');
+      assert.deepEqual(await page.evaluate(source=>{
+        const prefix='heliohelix.'+document.body.dataset.edition+'.models.';
+        return [localStorage.getItem(prefix+'v1.'+source),JSON.parse(localStorage.getItem(prefix+'v2.'+source))];
+      },scene),[null,{bow:{model:'margin',marginMm:84}}]);
+      await page.click('#interactionOptions button[data-model-for="bow"]');
+      assert.equal(await page.$eval('#modelDialog [data-parameter="marginMm"]',el=>el.valueAsNumber),84);
+      // Compare the two periods with identical sensors and trigger margins.
+      await page.select('#modelChoice',results.day.models.bow);
+      await page.click('#modelSave');
+      await page.waitForSelector('#modelDialog',{hidden:true});
+      models=await checkSensorDefaults(page);
+      assert.deepEqual(models,results.day.models);
+    }
+    await choose(page,ids);
+    await load(page,ids);
+    assert.ok(await page.$eval('#period',el=>el.disabled));
+    assert.match(await page.$eval('#periodLabel',el=>el.textContent),night?/夜间/:/白昼/);
+    assert.deepEqual(await checkSensorDefaults(page,'#controllerTools'),models);
+    await page.click('#trialSeek');
+    await page.waitForFunction(()=>!document.querySelector('#trialResume').hidden &&
+      parseFloat(document.querySelector('#trialTime').textContent)>0,{polling:200,timeout:90000});
+    const state=await page.evaluate(()=>{
+      const text=id=>document.getElementById(id).textContent;
+      const metric=key=>document.querySelector('[data-metric="'+key+'"]').textContent;
+      return {phase:text('trialPhase'),time:parseFloat(text('trialTime')),completed:parseInt(text('trialCompleted')),
+        mirror:metric('observed'),echo:metric('echoMirror'),lockM:parseFloat(metric('lockAhead')),
+        peakError:metric('peakErrorM'),budget:metric('estimate')};
+    });
+    assert.match(state.phase,/已到擦镜位/,JSON.stringify(state));
+    assert.equal(state.completed,0);
+    assert.ok(state.lockM>0 && state.mirror!=='—' && state.mirror===state.echo,JSON.stringify(state));
+    assert.match(state.peakError,/\d/);
+    const {meanLuma}=await inspectCanvas(page);
+    await page.screenshot({path:path.resolve('..',period+'.png')});
+    results[period]={...state,meanLuma,models};
+  }
+  assert.equal(results.day.mirror,results.night.mirror);
+  assert.ok(results.night.meanLuma<results.day.meanLuma,JSON.stringify(results));
+  return {scene,...results};
 }
 
 async function exerciseEntry(page) {
@@ -760,7 +848,7 @@ async function checkSignalHistory(page,model) {
   assert.ok(values.clarityPct>0 && values.clarityPct<=100 && values.marginDb>=0);
   assert.ok(values.lateralM>0 && Math.abs(values.lateralM-values.trueLateralM)<.002);
   assert.equal(values.armExtensionM,0);
-  assert.equal(await page.$eval('[data-signal="gapErrorMm"]',el=>el.textContent),'—');
+  assert.equal(await page.$eval('[data-signal="measuredGapErrorMm"]',el=>el.textContent),'—');
   assert.ok(values.sensorCells>0 && values.markerCells>=values.hitCells && values.hitCells>0);
   await page.select('[aria-label="时段"]','0');
   const receiver='.signal-filters select[aria-label="传感器"]';
@@ -778,7 +866,7 @@ async function checkSignalHistory(page,model) {
     for(let i=1;i<=Number(el.max);i++) {
       el.value=String(i);el.dispatchEvent(new Event('input'));
       if(get('armTargetExtensionM')-get('armExtensionM')>.015)lag=true;
-      const error=get('gapErrorMm');
+      const error=get('measuredGapErrorMm');
       if(lag && Math.abs(error)<2 && get('armExtensionM')>.01 && get('parallelErrorRad')<1 &&
         document.querySelector('.signal-state').textContent.includes('稳定刷洗'))return {lag,error};
     }
@@ -850,10 +938,11 @@ async function exerciseEcho(page,responses) {
   assert.deepEqual(names.sort(),ids.slice().sort());
 
   // Editing a draft and pressing Escape must preserve the model and checkbox.
-  assert.equal((await open('navigation')).value,'ideal');
-  await page.select(choice,'multipath');
+  await checkSensorDefaults(page);
+  assert.equal((await open('navigation')).value,'multipath');
+  await page.select(choice,'ideal');
   await close();
-  assert.equal(await selected('navigation'),'ideal');
+  assert.equal(await selected('navigation'),'multipath');
   assert.ok(await page.$eval('#interactionOptions input[value="navigation"]',el=>el.checked));
   await open('navigation');
   await page.select(choice,'multipath');
@@ -872,7 +961,7 @@ async function exerciseEcho(page,responses) {
   assert.equal(await selected('bow'),other);
 
   await selectModel(page,'factory-small');
-  assert.equal(await selected('navigation'),'ideal');
+  await checkSensorDefaults(page);
   assert.equal(await selected('bow'),bow.value);
   await page.setViewport({width:390,height:844,deviceScaleFactor:1});
   await open('navigation');

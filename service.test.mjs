@@ -3,7 +3,7 @@ import test from 'node:test';
 import {CleaningTrial,INTERACTIONS} from './interactions.mjs';
 import {createDemo,importScene,routePose} from './scene.mjs';
 import {Engine} from './engine.mjs';
-import {RoutePlanner} from './service.mjs';
+import {RoutePlanner,relativeBayPose} from './service.mjs';
 
 const all=INTERACTIONS.map(s=>s.id);
 const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
@@ -30,6 +30,35 @@ function simulate(trial,until,observe=()=>{},limit=5000) {
 }
 const awaiting=s=>s.service.phase==='awaiting';
 const atWork=s=>s.service.phase==='work';
+
+test('短距泊位观测在站位坐标系内量化，量程外无回波',()=>{
+  const bay={x:150,y:-20,z:2,yaw:Math.PI/2};
+  const r=relativeBayPose({x:150.0123,y:-19.9822,z:2.0042,yaw:bay.yaw+.0002},bay);
+  assert.deepEqual([r.x,r.y,r.z],[.018,-.012,.004]);
+  assert.ok(Math.abs(r.yaw-Math.PI/18000)<1e-10);
+  assert.equal(relativeBayPose({...bay,x:156},bay),null);
+});
+
+test('实车停准后短距观测失效，禁止接通并立即中止正在进行的补给',()=>{
+  for(const water of [false,true]) {
+    const scene=createDemo();
+    scene.service={...scene.service,autoConfirm:false,...(water?{initialWaterL:0}:{initialEnergyKWh:28,energyReserveKWh:28.8})};
+    const trial=new CleaningTrial(scene,['navigation','service']);
+    simulate(trial,awaiting);
+    trial.service.baySensor=()=>null;
+    assert.equal(trial.confirmService().service.phase,'awaiting');
+    trial.service.baySensor=relativeBayPose;
+    assert.equal(trial.confirmService().service.phase,water?'filling':'charging');
+    const before=trial.advanceService(1).service;
+    trial.service.baySensor=()=>null;
+    const after=trial.advanceService(10).service;
+    assert.equal(after.phase,'blocked');
+    assert.equal(after.waterL,before.waterL);
+    assert.equal(after.energyKWh,before.energyKWh);
+    assert.equal(after.fillLPerS,0);
+    assert.equal(after.powerKW,0);
+  }
+});
 
 test('水电皆低先进入充电位，停稳接电、功率积分、最近水位人工补水后沿路返回',()=>{
   const scene=createDemo();
@@ -249,9 +278,8 @@ test('水量仅够第一道，整面收臂后经主干道补给，返回接续�
     assert.equal(s.cleanedAreaM2,cut.cleanedAreaM2);
     assert.equal(s.meters,cut.meters);
   });
-  // This aligned section end is already on the centreline, so the final
-  // lateral blend has zero length. Check the returned pose below.
-  assert.deepEqual([...legs],['前进驶出补给位','沿主干道行驶','重新驶入作业环道']);
+  // A measured stop can be offset from the mapped centreline and need a final blend.
+  assert.deepEqual([...legs],['前进驶出补给位','沿主干道行驶','重新驶入作业环道','回到镜道接续点']);
   assert.ok(distance(resumed.pose,cut.pose)<1e-6);
   assert.ok(Math.cos(resumed.pose.yaw-cut.pose.yaw)>1-1e-8);
   assert.equal(resumed.service.completedStops,1);
@@ -313,7 +341,7 @@ test('两道水电都充足时不因单面换镜而调度，预算与实际库�
   const end=simulate(trial,s=>s.done,s=>{
     assert.equal(s.service.phase,'work');
     budgets.add(s.service.budget.section);
-    assert.ok(Math.abs(start.waterL-s.service.waterL-(scene.service.waterLPerM2??.8)*s.cleanedAreaM2)<1e-6);
+    assert.ok(Math.abs(start.waterL-s.service.waterL-(scene.service.waterLPerM2??.8)*s.estimatedAreaM2)<1e-6);
   });
   assert.equal(end.completedIds.length,2);
   assert.equal(end.service.completedStops,0);

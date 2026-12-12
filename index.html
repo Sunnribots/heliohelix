@@ -44,6 +44,14 @@
           </select>
           <p id="facingNote" role="status"></p>
         </div>
+        <div id="periodRow">
+          <label for="period">作业时段</label>
+          <select id="period" aria-describedby="periodNote" disabled>
+            <option value="day">白昼</option>
+            <option value="night">夜间</option>
+          </select>
+          <p id="periodNote" role="status"></p>
+        </div>
         <div id="departureRow" hidden>
           <label for="departureMode">出车工况</label>
           <select id="departureMode" aria-describedby="departureNote" disabled>
@@ -62,7 +70,7 @@
       <header class="stagebar">
         <div class="brand"><i class="mark" aria-hidden="true"></i><span>HelioHelix</span></div>
         <details id="sceneInfo">
-          <summary aria-label="当前场景与数据来源"><span id="sceneLabel"></span><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></summary>
+          <summary aria-label="当前场景与数据来源"><span id="sceneLabel"></span><span id="periodLabel"></span><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></summary>
           <div><p id="sceneDescription"></p><p>拖动旋转 · 滚轮缩放 · 右键平移</p></div>
         </details>
         <div class="views" aria-label="视角"><button id="washView" data-preset="wash" aria-pressed="false" hidden>清洗</button><button data-preset="overview" aria-pressed="false">全景</button><button data-preset="vehicle" aria-pressed="true">车辆</button><button data-preset="side" aria-pressed="false">车侧</button><button data-preset="top" aria-pressed="false">俯视</button></div>

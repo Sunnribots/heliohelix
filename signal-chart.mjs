@@ -57,14 +57,15 @@ const plots=[
     {key:'rawPoints',label:'回波',colour:colours.blue},
     {key:'usedPoints',label:'解算角点',colour:colours.green},
     {key:'targetPoints',label:'目标角点',colour:colours.amber}]},
-  {title:'靠镜横距',unit:'m',digits:3,zoom:true,controller:'nextMirror',series:[
+  {title:'靠镜横距',unit:'m',digits:3,zoom:true,controller:'nextMirror',permit:true,series:[
     {key:'trueLateralM',label:'真值',colour:colours.green},
     {key:'lateralM',label:'估计',colour:colours.blue,dashed:true}]},
   {title:'小臂伸缩',unit:'m',digits:3,controller:'telescope',series:[
     {key:'armExtensionM',label:'实际',colour:colours.green},
     {key:'armTargetExtensionM',label:'指令',colour:colours.blue,dashed:true}]},
   {title:'刷头贴镜误差',unit:'mm',gap:true,controller:'telescope',series:[
-    {key:'gapErrorMm',label:'间隙偏差',colour:colours.amber}]},
+    {key:'gapErrorMm',label:'真值偏差',colour:colours.green},
+    {key:'measuredGapErrorMm',label:'测得偏差',colour:colours.blue,dashed:true}]},
   {title:'刷头平行度',unit:'°',digits:2,controller:'telescope',series:[
     {key:'parallelErrorRad',label:'夹角',colour:colours.purple,scale:180/Math.PI}]},
   {title:'解析清晰度',unit:'%',corner:true,max:100,series:[
@@ -82,12 +83,30 @@ function reading(frame,id) {
   return {...sensor,sensorCells:sensor?.sensorKey?1:0,markerCells:frame.markerCells};
 }
 
-function plot(item,rows,current,start,end,time) {
+function plot(item,rows,current,start,end,time,showPermit) {
   const {canvas,series,values,unit,controller}=item;
   const {ctx,w,h}=drawing(canvas);
-  const top=7,bottom=h-7,span=w-left-right;
+  const top=7,bottom=h-7-(showPermit?6:0),span=w-left-right;
   if(span<=0 || bottom<=top)return;
   const x=t=>left+span*(t-start)/(end-start||1);
+  if(item.permitText) {
+    item.permitText.hidden=!showPermit;
+    if(showPermit) {
+      const granted=current.frame.currentPermit;
+      item.permitText.textContent='近距许可 '+(granted==null?'—':granted?'有效':'未获准');
+      item.permitText.style.color=granted==null?'':granted?colours.green:colours.amber;
+      // The strip shares the distance chart's time scale. Retain a pixel
+      // for single-tick losses and leave service and unlocked spans blank.
+      for(const state of [true,false]) {
+        ctx.fillStyle=state?colours.green:colours.amber;
+        rows.forEach(({frame,time},i)=>{
+          if(frame.currentPermit!==state)return;
+          const px=x(time),next=x(rows[i+1]?.time??time);
+          ctx.fillRect(px,h-5,Math.max(1,next-px),4);
+        });
+      }
+    }
+  }
   let high=-Infinity,low=Infinity;
   const source=controller?'frame':'data';
   for(const row of rows)for(const {key,scale=1} of series) {
@@ -110,9 +129,9 @@ function plot(item,rows,current,start,end,time) {
   const min=Math.floor(low/quantum)*quantum;
   const max=item.max??(high>low?Math.ceil(high/quantum)*quantum:1);
   if(item.gap) {
-    const {gapM,targetGapM}=current.frame;
+    const {gapM,measuredGapM,targetGapM}=current.frame;
     const mm=v=>Number.isFinite(v)?(v*1000).toFixed(1)+' mm':'—';
-    item.gapText.textContent='设定 '+mm(targetGapM)+' · 实际 '+mm(gapM);
+    item.gapText.textContent='设定 '+mm(targetGapM)+' · 测得 '+mm(measuredGapM)+' · 真值 '+mm(gapM);
   }
   const y=v=>bottom-(v-min)/(max-min)*(bottom-top);
   ctx.fillStyle='#526961';
@@ -275,6 +294,11 @@ export class SignalChart {
       const canvas=panel.querySelector('canvas'),values=legend(panel.querySelector('.signal-legend'),spec.series);
       const gapText=spec.gap?document.createElement('small'):null;
       if(gapText)panel.querySelector('.signal-legend').prepend(gapText);
+      const permitText=spec.permit?document.createElement('small'):null;
+      if(permitText) {
+        permitText.title='下方色带表示当前镜面观测许可，绿色有效，橙色未获准，空白为无目标或停采';
+        panel.querySelector('.signal-legend').append(permitText);
+      }
       canvas.setAttribute('aria-label',spec.title+'（'+spec.unit+'），横轴为仿真秒数');
       const atPointer=e=>{
         const part=clamp((e.offsetX-left)/(canvas.clientWidth-left-right),0,1);
@@ -299,7 +323,7 @@ export class SignalChart {
         this.render();
       };
       this.graphs.append(panel);
-      return {...spec,panel,canvas,values,gapText};
+      return {...spec,panel,canvas,values,gapText,permitText};
     });
     this.graphs.onpointerleave=()=>{
       if(this.hover===null)return;
@@ -385,7 +409,9 @@ export class SignalChart {
       '独立角点 '+current.distinctPoints+' 个';
     this.cursorTime=time;
     this.previous.hidden=!frame.gap || !samples.some(row=>!row.gap && row.time<time);
-    this.state.textContent=['第 '+frame.pass+' 趟',modelName,status,frame.armMotionPhase,
+    const period=frame.lighting?.period;
+    const light=period==='night'?'夜间':period==='day'?'白昼':'';
+    this.state.textContent=['第 '+frame.pass+' 趟',light,modelName,status,frame.armMotionPhase,
       frame.targetId?'目标 '+frame.targetId:''].filter(Boolean).join(' · ');
     this.state.title=this.state.textContent;
     if(!this.spatial.hidden) {
@@ -407,15 +433,17 @@ export class SignalChart {
     }
     const selected={frame,data:current};
     for(const item of this.plots) {
-      item.panel.hidden=!!(item.corner && !corner || item.controller && this.controllers && !this.controllers.includes(item.controller));
-      if(!item.panel.hidden)plot(item,rows,selected,this.start,this.end,time);
+      const permit=item.permit && (this.controllers?.includes('currentMirror')??rows.some(r=>r.frame.currentPermit!=null));
+      item.panel.hidden=!!(item.corner && !corner || item.controller && this.controllers && !this.controllers.includes(item.controller) && !permit);
+      if(!item.panel.hidden)plot(item,rows,selected,this.start,this.end,time,permit);
     }
     const ticks=this.axis.children;
     ticks[0].textContent=seconds(this.start);
     ticks[1].textContent=this.end>this.start?seconds((this.start+this.end)/2):'';
     ticks[2].textContent=this.end>this.start?seconds(this.end):'';
+    const loss=mode==='lidar' && light?' · 背景光损失 '+(period==='day'?frame.lighting.dayLossDb:0)+' dB':'';
     this.note.textContent=frame.gap?'补给或定位中断期间暂停采样，时序曲线在这里断开。':corner?
-      this.condition+'。悬浮预览，点击固定时刻。清晰度为仿真评分。':
+      this.condition+loss+'。悬浮预览，点击固定时刻。清晰度为仿真评分。':
       '在「选镜靠镜」中选择激光雷达或毫米波雷达模型，可记录标记、角点回波和解析清晰度。';
   }
 

@@ -32,9 +32,14 @@ export function markers(m,settings) {
   return result;
 }
 
-function panel(m) {
+function axes(m) {
   const c=Math.cos(m.azimuth),s=Math.sin(m.azimuth),t=Math.sin(m.tilt),h=Math.cos(m.tilt);
   const u={x:-s,y:c,z:0},v={x:-c*h,y:-s*h,z:t},n={x:c*t,y:s*t,z:h};
+  return {u,v,n};
+}
+
+function panel(m) {
+  const {u,v,n}=axes(m);
   const w=m.width/2+rim,b=m.height/2+rim;
   return {m,u,v,n,slabs:[[u,-w,w],[v,-b,b],[n,frameBack,0]]};
 }
@@ -114,14 +119,60 @@ function response(mark,normal,ray,range,settings) {
   return area*incidence/(spacing**2*settings.minSamples);
 }
 
-function mean(points) {
-  const sum={x:0,y:0,z:0};
-  for(const p of points){sum.x+=p.x;sum.y+=p.y;sum.z+=p.z;}
-  return {x:sum.x/points.length,y:sum.y/points.length,z:sum.z/points.length};
+// Least-squares pose of a two-axis heliostat. Only the mounting pattern and
+// marker identities are known. Give each corner one vote even when several
+// receivers or patches on that corner supplied returns.
+function solvePose({id,width,height},samples,byCorner) {
+  let local={x:0,y:0,z:0},world={x:0,y:0,z:0};
+  for(const row of samples) {
+    row.weight=1/(byCorner.size*byCorner.get(row.mark.corner));
+    local=along(local,row.mark,row.weight);
+    world=along(world,row.point,row.weight);
+  }
+  // Eliminate translation by centring. Local X is horizontal. A tilt t
+  // rotates (Y,Z) into radial -Y cos(t)+Z sin(t) and up Y sin(t)+Z cos(t).
+  // At fixed tilt the remaining horizontal rotation has a closed-form fit.
+  let xx=0,xy=0,yx=0,yy=0,yz=0,zx=0,zy=0,zz=0;
+  let tiltSpread=0;
+  for(const {weight:w,mark,point} of samples) {
+    const a=diff(mark,local),b=diff(point,world);
+    xx+=w*a.x*b.x;xy+=w*a.x*b.y;
+    yx+=w*a.y*b.x;yy+=w*a.y*b.y;yz+=w*a.y*b.z;
+    zx+=w*a.z*b.x;zy+=w*a.z*b.y;zz+=w*a.z*b.z;
+    tiltSpread+=w*(a.y*a.y+a.z*a.z);
+  }
+  // A horizontal pair cannot measure pitch. A vertical pair with no
+  // horizontal baseline cannot measure azimuth. Require 1 cm RMS leverage
+  // for the 1 mm range quantizer instead of filling gaps from the scene.
+  if(tiltSpread<.01**2)return null;
+  const score=t=>{
+    const s=Math.sin(t),c=Math.cos(t);
+    return Math.hypot(xy-yx*c+zx*s,-xx-yy*c+zy*s)+yz*s+zz*c;
+  };
+  // Maximise centred correlation on the mechanical tilt interval. Bracket
+  // first, then refine to a fraction of a milliradian without an angle prior.
+  const step=Math.PI/16;
+  let best=0,peak=score(0);
+  for(let i=1;i<=8;i++) {
+    const value=score(i*step);
+    if(value>peak){peak=value;best=i;}
+  }
+  let lo=Math.max(0,best-1)*step,hi=Math.min(8,best+1)*step;
+  for(let i=0;i<30;i++) {
+    const third=(hi-lo)/3;
+    if(score(lo+third)<score(hi-third))lo+=third;
+    else hi-=third;
+  }
+  const tilt=(lo+hi)/2,s=Math.sin(tilt),c=Math.cos(tilt);
+  const u=xy-yx*c+zx*s,v=-xx-yy*c+zy*s;
+  if(Math.hypot(u,v)<.01**2)return null;
+  const azimuth=Math.atan2(v,u);
+  const center=diff(world,rotate(axes({azimuth,tilt}),local));
+  return {id,width,height,azimuth,tilt,...center};
 }
 
 function measure(p,pose,panels,receivers,settings,retained) {
-  const m=p.m,byCorner=new Map(),counts={front:0,back:0,side:0,omni:0},returns=[];
+  const m=p.m,byCorner=new Map(),counts={front:0,back:0,side:0,omni:0},returns=[],samples=[];
   let rangeM=null;
   for(const mark of markers(m,settings)) {
     const offset=rotate(p,mark),actual=along(m,offset,1);
@@ -132,27 +183,42 @@ function measure(p,pose,panels,receivers,settings,retained) {
       if(range<=1e-8 || range>sensor.range)continue;
       const strength=response(mark,normal,ray,range,settings)*retained;
       if(strength<1 || panels.some(other=>blocks(other,origin,ray)))continue;
-      const measured=range+settings.rangeBiasMm/1000;
+      // One-millimetre range bins for this study. Bearing and receiver
+      // extrinsics are still assumed known, independently of the range bias.
+      const measured=Math.round(1000*range+settings.rangeBiasMm)/1000;
       if(measured<=0)continue;
       const point=along(origin,ray,measured/range);
       returns.push({corner:mark.corner,face:mark.face,sensorId:sensor.id,sensorIndex:index,rangeM:measured,strength,point,origin});
       counts[mark.face]++;
       rangeM=rangeM===null?measured:Math.min(measured,rangeM);
-      // Assume known marker identities, mounting offsets, mirror attitude
-      // and ideal bearings. Estimate only the translation from measured points.
-      if(!byCorner.has(mark.corner))byCorner.set(mark.corner,[]);
-      byCorner.get(mark.corner).push(diff(point,offset));
+      byCorner.set(mark.corner,(byCorner.get(mark.corner)??0)+1);
+      samples.push({mark,point});
     }
   }
-  // Equal weight per distinct corner, independent of overlapping fields.
-  const estimate=byCorner.size>=settings.minCorners?{...m,...mean([...byCorner.values()].map(mean))}:null;
-  const lateralM=estimate?(pose.x-estimate.x)*Math.cos(m.azimuth)+(pose.y-estimate.y)*Math.sin(m.azimuth):null;
+  const estimate=byCorner.size>=settings.minCorners?solvePose(m,samples,byCorner):null;
+  const lateralM=estimate?(pose.x-estimate.x)*Math.cos(estimate.azimuth)+(pose.y-estimate.y)*Math.sin(estimate.azimuth):null;
   return {mirrorId:m.id,corners:byCorner.size,echoes:returns.length,...counts,rangeM,lateralM,estimate,returns};
+}
+
+// With one live marker the translation residual is observable under the
+// previously measured orientation. It cannot initialize a track or authorize
+// contact. Reject unmatched returns rather than extrapolating through silence.
+export function markerResidual(estimate,echo,settings) {
+  if(!estimate || estimate.id!==echo?.mirrorId || !echo.returns.length)return null;
+  const shape=markers(estimate,settings),basis=axes(estimate);
+  let worst=0;
+  for(const hit of echo.returns) {
+    const mark=shape.find(m=>m.corner===hit.corner && m.face===hit.face);
+    if(!mark)return null;
+    const delta=diff(hit.point,along(estimate,rotate(basis,mark),1));
+    worst=Math.max(worst,Math.hypot(delta.x,delta.y,delta.z));
+  }
+  return worst;
 }
 
 // 'visible' is the OctoMap broad phase. The narrow phase tests actual marker
 // centres against the same mounted fields. Nearby background mirrors only occlude.
-export function observeCorners(pose,visible,near,observer,sensorMask,settings) {
+export function observeCorners(pose,visible,near,observer,sensorMask,settings,lighting) {
   if(!['lidar','mmwave'].includes(settings?.model) || !visible.length || !sensorMask)return [];
   const frame=vehicleFrame(pose),receivers=[];
   for(const [i,contains] of observer.fields(pose,sensorMask).entries()) {
@@ -163,7 +229,11 @@ export function observeCorners(pose,visible,near,observer,sensorMask,settings) {
   // The receiver looks at separate markers. Glass cleanliness is a scenario
   // label until measurements relate it to usable tape area or radar power.
   // Scale the expected count or received power before thresholding only.
-  const retained=settings.model==='lidar'?(settings.tapeClearPct??100)/100:10**(-(settings.reflectorLossDb??0)/10);
+  // A daylight penalty represents a higher optical detection threshold.
+  // No lighting argument means a controlled reference without background loss.
+  const opticalLoss=lighting?.period==='day'?lighting.dayLossDb??0:0;
+  const retained=settings.model==='lidar'?(settings.tapeClearPct??100)/100*10**(-opticalLoss/10):
+    10**(-(settings.reflectorLossDb??0)/10);
   const ids=new Set(visible.map(m=>m.id));
   const panels=near.filter(m=>(m.x-pose.x)**2+(m.y-pose.y)**2<=MIRROR_RADIUS**2).map(panel);
   return panels.filter(({m})=>!m.background && ids.has(m.id)).map(p=>measure(p,pose,panels,receivers,settings,retained));

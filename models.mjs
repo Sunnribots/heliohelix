@@ -48,8 +48,9 @@ export const MODEL_SPECS=Object.freeze({
     ])),
   currentMirror:model('镜面测距传感器','已注册的感知域与正面可见的任务镜。','确认当前镜号，为清洗臂提供作业许可。失去镜面观测时禁止继续贴镜。',
     choice('all','多传感器融合','使用参与感知的全部视锥。'),
-    choice('gated','近距回波门限','在可见镜面中按车心到镜心的水平距离筛选作业回波。',[
-      field('rangeM','作业回波距离','m',1,50,.1,9)
+    choice('gated','近距回波门限','仅用作业侧测距头，至少三个不共线回波才可解算镜面。丢失后停车，重新确认间距。',[
+      field('rangeM','作业回波距离','m',1,50,.1,9),
+      field('resolutionMm','测距分辨率','mm',.5,10,.5,1)
     ])),
   bow:model('左右弓形触碰探杆','逐段检查双弓扫掠体与镜面边界。','预测下一步进入触碰区时停车。',
     choice('contact','探杆接触','按车体实际探杆半径判断。'),
@@ -84,7 +85,17 @@ export const MODEL_SPECS=Object.freeze({
 });
 
 const record=v=>v!==null && typeof v==='object' && !Array.isArray(v);
-function optionFor(id,model) {
+// Legacy truth-based references remain opt-in for controlled comparisons.
+const defaults=Object.freeze({navigation:'multipath',nextMirror:'lidar',currentMirror:'gated',
+  armParallel:'offset',brushParallel:'offset'});
+export function resolveLighting(input={}) {
+  if(!record(input))throw Error('光照配置应为对象');
+  const {period='day',dayLossDb=1.5,lampKW=.24}=input;
+  if(!['day','night'].includes(period)||!Number.isFinite(dayLossDb)||dayLossDb<0||dayLossDb>60 ||
+      !Number.isFinite(lampKW)||lampKW<0||lampKW>10)throw Error('请核对昼夜、白昼激光损失（0–60 dB）和灯具功率（0–10 kW）');
+  return Object.freeze({period,dayLossDb,lampKW});
+}
+function optionFor(id,model=defaults[id]) {
   const spec=Object.hasOwn(MODEL_SPECS,id) && MODEL_SPECS[id];
   const option=spec && (model===undefined?spec.options[0]:spec.options.find(row=>row.id===model));
   if(!option)throw Error('未知交互模型 '+id);

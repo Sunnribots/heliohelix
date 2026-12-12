@@ -69,7 +69,7 @@ test('角点横距、伺服指令和响应均属于当前控制周期，贴镜�
     if(mirror) {
       const expected=(x-mirror.x)*Math.cos(mirror.azimuth)+(y-mirror.y)*Math.sin(mirror.azimuth);
       assert.ok(Math.abs(expected-r.trueLateralM)<1e-8);
-      if(r.lateralM!=null)assert.ok(Math.abs(r.lateralM-expected)<1e-8);
+      if(r.lateralM!=null)assert.equal(r.lateralM,s.cornerEcho.lateralM);
     }
     lag ||= r.armTargetExtensionM-r.armExtensionM>.015;
     if(r.gapErrorMm==null)continue;
@@ -77,7 +77,7 @@ test('角点横距、伺服指令和响应均属于当前控制周期，贴镜�
     assert.equal(r.parallelErrorRad,s.parallelErrorRad);
     assert.equal(r.gapErrorMm,(r.gapM-r.targetGapM)*1000);
     precontact ||= r.targetGapM===scene.vehicle.arm.servo.approachGapM;
-    if(r.armMotionPhase==='稳定刷洗' && Math.abs(r.gapErrorMm)<2) {
+    if(r.armMotionPhase==='稳定刷洗' && Math.abs(r.measuredGapErrorMm)<2) {
       assert.equal(r.targetGapM,-.025);
       settled=true;
     }

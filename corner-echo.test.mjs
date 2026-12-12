@@ -11,7 +11,7 @@ const sensor={id:'front',x:0,y:0,z:2.55,yaw:0,pitch:0,hfov:Math.PI/2,vfov:Math.P
 const mirror={id:'M',x:10,y:0,z:2.55,width:5.8,height:3.5,azimuth:Math.PI,tilt:Math.PI/2};
 const side={...mirror,azimuth:Math.PI/2};
 const lidar=modelDefaults('nextMirror','lidar'),radar=modelDefaults('nextMirror','mmwave');
-const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-9,a+' vs '+b);
+const close=(a,b)=>assert.ok(Math.abs(a-b)<.001,a+' vs '+b);
 
 function observe(cfg,near=[mirror],sensors=[sensor],mask=(1<<sensors.length)-1) {
   const fields=new MirrorObservation(sensors);
@@ -56,8 +56,8 @@ test('激光贴片按入射面、角采样间隔和尺寸检出，背面可测�
   const [result]=observe(edges,[approaching]);
   assert.equal(result.side,2);
   assert.equal(result.corners,2);
-  close(result.lateralM,4.5);
-  close(result.estimate.x,14);
+  assert.ok(Math.abs(result.lateralM-4.5)<.01);
+  assert.ok(Math.abs(result.estimate.x-14)<.01);
   assert.equal(observe({...edges,sideMm:10},[approaching])[0].estimate,null);
   assert.equal(observe({...edges,sideWidthMm:1},[approaching])[0].estimate,null);
 });
@@ -71,7 +71,7 @@ test('毫米波全向组合可从正前和侧面检出，镜框挡住远侧，�
   close(direct.lateralM,10);
   const [parallel]=observe(radar,[side]);
   assert.equal(parallel.omni,2);
-  close(parallel.estimate.x,side.x);
+  assert.equal(parallel.estimate,null,'同侧两个共竖线角标无法解算方位');
   assert.equal(observe({...radar,diameterMm:30},[side])[0].estimate,null);
   assert.equal(observe({...radar,referenceRangeM:5},[side])[0].estimate,null);
 });

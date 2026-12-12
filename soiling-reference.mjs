@@ -1,6 +1,6 @@
 import {Engine} from './engine.mjs';
 import {routeLength,routePose,terrainPose} from './scene.mjs';
-import {modelDefaults} from './models.mjs';
+import {modelDefaults,resolveLighting} from './models.mjs';
 import {observeCorners} from './corner-echo.mjs';
 
 const stepM=.10, confirmationFrames=3;
@@ -39,6 +39,7 @@ function quantile(sorted,q) {
 // The last 3 m denominator includes dropouts and mirrors without a stable lock.
 export function referenceComparison(scene,scenarios) {
   const engine=new Engine(scene);
+  const lighting=resolveLighting(scene.lighting);
   const mask=(1<<scene.sensors.length)-1;
   const targets=new Map(scene.mirrors.map(m=>[m.id,target(scene,m)]));
   const runs=scenarios.map(scenario=>{
@@ -67,7 +68,7 @@ export function referenceComparison(scene,scenarios) {
     // Keep all nearby surfaces for occlusion even if outside the work section.
     const visible=engine.observer.sense(pose,near,mask).filter(m=>leads.has(m.id));
     for(const run of runs) {
-      const echoes=observeCorners(pose,visible,near,engine.observer,mask,run.settings);
+      const echoes=observeCorners(pose,visible,near,engine.observer,mask,run.settings,lighting);
       const next=new Map();
       for(const row of echoes) {
         if(!row.estimate || !front(pose,row.estimate))continue;

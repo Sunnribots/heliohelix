@@ -101,7 +101,7 @@ test('观察到后段镜面时继续循迹，跨入它的作业段才开始靠�
   const m=scene.mirrors[0];
   assert.equal(m.workSection,'wash');
   scene.mirrors=[m];
-  const engine=new Engine(scene), observer=new CleaningTrial(scene,['currentMirror']);
+  const engine=new Engine(scene), observer=new CleaningTrial({...scene,models:{currentMirror:{model:'all'}}},['currentMirror']);
   assert.equal(advance(observer,engine,1).observedId,m.id,'传感器应在进入作业段前观察到此镜面');
   const trial=new CleaningTrial(scene,all);
   let state=trial.snapshot();
@@ -113,7 +113,7 @@ test('观察到后段镜面时继续循迹，跨入它的作业段才开始靠�
   assert.ok(state.meters>=1);
   assert.equal(state.targetId,m.id);
   const unlabelled={...m}; delete unlabelled.workSection;
-  const fallback=new CleaningTrial(scene,all);
+  const fallback=new CleaningTrial({...scene,mirrors:[unlabelled]},all);
   assert.equal(fallback.step(.1,[unlabelled]).targetId,m.id,'无逐镜段号时应保留几何靠镜');
 });
 
@@ -380,7 +380,9 @@ test('洗完停车全缩小臂，保持肩臂实际俯仰和回转移车，到�
         assert.equal(handoff.stage,'withdraw');
         assert.equal(previous.observedId,first.id);
         assert.ok(previous.gapM<0 && previous.contactHeldS>=scene.vehicle.arm.servo.contactHoldS-1e-8);
-        workingArm=geometry(previous);
+        // The last valid range update can trim the boom before latching it.
+        // Compare all subsequent poses against the actual latch tick.
+        workingArm=geometry(state);
         workingPose=previous.pose;
         assert.ok(workingArm.extensionM>.02,'上一面的实际清洗姿态应有非零伸出行程');
       }

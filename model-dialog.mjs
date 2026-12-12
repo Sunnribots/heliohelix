@@ -64,7 +64,7 @@ export class ModelDialog {
   }
 
   settings(id) {
-    return this.getContext().models?.[id]??modelDefaults(id,MODEL_SPECS[id].options[0].id);
+    return this.getContext().models?.[id]??modelDefaults(id);
   }
 
   button(spec,workspace) {

@@ -1,5 +1,6 @@
 // A service journey follows the configured aisle and surveyed access points.
 // Mirror footprints used for route clearance are map metadata, not OctoMap loads.
+import {resolveLighting} from './models.mjs';
 import {routePose,routeLength} from './scene.mjs';
 import {DockingTrial,parkingAlignment,shelterEnvelope} from './docking.mjs';
 import {localToWorld,waterInlet} from './truck.mjs';
@@ -332,8 +333,20 @@ export class RoutePlanner {
   }
 }
 
+// Simulated short-range receiver in the bay frame. The 5 m range, 1 mm and
+// 0.01 degree quantization are comparison settings, not site measurements.
+export function relativeBayPose(pose,bay) {
+  const dx=pose.x-bay.x,dy=pose.y-bay.y,dz=(pose.z??0)-(bay.z??0);
+  if(Math.hypot(dx,dy,dz)>5)return null;
+  const c=Math.cos(bay.yaw),s=Math.sin(bay.yaw);
+  const mm=n=>Math.round(n*1000)/1000,angle=n=>Math.round(rad(n)*18000/Math.PI)*Math.PI/18000;
+  return {x:mm(c*dx+s*dy),y:mm(c*dy-s*dx),z:mm(dz),yaw:angle(pose.yaw-bay.yaw),
+    pitch:angle(pose.pitch??0),roll:angle(pose.roll??0)};
+}
+
 export class ServiceController {
-  constructor(scene,model) {
+  constructor(scene,model,baySensor=relativeBayPose) {
+    this.baySensor=baySensor;
     this.scene=scene;this.config=scene.service??{};
     const c=this.config,vehicle=scene.vehicle;
     this.waterCapacityL=vehicle.tank?.capacityL??0;
@@ -357,7 +370,9 @@ export class ServiceController {
       this.chargeTargetSoc<=0||this.chargeTargetSoc>1)throw Error('注水流量或自动充电目标无效');
     this.inlet=vehicle.tank?waterInlet(vehicle):null;
     this.nozzleAlignment=0;this.nozzleProgress=0;this.waterAddedL=0;
-    this.driveRate=(c.driveKWhPerKm??1.5)/1000;this.auxRate=(c.auxKW??.75)/3600;
+    const lighting=resolveLighting(scene.lighting);
+    this.lampKW=lighting.period==='night'?lighting.lampKW:0;
+    this.driveRate=(c.driveKWhPerKm??1.5)/1000;this.auxRate=((c.auxKW??.75)+this.lampKW)/3600;
     this.phase='work';this.completedStops=0;this.chargeSeconds=0;this.odometerM=0;
     this.station=null;this.kind=null;this.reason=null;this.checkpoint=null;
     this.settled=0;this.remainingM=0;this.dock=null;this.lastStop=null;
@@ -382,8 +397,8 @@ export class ServiceController {
   }
   forecast(trial) {
     const lane=this.lanes[this.laneIndex];
-    const rows=lane.mirrors.filter(m=>!trial.completed.has(m.id));
-    const area=rows.reduce((sum,m)=>sum+m.width*m.height*(1-(trial.surfaces.get(m.id)?.fraction??0)),0);
+    const rows=lane.mirrors.filter(m=>!trial.finished.has(m.id));
+    const area=rows.reduce((sum,m)=>sum+m.width*m.height*(1-(trial.estimatedSurfaces.get(m.id)?.fraction??0)),0);
     // Include the connector, a 10% allowance for lateral travel, travel at
     // brush speed and a full cycle allowance per mirror. Actual use is metered.
     const distance=Math.max(0,lane.end-trial.meters)*1.10;
@@ -408,7 +423,7 @@ export class ServiceController {
       if(trial.plan || trial.transfer || trial.armMode!=='stowed' || !this.lanes[this.laneIndex+1])return;
       // As soon as the last brush is stowed, decide before passing the
       // junction. Never divert on the basis of a reserve crossing mid-wash.
-      if(trial.meters<lane.end && !(lane.mirrors.length && lane.mirrors.every(m=>trial.completed.has(m.id))))return;
+      if(trial.meters<lane.end && !(lane.mirrors.length && lane.mirrors.every(m=>trial.finished.has(m.id))))return;
       this.laneIndex++;
       this.forecast(trial);
     }
@@ -422,9 +437,9 @@ export class ServiceController {
     this.checkpoint={pose:{...trial.pose},meters:trial.meters};
     const prior=this.lanes[this.laneIndex-1],next=this.lanes[this.laneIndex];
     if(this.config.allowRingEntry && prior?.mirrors.length && next.mirrors.length &&
-       prior.mirrors.every(m=>trial.completed.has(m.id)) && next.fromM>trial.meters &&
+       prior.mirrors.every(m=>trial.finished.has(m.id)) && next.fromM>trial.meters &&
        next.fromM<trial.end && trial.target==null && trial.armMode==='stowed' &&
-       next.mirrors.every(m=>m.stationM>=next.fromM && !trial.completed.has(m.id) && !trial.surfaces.has(m.id))) {
+       next.mirrors.every(m=>m.stationM>=next.fromM && !trial.finished.has(m.id) && !trial.estimatedSurfaces.has(m.id))) {
       this.checkpoint.entry=next;
     }
     this.kind=need;this.phase='stow';trial.speed=0;
@@ -559,26 +574,35 @@ export class ServiceController {
         this.phase='align';this.settled=0;
         if(this.kind==='battery') {
           this.dock=new DockingTrial(this.scene.vehicle,this.station.bay,{...this.scene.docking,bayPose:{x:0,y:0,z:0,yaw:0}});
-          this.dock.start({pose:trial.pose,storedKWh:this.energyKWh});
         }
       }
     }
   }
-  aligned(trial) {
+  alignedPose(trial) {
+    const b=this.station.bay,r=this.baySensor?.(trial.pose,b);
+    if(!r || ![r.x,r.y,r.z,r.yaw,r.pitch,r.roll].every(Number.isFinite))return null;
+    const c=Math.cos(b.yaw),s=Math.sin(b.yaw);
+    const pose={x:b.x+c*r.x-s*r.y,y:b.y+s*r.x+c*r.y,z:(b.z??0)+r.z,
+      yaw:rad(b.yaw+r.yaw),pitch:r.pitch,roll:r.roll};
+    // Observations authorize the operation. Independently veto real geometric
+    // interference even if a biased or quantized reading looks aligned.
+    return this.aligned(trial,pose) && this.aligned(trial,trial.pose)?pose:null;
+  }
+  aligned(trial,pose) {
     const bay=this.station.bay;
     const c=this.scene.docking;
-    if(this.kind==='battery')return parkingAlignment(this.scene.vehicle,trial.pose,bay,c,trial.speed).aligned;
+    if(this.kind==='battery')return parkingAlignment(this.scene.vehicle,pose,bay,c,trial.speed).aligned;
     if(!this.inlet || trial.armMode!=='stowed')return false;
     // Compare the tank mouth, not just the body origin. A small heading error
     // at the front axle can put the vertical pipe outside a rear-mounted inlet.
-    const desired=localToWorld(this.inlet,bay),actual=localToWorld(this.inlet,trial.pose);
+    const desired=localToWorld(this.inlet,bay),actual=localToWorld(this.inlet,pose);
     const tolerance=Math.min(c?.positionToleranceM??.035,.035,this.inlet.radiusM-this.inlet.nozzleRadiusM);
     return Math.hypot(actual.x-desired.x,actual.y-desired.y,actual.z-desired.z)<=tolerance &&
-      Math.abs(rad(trial.pose.yaw-bay.yaw))<=(c?.headingToleranceRad??Math.PI/120) &&
+      Math.abs(rad(pose.yaw-bay.yaw))<=(c?.headingToleranceRad??Math.PI/120) &&
       Math.abs(trial.speed)<=(c?.stoppedMps??.01);
   }
   moveNozzle(trial,dt) {
-    if(!this.aligned(trial)){this.block('注水口偏移，水阀关闭，车辆保持停车');return;}
+    if(!this.alignedPose(trial)){this.block('注水口对位失效，水阀关闭，车辆保持停车');return;}
     const {retractedHeightM,z,insertionM,alignmentTravelM}=this.inlet;
     const reach=retractedHeightM-z+insertionM;
     const slide=dt*traverseMps/alignmentTravelM, plunge=dt*plungeMps/reach;
@@ -597,7 +621,7 @@ export class ServiceController {
     }
   }
   inserted(trial) {
-    return this.nozzleAlignment===1 && this.nozzleProgress===1 && this.aligned(trial);
+    return this.nozzleAlignment===1 && this.nozzleProgress===1 && !!this.alignedPose(trial);
   }
   fill(seconds,trial) {
     if(this.phase!=='filling')return;
@@ -618,13 +642,15 @@ export class ServiceController {
   }
   charge(seconds,trial) {
     if(this.phase!=='charging'||!this.dock)return;
+    const pose=this.alignedPose(trial);
+    if(!pose){this.dock.fail();this.block('充电对位反馈失效，车辆保持停车');return;}
     const rate=this.dock.config.powerKW*this.dock.config.efficiency/3600;
     const before=this.dock.snapshot();
     // A partial automatic top-up must still cover the selected return path.
     const target=Math.min(this.energyCapacityKWh,Math.max(this.energyCapacityKWh*this.chargeTargetSoc,
       this.chargeStartKWh+.01,this.disconnectReserve+.01));
     if(this.autoConfirm)seconds=Math.min(seconds,Math.max(0,target-before.storedKWh)/rate);
-    const result=this.dock.step(seconds,{pose:trial.pose,speedMps:trial.speed});
+    const result=this.dock.step(seconds,{pose,speedMps:trial.speed});
     this.chargeSeconds+=Math.max(0,result.storedKWh-before.storedKWh)/rate;
     this.energyKWh=result.storedKWh;
     if(result.phase==='full'){this.dock.disconnect();this.finishStop();}
@@ -632,12 +658,12 @@ export class ServiceController {
     else if(this.autoConfirm && this.energyKWh>=target-1e-9)this.disconnect(trial);
   }
   confirm(trial) {
-    if(this.phase!=='awaiting'||!this.aligned(trial))return;
+    if(this.phase!=='awaiting')return;
     if(this.kind==='water'){
       if(this.inserted(trial))this.phase='filling';
       return;
     }
-    if(this.dock?.snapshot().phase!=='awaiting-connection')return;
+    if(!this.alignedPose(trial)||this.dock?.snapshot().phase!=='awaiting-connection')return;
     const connected=this.dock.confirmConnection();
     if(connected.phase==='fault'){this.block('充电连接未建立');return;}
     this.chargeStartKWh=this.energyKWh;
@@ -653,7 +679,7 @@ export class ServiceController {
     return this.phase==='charging' && this.energyKWh>this.chargeStartKWh+1e-9 && this.energyKWh>this.disconnectReserve;
   }
   disconnect(trial) {
-    if(!this.canDisconnect()||!this.aligned(trial))return;
+    if(!this.canDisconnect()||!this.alignedPose(trial))return;
     this.dock.disconnect();
     this.finishStop();
   }
@@ -669,18 +695,18 @@ export class ServiceController {
     } else if(this.phase==='outbound'||this.phase==='returning')this.move(trial,dt);
     else if(this.phase==='align') {
       trial.speed=0;
-      if(this.kind==='battery') {
-        const s=this.dock.step(dt,{pose:trial.pose,speedMps:0});
+      const pose=this.alignedPose(trial);
+      if(!pose)this.block('补给位对位观测缺失或超出容差，车辆保持停车');
+      else if(this.kind==='battery') {
+        if(this.dock.phase==='idle')this.dock.start({pose,storedKWh:this.energyKWh});
+        const s=this.dock.step(dt,{pose,speedMps:0});
         if(s.phase==='awaiting-connection')this.phase='awaiting';
         else if(s.phase==='fault')this.block('电口位置或朝向无法对准');
       } else {
-        if(!this.aligned(trial))this.block('水箱顶部注水口与泊位未对准');
-        else {
-          this.settled+=dt;
-          if(this.settled>=(this.scene.docking?.settleSeconds??.75))this.phase='centering';
-        }
+        this.settled+=dt;
+        if(this.settled>=(this.scene.docking?.settleSeconds??.75))this.phase='centering';
       }
-    } else if(this.phase==='awaiting' && !this.aligned(trial))this.block('停车对位失效，请重新对接');
+    } else if(this.phase==='awaiting' && !this.alignedPose(trial))this.block('停车对位失效，请重新对接');
     else if(this.phase==='charging')this.charge(dt,trial);
     else if(this.phase==='filling')this.fill(dt,trial);
     else if(this.kind==='water' && ['centering','inserting','lifting','parking'].includes(this.phase))this.moveNozzle(trial,dt);
