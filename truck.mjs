@@ -12,8 +12,29 @@ const rad = degrees => degrees * Math.PI / 180;
 export const BOW_TUBE_RADIUS = .047;
 const bowProfile = [[4.44,1.46,.67],[4.45,1.52,.86],[4.44,1.53,1.54],
   [4.42,1.53,2.38],[4.39,1.53,3.42],[4.34,1.52,3.79],[4.26,1.51,3.98]];
-export function bowTube(side, scale={x:1,y:1,z:1}) {
-  return bowProfile.map(([x,y,z])=>({x:x*scale.x,y:side*y*scale.y,z:z*scale.z}));
+export function bowTube(side, scale={x:1,y:1,z:1}, insetM=0) {
+  return bowProfile.map(([x,y,z])=>({x:x*scale.x,y:side*(y*scale.y-insetM),z:z*scale.z}));
+}
+
+function checkBowInset(insetM) {
+  if(!Number.isFinite(insetM) || insetM<0 || insetM>.030)throw RangeError('双弓单侧内移量须为 0 至 0.030 米');
+}
+
+// Apply an absolute, per-side displacement to a normalized scene before
+// constructing the sensor registry. Only the original probe mounts follow it.
+export function withBowInset(scene,insetM=0) {
+  checkBowInset(insetM);
+  const vehicle={...scene.vehicle,bowInsetM:insetM};
+  const before=truckSensors(scene.vehicle),after=truckSensors(vehicle);
+  const sensors=scene.sensors.map(sensor=>{
+    const side=sensor.bowSide??sensor.id;
+    if(side!=='left' && side!=='right')return sensor;
+    const mount=before.find(s=>s.id===side);
+    if(['x','y','z'].some(k=>Math.abs(sensor[k]-mount[k])>1e-8))return sensor;
+    return {...sensor,y:after.find(s=>s.id===side).y};
+  });
+  vehicle.transportWidth=transportWidth(vehicle,sensors);
+  return {...scene,vehicle,sensors};
 }
 
 function measured(value, keys, label) {
@@ -82,12 +103,13 @@ export function localToWorld(p,pose,{forward,left,up}=vehicleFrame(pose)) {
 
 export function truckSensors(vehicle) {
   const s=truckScale(vehicle);
+  const bowY=1.41-(vehicle.bowInsetM??0)/s.y;
   const make=(id,label,x,y,z,yaw,pitch,hfov,vfov,range,color) =>
     ({id,label,x:x*s.x,y:y*s.y,z:z*s.z,yaw:rad(yaw),pitch:rad(pitch),hfov:rad(hfov),vfov:rad(vfov),range,color});
   return [
     make('forward','前向感知',3.58,0,3.43,0,-7,78,29,16,'#40c5c1'),
-    make('left','左弓探障',4.42,1.41,2.38,32,-8,85,35,12,'#e3a95b'),
-    make('right','右弓探障',4.42,-1.41,2.38,-32,-8,85,35,12,'#788fe6'),
+    make('left','左弓探障',4.42,bowY,2.38,32,-8,85,35,12,'#e3a95b'),
+    make('right','右弓探障',4.42,-bowY,2.38,-32,-8,85,35,12,'#788fe6'),
     {...make('left-work','左侧镜面测距',CAB_REAR_X+.12,1.26,2.50,90,0,126,86,12,'#9576b8'),mount:'cab-pillar'},
     {...make('right-work','右侧镜面测距',CAB_REAR_X+.12,-1.26,2.50,-90,0,126,86,12,'#739756'),mount:'cab-pillar'}
   ];
@@ -96,7 +118,7 @@ export function truckSensors(vehicle) {
 // Transit envelope with arm stowed. The outboard probe tubes and collars extend
 // 1.585 m from centreline on the reference truck; detector heads sit inboard.
 export function transportWidth(vehicle,sensors) {
-  const halfBow=1.585*truckScale(vehicle).y;
+  const halfBow=Math.max(vehicle.width/2,1.585*truckScale(vehicle).y-(vehicle.bowInsetM??0));
   let left=halfBow, right=-halfBow;
   function register(center,half) {
     left=Math.max(left,center+half);
@@ -116,6 +138,7 @@ export function transportWidth(vehicle,sensors) {
 }
 
 export function normalizeTruck(v) {
+  if(v.bowInsetM!==undefined)checkBowInset(v.bowInsetM);
   const s=truckScale(v);
   // Nominal loaded mass and wheel-end drive limits for the configurable truck.
   // A legacy explicit mass is the as-fitted mass of that vehicle. Only the

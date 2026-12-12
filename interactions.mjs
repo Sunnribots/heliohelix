@@ -79,7 +79,7 @@ function bowStop(mirrors,sensors,frame,pose,vehicle,margin=0) {
   for (const sensor of sensors) {
     const side=sensor.bowSide ?? sensor.id;
     if (side!=='left' && side!=='right') continue;
-    const tube=bowTube(side==='left'?1:-1,scale).map(p=>localToWorld(p,pose,frame));
+    const tube=bowTube(side==='left'?1:-1,scale,vehicle.bowInsetM).map(p=>localToWorld(p,pose,frame));
     for (const m of mirrors) {
       const {u,v,n}=face(m);
       for (let i=1;i<tube.length;i++) {

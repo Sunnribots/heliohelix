@@ -150,21 +150,23 @@ function wheelNode(assembly,w,p) {
   return {knuckle,spin};
 }
 
-function frontBows(body,p) {
+function frontBows(body,p,inset) {
   // The front-on photo shows two high, outboard bowed probes with several stays,
   // rather than short loops hidden by the cab. The middle bracket carries the sensor.
   for(const side of [-1,1]){
-    const v=(x,y,z)=>V(x,side*y,z);
-    tube(body,p.steel,bowTube(side).map(point=>V(point.x,point.y,point.z)),BOW_TUBE_RADIUS);
+    // Inset is in unscaled body coordinates. The cab anchors stay fixed.
+    const anchor=(x,y,z)=>V(x,side*y,z), v=(x,y,z)=>anchor(x,y-inset,z);
+    tube(body,p.steel,bowTube(side,undefined,inset).map(point=>V(point.x,point.y,point.z)),BOW_TUBE_RADIUS)
+      .name=side>0?'left-bow':'right-bow';
     rod(body,p.trim,v(4.44,1.50,.81),v(4.44,1.53,1.70),.052);
     for(const z of [.86,1.03,3.53,3.69]) rod(body,p.amber,v(z>3?4.37:4.44,1.52,z),v(z>3?4.36:4.44,1.52,z+.095),.056);
     for (const [mountX,z,probeX] of [[3.96,1.17,4.44],[3.79,2.38,4.42],[3.61,3.34,4.39]]) {
-      tube(body,p.steel,[v(mountX,1.08,z-.15),v(mountX+.12,1.26,z-.02),v(probeX,1.53,z)],.035);
-      rod(body,p.trim,v(mountX-.24,1.05,z-.30),v(probeX,1.53,z),.023);
+      tube(body,p.steel,[anchor(mountX,1.08,z-.15),anchor(mountX+.12,1.26,z-.02),v(probeX,1.53,z)],.035);
+      rod(body,p.trim,anchor(mountX-.24,1.05,z-.30),v(probeX,1.53,z),.023);
     }
-    box(body,p.trim,.24,.19,.045,4.40,side*1.46,2.26);
+    box(body,p.trim,.24,.19,.045,4.40,side*(1.46-inset),2.26);
     rod(body,p.trim,v(4.34,1.53,2.30),v(4.34,1.41,2.36),.026);
-    box(body,p.frame,.31,.14,.20,4.36,side*1.44,.60);
+    box(body,p.frame,.31,.14,.20,4.36,side*(1.44-inset),.60);
   }
 }
 
@@ -287,7 +289,7 @@ export function chassis(config, shadow) {
     }
     for(const [y,z] of [[-.035,.035],[.035,.035],[0,-.046]]) rod(socket,p.steel,V(-.025,y,z),V(0,y,z),.013,8);
   }
-  frontBows(body,p);
+  frontBows(body,p,(v.bowInsetM??0)/scale.y);
   const byAxle=new Map();
   v.wheels.forEach(w=>{const peers=byAxle.get(w.x)??[];peers.push(w);byAxle.set(w.x,peers);});
   for(const [x,peers] of byAxle) {

@@ -73,7 +73,7 @@ export function shelterEnvelope(vehicle,sensors=[]) {
   let xmin=-l/2,xmax=l/2,halfWidth=w/2,top=h;
   function include({x,y,z},r=0) {xmin=Math.min(xmin,x-r);xmax=Math.max(xmax,x+r);halfWidth=Math.max(halfWidth,Math.abs(y)+r);top=Math.max(top,z+r);}
   const scale=truckScale({...vehicle,height:h});
-  for(const sign of [-1,1]) for(const point of bowTube(sign,scale)) include(point,BOW_TUBE_RADIUS*Math.max(scale.x,scale.y,scale.z)+.035);
+  for(const sign of [-1,1]) for(const point of bowTube(sign,scale,vehicle.bowInsetM)) include(point,BOW_TUBE_RADIUS*Math.max(scale.x,scale.y,scale.z)+.035);
   const arm=armPose(vehicle,'stowed');
   if(arm) {
     for(const [a,b,r] of armCapsules(arm)){include(a,r);include(b,r);}

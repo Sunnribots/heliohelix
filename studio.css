@@ -210,7 +210,8 @@ main:has(#workbench:not([hidden])) {max-width:none;flex:1;padding:0}
 #trialPhase {font-size:12px;color:var(--accent);overflow-wrap:anywhere}
 #routeProgress:not([hidden]) {display:block;margin:6px 0 0;color:var(--muted);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
 #trialLive {display:flex;flex-wrap:wrap;gap:4px 16px;margin:9px 0 0;padding:9px 0 0;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
-#trialLive b {font-weight:600;color:var(--ink)}
+#trialLive b {font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+#trialLive #trialEfficiency {color:var(--accent)}
 #trialArea {flex-basis:100%}
 #trialWaiting {margin:8px 0 0}
 #missedMirrors {margin:8px 0 0;font-size:13px;color:var(--muted);overflow-wrap:anywhere}

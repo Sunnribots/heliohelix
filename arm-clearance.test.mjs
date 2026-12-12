@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {Box3,Vector3} from './vendor/three.module.min.js';
+import {Box3,Matrix4,Vector3} from './vendor/three.module.min.js';
 import {chassis,YardView} from './view.mjs';
 import {createDemo} from './scene.mjs';
+import {withWashDesign} from './wash-design.mjs';
 
 function surfaces(object) {
   const nodes=[];
@@ -21,6 +22,17 @@ function shape(node) {
   }};
 }
 function obstacleShapes(node) {
+  if(node.isInstancedMesh) {
+    // The cable chain folds over itself. Test each moving link in the current
+    // frame, not the cached bounds of the whole chain at its initial stroke.
+    const src=node.geometry.attributes.position, matrix=new Matrix4();
+    return Array.from({length:node.count},(_,i)=>{
+      node.getMatrixAt(i,matrix);
+      matrix.premultiply(node.matrixWorld);
+      const points=Array.from({length:src.count},(_,j)=>new Vector3().fromBufferAttribute(src,j).applyMatrix4(matrix));
+      return {box:new Box3().setFromPoints(points),vertices:()=>points};
+    });
+  }
   if(node.geometry.type!=='TubeGeometry')return [shape(node)];
   // An unbroken convex hull would seal the open space inside a curved ladder
   // rail. Each neighbouring pair of rings encloses its own rendered faces.
@@ -59,8 +71,8 @@ function separated(a,b) {
   return false;
 }
 
-test('两侧回转及小臂全行程中配重、立架和举升油缸与驾驶室、水罐、测距托架之间保持实体间隙',()=>{
-  const config=createDemo(),vehicle=chassis(config,null);
+function clearanceBench(config) {
+  const vehicle=chassis(config,null);
   vehicle.updateMatrixWorld(true);
   const names=['cab-shell','cab-roof','rear-water-tank','rear-sensor-bracket-left','rear-sensor-bracket-right'];
   const fixed=[];
@@ -72,6 +84,11 @@ test('两侧回转及小臂全行程中配重、立架和举升油缸与驾驶�
     }
   }
   const view=Object.assign(Object.create(YardView.prototype),{config,vehicle});
+  return {vehicle,fixed,view};
+}
+
+test('两侧回转及小臂全行程中配重、立架和举升油缸与驾驶室、水罐、测距托架之间保持实体间隙',()=>{
+  const config=createDemo(),{vehicle,fixed,view}=clearanceBench(config);
   // The original left-hand, zero-stroke sweep crossed the front ladder rail
   // at 8% deployment. Include this measured failing pose explicitly.
   const deployments=[0,.05,.08,...Array.from({length:19},(_,i)=>(i+2)/20)];
@@ -99,4 +116,40 @@ test('两侧回转及小臂全行程中配重、立架和举升油缸与驾驶�
       }
     }
   }
+});
+
+test('快速回零方案收纳、全缩回转、展开伸缩及锁臂回零时，小臂和刷头总成避开驾驶室、水罐及两侧测距托架',()=>{
+  const config=withWashDesign(createDemo(),'efficient');
+  const {vehicle,fixed,view}=clearanceBench(config);
+  const {strokeM}=config.vehicle.arm;
+  const hits=new Map();
+  function check(mode,stroke,aim,stage) {
+    view.setArmPose(mode,stroke,aim);
+    vehicle.updateMatrixWorld(true);
+    const {deployment,extensionM}=view.armGeometry;
+    assert.equal(extensionM,stroke);
+    assert.ok(deployment===1 || extensionM===0);
+    for(const node of surfaces(view.arm)) {
+      for(const body of obstacleShapes(node))for(const part of fixed) {
+        if(separated(body,part.bounds))continue;
+        const name=node.name || (node.parent.name || 'boom')+'/'+node.geometry.type;
+        const pair=[mode,stage,name,part.name].join(' ');
+        if(!hits.has(pair))hits.set(pair,{deployment,stroke});
+      }
+    }
+  }
+  check('stowed',0,null,'收纳');
+  for(const mode of ['left-low','right-low','left-high','right-high']) {
+    // Cover the complete sweep in both directions, including the original
+    // front ladder rail interference at 8% deployment, with the slide home.
+    for(let i=0;i<=100;i++)check(mode,0,{deployment:i/100},'回转');
+    for(const name of ['upper-slew-frame','counterweight-case','boom-sleeve','sliding-boom','cleaning-head'])
+      assert.ok(view.arm.getObjectByName(name),name);
+    const steps=Math.ceil(strokeM/.05);
+    for(let i=1;i<=steps;i++)check(mode,strokeM*(i/steps),{deployment:1},'伸出');
+    // During same-side withdrawal the pitch is latched at the working pose.
+    const held={deployment:1,boomPitch:view.armGeometry.pitch};
+    for(let i=steps-1;i>=0;i--)check(mode,strokeM*(i/steps),held,'锁臂回零');
+  }
+  assert.deepEqual([...hits],[],'检测到间隙不足，按工位和部件列出首次干涉姿态');
 });

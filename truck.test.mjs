@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createDemo,importScene} from './scene.mjs';
-import {cruiseTarget,driveStep,wheelTravel,vehicleMassProperties,waterInlet,localToWorld} from './truck.mjs';
+import {cruiseTarget,driveStep,wheelTravel,vehicleMassProperties,waterInlet,localToWorld,withBowInset} from './truck.mjs';
+import {CleaningTrial} from './interactions.mjs';
+import {shelterEnvelope} from './docking.mjs';
 import {armPose,DEFAULT_COUNTERWEIGHT} from './arm-geometry.mjs';
 import {Box3,Scene,Vector3} from './vendor/three.module.min.js';
 import {chassis,workingArm} from './view.mjs';
@@ -214,6 +216,45 @@ test('counterweight follows slew and redistributes static axle reaction at const
   const displaced=vehicleMassProperties(changed).counterweight;
   close(displaced.centroidalInertiaKgM2,w.centroidalInertiaKgM2);
   assert.notEqual(displaced.slewInertiaKgM2,w.slewInertiaKgM2);
+});
+
+test('双弓单侧绝对内移，同步挂点、车宽、三维弓管和车巢外廓',()=>{
+  const scene=createDemo(),inset=withBowInset(scene,.03);
+  const close=(a,b)=>assert.ok(Math.abs(a-b)<1e-6,a+' vs '+b);
+  close(scene.vehicle.transportWidth,3.17);
+  close(inset.vehicle.transportWidth,3.11);
+  assert.equal(inset.vehicle.width,scene.vehicle.width);
+  assert.deepEqual(withBowInset(inset,.03),inset);
+  assert.deepEqual(withBowInset(inset).sensors,scene.sensors);
+  assert.deepEqual(importScene(inset).sensors,inset.sensors);
+  const width=s=>shelterEnvelope(s.vehicle,s.sensors).vehicleWidth;
+  close(width(scene)-width(inset),.06);
+  const original=chassis(scene,null),updated=chassis(inset,null);
+  for(const id of ['left','right']) {
+    const centerY=body=>new Box3().setFromObject(body.getObjectByName(id+'-bow'),true).getCenter(new Vector3()).y;
+    const sign=id==='left'?1:-1;
+    close(centerY(original)-centerY(updated),sign*.03);
+    close(inset.sensors.find(s=>s.id===id).y,sign*1.38);
+  }
+  const custom={...scene.sensors.find(s=>s.id==='left'),y:1.75};
+  const adapted=withBowInset({...scene,sensors:[custom]},.03);
+  assert.equal(adapted.sensors[0].y,1.75);
+  assert.ok(adapted.vehicle.transportWidth>3.17);
+  for(const invalid of [-.001,.031,Infinity,NaN,'0'])assert.throws(()=>withBowInset(scene,invalid),/内移/);
+});
+
+test('双弓内移改变实际接触边界，保留杆径及原触碰模型',()=>{
+  const scene={...createDemo(),models:{bow:{model:'contact'}}};
+  const inset=withBowInset(scene,.03);
+  for(const sign of [-1,1]) {
+    const hit=(config,edge)=>new CleaningTrial(config,['bow'],{pose:{x:-4.42,y:0,z:0,yaw:0}}).step(.1,[
+      {...scene.mirrors[0],x:0,y:sign*(edge+.5),z:2.38,azimuth:Math.PI,tilt:Math.PI/2,width:1,height:.5}
+    ]).bowHit;
+    const side=sign>0?/左/:/右/;
+    assert.match(hit(scene,1.56),side);
+    assert.equal(hit(inset,1.56),null);
+    assert.match(hit(inset,1.54),side);
+  }
 });
 
 test('known road widths must admit the stowed transport envelope including both front probes',()=>{

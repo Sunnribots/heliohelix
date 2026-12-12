@@ -1,4 +1,4 @@
-import {normalizeArm} from './arm-geometry.mjs';
+import {withWashDesign,designs} from './wash-design.mjs';
 import {FieldMap} from './field-map.mjs';
 import {Engine} from './engine.mjs';
 import {CleaningTrial, INTERACTIONS, routeObstruction} from './interactions.mjs';
@@ -289,7 +289,7 @@ function updateMission(ids,locked) {
   el('washedRow').hidden=!find;
   for(const input of el('washedLanes').querySelectorAll('input'))input.disabled=locked || !find;
   if(find) {
-    const planner=new LaneMission({...pendingScene,mission:selectedMission(ids)});
+    const planner=new LaneMission({...sceneForLoad(),mission:selectedMission(ids)});
     const lane=planner.select(0);
     missionPreview={...planner.summary(0,new Set()),following:lane?planner.find(lane.toM)?.label:null};
     note.textContent=lane?'目标 '+lane.label+' · 待洗 '+lane.ids.length+' 面 · 距入口 '+lane.distanceM.toFixed(1)+' m。勾选已洗镜道可跳过该道。':
@@ -331,22 +331,33 @@ function configureOptions(recipe,scene=pendingScene) {
 // Always derive the departure snapshot from the original scene. Changing the
 // facing reimports it, and switching back to the exercise restores its stocks.
 const hasDepartureChoice=()=>!publicDemo && pendingSource==='delingha-multi' && !!pendingScene;
-const longStroke=()=>pendingSource==='delingha-50mw' && strokeMode==='long';
+const designScene=source=>!publicDemo && (source==='delingha-50mw' || source==='delingha-multi');
+const designAvailable=()=>designScene(pendingSource) && !!pendingScene;
 function sceneForLoad(){
   const scene=hasDepartureChoice()?departureScene(pendingScene,departureMode):pendingScene;
-  if(!longStroke())return scene;
-  const arm=normalizeArm({...scene.vehicle.arm,strokeM:1.8});
-  return {...scene,vehicle:{...scene.vehicle,arm}};
+  return designAvailable()?withWashDesign(scene,strokeMode):scene;
 }
 function showStrokeChoice() {
-  el('strokeRow').hidden=pendingSource!=='delingha-50mw';
-  el('strokeNote').textContent=longStroke()?'仅改变仿真小臂行程，保留原始镜位和 4 m 道宽。长行程未经实车验证。':
-    '沿用原车行程。超出作业范围时保留未洗记录，可切换长行程对照。';
+  el('strokeRow').hidden=!designAvailable();
+  if(!designAvailable())return;
+  const {vehicle:v,road}=sceneForLoad();
+  const arm=v.arm,width=v.transportWidth;
+  const dimensions='全缩销距 '+arm.pinLength.toFixed(2)+' m · 全伸 '+(arm.pinLength+arm.strokeM).toFixed(2)+
+    ' m · 外宽 '+width.toFixed(2)+' m · 道宽 '+road.width.toFixed(2)+' m · 居中单侧余量 '+Math.round((road.width-width)*500)+' mm';
+  const note={
+    standard:'沿用原车模型，超出作业范围的镜面单独记录。',
+    long:'只加长行程，保留原伺服响应。可切换「连续换镜」比较换镜时间。',
+    tuned:'调整小臂位置和阻尼增益，保持原推力和速度限制。',
+    compact:'在伺服调优基础上，双弓与探头每侧内移 30 mm。',
+    efficient:'缩短全缩销距 100 mm 并调优伺服。换镜时小臂全缩，净空足够才保持大臂展开。'
+  }[strokeMode];
+  el('strokeNote').textContent=dimensions+'。'+note+(strokeMode==='standard'?'':' 仅供仿真，待实车校核。');
 }
 el('strokeMode').onchange=()=>{
   if(config || preparing || loading)return;
   strokeMode=el('strokeMode').value;
-  showStrokeChoice();syncSceneUrl(pendingSource);
+  sceneDesigns.set(pendingSource,strokeMode);
+  showStrokeChoice();syncSceneUrl(pendingSource);updateSetup();
 };
 function departureStock({vehicle,service}) {
   const water=service.initialWaterL??vehicle.tank.capacityL;
@@ -383,7 +394,7 @@ function updateSetup() {
   el('restoreScenes').hidden=!removed.size;
   el('restoreScenes').disabled=locked || preparing;
   el('restoreScenes').textContent='恢复内置场景（'+removed.size+'）';
-  el('strokeMode').disabled=locked || preparing || pendingSource!=='delingha-50mw';
+  el('strokeMode').disabled=locked || preparing || !designAvailable();
   el('mirrorFacing').disabled=locked || preparing || !facingDoc;
   const lighting=config?.lighting??selectedLighting();
   el('period').disabled=locked || preparing || !pendingScene;
@@ -442,7 +453,7 @@ function updateTrialPanel() {
   progress.hidden=!multi && !lane;
   if(lane) {
     let summary='目标 '+lane.label+' · '+lane.count+' 面';
-    if(longStroke())summary+=' · 1.80 m 试验臂';
+    if(designAvailable() && strokeMode!=='standard')summary+=' · '+designs[strokeMode].label+' '+config.vehicle.arm.strokeM.toFixed(2)+' m';
     if(lane.remainingM>0)summary+=' · 距入口 '+lane.remainingM.toFixed(1)+' m';
     if(nextLane)summary+=' → 下一条 '+nextLane.label;
     else if(!s && lane.following)summary+=' → 可接续 '+lane.following;
@@ -489,6 +500,16 @@ function updateTrialPanel() {
   el('trialCompleted').title=completed.join('、');
   el('trialTime').textContent=(s?.elapsedS??0).toFixed(1)+' s';
   el('trialArea').textContent=((s?.coverage??0)*100).toFixed(1)+'% · 累计 '+(s?.totalAreaM2??0).toFixed(2)+' m²';
+  const efficiency=el('trialEfficiency'),speed=el('trialSpeed'),reading=s?.sensors;
+  const transfers=el('trialTransfers');
+  transfers.parentElement.hidden=!selectedIds.includes('telescope') || !selectedIds.includes('nextMirror');
+  transfers.textContent=(s?.transferCount??0)+' 次';
+  efficiency.parentElement.hidden=!selectedIds.includes('telescope');
+  efficiency.textContent=!s?.elapsedS?'待计时':Number.isFinite(s.totalAreaM2)?
+    (s.totalAreaM2*3600/s.elapsedS).toFixed(1)+' m²/h':'无数据';
+  speed.parentElement.hidden=!selectedIds.includes('navigation') && !selectedIds.includes('nextMirror');
+  speed.textContent=!s?.elapsedS||reading?.reason==='等待传感器首帧'?'待采样':
+    reading?.usable && Number.isFinite(reading.speedMps)?(reading.speedMps*3.6).toFixed(1)+' km/h':'无信号';
   const waiting=s?.waiting?.join(' · ') || (s?.sensors?.usable===false && s.sensors.reason) ||
     (blocked && service.reason) || resumeNotice || lane?.reason || '';
   const notice=el('trialWaiting');
@@ -783,7 +804,7 @@ async function activate(next,ids) {
   let source=pendingSource==='delingha-multi'?multiSource(config):config.source;
   if(hasDepartureChoice() && ids.includes('service'))
     source+=' · '+el('departureMode').selectedOptions[0].textContent+' · '+departureStock(config);
-  if(longStroke())source+=' · 长行程试验臂 1.80 m';
+  if(designAvailable())source+=' · '+designs[strokeMode].label+' · 小臂行程 '+v.arm.strokeM.toFixed(2)+' m · '+el('strokeNote').textContent;
   if(config.road?.previewOnly) {
     const hit=routeObstruction(v,startPose,initialFrame.mirrors);
     source='规划线几何回放 · '+(hit?'按当前镜面模型，起点车身净空不足':'未核验全程净空');
@@ -836,7 +857,7 @@ function syncSceneUrl(source) {
   else url.searchParams.delete('facing');
   if(source && !importedFiles.has(source) && scenePeriods.has(source))url.searchParams.set('period',scenePeriods.get(source));
   else url.searchParams.delete('period');
-  if(source==='delingha-50mw' && longStroke())url.searchParams.set('arm','long');
+  if(designScene(source) && strokeMode!=='standard')url.searchParams.set('arm',strokeMode);
   else url.searchParams.delete('arm');
   const order=source && !importedFiles.has(source) && sceneMissions.get(source);
   if(order && (order.mode==='continuous' || order.washed.length || url.searchParams.has('task')))url.searchParams.set('task',order.mode);
@@ -937,7 +958,8 @@ async function prepareScene(source,file,requestedFacing) {
       sceneList.add(new Option('导入 · '+file.name,source));
     }
     pendingScene=next;pendingSource=source;el('scene').value=source;
-    el('strokeMode').value=source==='delingha-50mw'?strokeMode:'standard';
+    strokeMode=sceneDesigns.get(source)??'standard';
+    el('strokeMode').value=strokeMode;
     showStrokeChoice();
     facingDoc=adjustable?doc:null;
     showFacingChoice();
@@ -1068,7 +1090,9 @@ document.addEventListener('visibilitychange',()=>{
 for(const id of [...viewFlags,'resolution']) el(id).onchange=draw;
 for(const button of document.querySelectorAll('[data-preset]')) button.onclick=()=>setPreset(button.dataset.preset);
 const params=new URLSearchParams(location.search),requested=params.get('scene');
-let strokeMode=requested==='delingha-50mw' && params.get('arm')==='long'?'long':'standard';
+const sceneDesigns=new Map();
+let strokeMode='standard';
+if(designScene(requested) && Object.hasOwn(designs,params.get('arm')))sceneDesigns.set(requested,params.get('arm'));
 try {
   for(const option of builtins)if(localStorage.getItem(deletionKey(option.value))==='1') {
     removed.add(option.value);

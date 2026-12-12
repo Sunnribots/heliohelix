@@ -46,12 +46,15 @@
           <p id="facingNote" role="status"></p>
         </div>
         <div id="strokeRow" hidden>
-          <label for="strokeMode">小臂行程</label>
+          <label for="strokeMode">清洗车方案</label>
           <select id="strokeMode" aria-describedby="strokeNote">
             <option value="standard">原车模型 · 1.20 m</option>
             <option value="long">长行程试验 · 1.80 m</option>
+            <option value="tuned">伺服调优 · 1.80 m</option>
+            <option value="compact">双弓内移对照 · 1.80 m</option>
+            <option value="efficient">连续换镜 · 1.90 m</option>
           </select>
-          <p id="strokeNote"></p>
+          <p id="strokeNote" role="status"></p>
         </div>
         <div id="periodRow">
           <label for="period">作业时段</label>
@@ -155,7 +158,14 @@
               <div class="trial-heading"><i class="dot" aria-hidden="true"></i><h2 id="trialTitle" tabindex="-1">镜间清洗推演</h2><output id="trialPhase" aria-live="polite">待命</output></div>
               <output id="routeProgress" hidden></output>
               <div id="passProgress" hidden></div>
-              <div id="trialLive" hidden><span>仿真时间 <b id="trialTime">0.0 s</b></span><span>已洗镜面 <b id="trialCompleted">0 面</b></span><span id="trialArea"></span></div>
+              <div id="trialLive" hidden>
+                <span>仿真时间 <b id="trialTime">0.0 s</b></span>
+                <span>已洗镜面 <b id="trialCompleted">0 面</b></span>
+                <span id="trialArea"></span>
+                <span title="全缩小臂、保持大臂展开，到达下一面镜后计一次" hidden>同侧接续 <b id="trialTransfers"></b></span>
+                <span title="本次推演累计实际清洗面积除以仿真总时长，含行驶、等待和补给">平均效率 <b id="trialEfficiency">待计时</b></span>
+                <span>实测车速 <b id="trialSpeed">待采样</b></span>
+              </div>
               <p id="trialWaiting" role="status" hidden></p>
               <details id="missedMirrors" hidden><summary></summary><ul></ul></details>
               <div id="serviceActions" class="service-actions" hidden><span id="servicePrompt" role="status"></span><button id="serviceConfirm" class="primary" hidden></button><button id="serviceAdvance" hidden>充电 10 仿真分钟</button><button id="serviceDisconnect" hidden>人工断电，恢复任务</button></div>

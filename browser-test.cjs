@@ -8,7 +8,8 @@ const publicDemo=process.env.HELIOHELIX_PUBLIC==='1';
 const echoOnly=process.env.HELIOHELIX_ECHO==='1';
 const entryOnly=process.env.HELIOHELIX_ENTRY==='1';
 const missionOnly=process.env.HELIOHELIX_MISSION==='1';
-const singleOnly=process.env.HELIOHELIX_SINGLE==='1' && !publicDemo;
+const designOnly=process.env.HELIOHELIX_DESIGN==='1' && !publicDemo;
+const singleOnly=designOnly || process.env.HELIOHELIX_SINGLE==='1' && !publicDemo;
 const lightOnly=missionOnly || singleOnly || process.env.HELIOHELIX_LIGHT==='1';
 const cornerOnly=lightOnly || entryOnly || process.env.HELIOHELIX_CORNERS==='1';
 // Keep the same layout but reduce software WebGL work for repeated ECS checks.
@@ -83,16 +84,24 @@ async function inspectCanvas(page) {
 
 async function exerciseSingle(page) {
   await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled);
-  assert.equal(await page.$eval('#strokeMode',el=>el.value),'long');
+  assert.equal(await page.$eval('#strokeMode',el=>el.value),designOnly?'efficient':'long');
   await page.select('#strokeMode','standard');
   assert.equal(new URL(page.url()).searchParams.has('arm'),false);
   await page.select('#strokeMode','long');
   assert.equal(new URL(page.url()).searchParams.get('arm'),'long');
+  if(designOnly){
+    await page.select('#strokeMode','compact');
+    assert.match(await page.$eval('#strokeNote',el=>el.textContent),/外宽 3\.11 m.*445 mm/);
+    await page.select('#strokeMode','efficient');
+    assert.equal(new URL(page.url()).searchParams.get('arm'),'efficient');
+    assert.match(await page.$eval('#strokeNote',el=>el.textContent),/3\.43 m.*5\.33 m.*外宽 3\.17 m.*415 mm/);
+    assert.equal(await page.$eval('#period',el=>el.value),'night');
+  }
   await checkSensorDefaults(page);
   await choose(page,modules);
   await load(page,modules);
   assert.ok(await page.$eval('#strokeMode',el=>el.disabled));
-  assert.match(await page.$eval('#source',el=>el.textContent),/1\.80 m/);
+  assert.match(await page.$eval('#source',el=>el.textContent),designOnly?/1\.90 m/:/1\.80 m/);
   await page.click('#washView');
   await page.waitForSelector('.mirror-labels span',{visible:true});
   await page.click('#layersToggle');
@@ -121,7 +130,17 @@ async function exerciseSingle(page) {
     }
   }
   assert.ok(await page.$eval('#missedMirrors',el=>el.hidden));
-  return {checked:18};
+  const stats=await page.evaluate(()=>['trialTime','trialArea','trialEfficiency','trialTransfers','trialSpeed'].map(id=>document.getElementById(id).textContent));
+  assert.ok(Math.abs(parseFloat(stats[2])-365.4*3600/parseFloat(stats[0]))<.1);
+  if(designOnly){
+    assert.equal(parseInt(stats[3]),17);
+    assert.ok(parseFloat(stats[0])<500);
+    assert.match(stats[4],/km\/h/);
+    await page.setViewport({width:390,height:844,deviceScaleFactor:1});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollHeight<=innerHeight+1 && document.documentElement.scrollWidth<=innerWidth+1));
+    await page.screenshot({path:path.resolve('..','mobile.png')});
+  }
+  return {checked:18,stats};
 }
 
 async function main() {
@@ -146,8 +165,9 @@ async function main() {
       {width:viewportOnly||cornerOnly?1512:880,height:854,deviceScaleFactor:cornerScale});
     const start=new URL(base);
     if(!publicDemo)start.search=(echoOnly||viewportOnly||cornerOnly)?'?scene=delingha-multi&facing=tower':'?scene=factory';
+    if(process.env.HELIOHELIX_CROSS_DESIGN==='1' && !publicDemo)start.searchParams.set('arm','efficient');
     if(missionOnly && !publicDemo){start.searchParams.set('task','find');start.searchParams.set('washed','west-58');}
-    if(singleOnly)start.search='?scene=delingha-50mw&facing=tower&arm=long';
+    if(singleOnly)start.search='?scene=delingha-50mw&facing=tower&arm='+(designOnly?'efficient&period=night':'long');
     if(!lightOnly)start.searchParams.set('task','continuous');
     const response=await page.goto(start.href,{waitUntil:'domcontentloaded'});
     assert.equal(response.status(),200);
@@ -690,6 +710,8 @@ async function exerciseLight(page,responses) {
     }
     await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled);
     assert.equal(await page.$eval('#scene',el=>el.value),scene);
+    if(process.env.HELIOHELIX_CROSS_DESIGN==='1' && !publicDemo)
+      assert.equal(await page.$eval('#strokeMode',el=>el.value),'efficient');
     assert.equal(responses.get(base.pathname+'delingha-multi.json'),publicDemo?undefined:200);
     assert.deepEqual(await page.$eval('#period',el=>[el.value,el.disabled]),[period,false]);
     let models=await checkSensorDefaults(page);
