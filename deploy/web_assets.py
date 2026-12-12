@@ -1,6 +1,7 @@
 """Static assets shared by the field workspace and the public model demo."""
 MODEL_ASSETS = (
     'studio.css', 'field-map.css', 'field-map.mjs', 'ring-geometry.mjs', 'app.mjs', 'scene.mjs', 'view.mjs', 'engine.mjs', 'interactions.mjs',
+    'signal-chart.css', 'signal-chart.mjs', 'signal-sampler.mjs', 'signal-history.mjs',
     'service.mjs', 'steering.mjs', 'corner-echo.mjs', 'models.mjs', 'rtk.mjs', 'model-dialog.mjs', 'control-cards.mjs', 'scene-tree.mjs',
     'arm-geometry.mjs', 'truck.mjs', 'docking.mjs', 'dock-view.mjs', 'occupancy.mjs',
     'vendor/octomap.wasm', 'vendor/three.module.min.js', 'vendor/helio-cjk.woff2',

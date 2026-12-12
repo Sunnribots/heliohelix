@@ -7,6 +7,8 @@ const path = require('node:path');
 const publicDemo=process.env.HELIOHELIX_PUBLIC==='1';
 const echoOnly=process.env.HELIOHELIX_ECHO==='1';
 const cornerOnly=process.env.HELIOHELIX_CORNERS==='1';
+// Keep the same layout but reduce software WebGL work for repeated ECS checks.
+const cornerScale=cornerOnly && !Object.keys(process.env).some(k=>k.endsWith('_SCREENSHOT')) ? .5:1;
 const viewportOnly=process.env.HELIOHELIX_VIEWPORT==='1';
 const base = new URL(publicDemo ? (process.env.HELIOHELIX_PUBLIC_URL || 'https://heliohelix.sunnribot.com/') : 'https://8.141.17.78/heliohelix/');
 const toolRoot = process.env.BROWSER_TOOLS || process.env.MFOSOSS_BROWSER_TOOLS || '/opt/mfososs/diagnostics/browser-tools';
@@ -89,12 +91,12 @@ async function main() {
     page.on('response',r => responses.set(new URL(r.url()).pathname,r.status()));
     page.on('requestfailed',r => {if (r.resourceType() !== 'image') failed.push(r.url()+': '+r.failure()?.errorText);});
     if (process.env.STAGE_DIR) await stageIntercept(page,process.env.STAGE_DIR);
-    await page.setViewport({width:viewportOnly||cornerOnly?1512:880,height:854,deviceScaleFactor:1});
+    await page.setViewport({width:viewportOnly||cornerOnly?1512:880,height:854,deviceScaleFactor:cornerScale});
     const start=new URL(base);
     if(!publicDemo)start.search=(echoOnly||viewportOnly||cornerOnly)?'?scene=delingha-multi&facing=tower':'?scene=factory';
     const response=await page.goto(start.href,{waitUntil:'domcontentloaded'});
     assert.equal(response.status(),200);
-    const result=cornerOnly?await exerciseCorners(page):viewportOnly?await exerciseViewport(page,responses):
+    const result=cornerOnly?await exerciseCorners(page,temp):viewportOnly?await exerciseViewport(page,responses):
       echoOnly?await exerciseEcho(page,responses):await exerciseConsole(page,temp,responses);
     assert.deepEqual(faults,[]);
     assert.deepEqual(failed,[]);
@@ -598,7 +600,7 @@ async function exerciseViewport(page,responses) {
 }
 
 // Exercise both measured approaches through the same dialog an operator uses.
-async function exerciseCorners(page) {
+async function exerciseCorners(page,temp) {
   const ids=[...modules,'service'];
   await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled);
   await choose(page,ids);
@@ -634,10 +636,71 @@ async function exerciseCorners(page) {
     if(!publicDemo)assert.match(await value('lane'),/58 环.*5 面/);
     result[model]={ahead,lateral:await value('cornerLateral'),corners:await value('cornerCount'),lane:await value('lane'),need:await value('required')};
     if(model==='lidar' && process.env.BUDGET_SCREENSHOT)await page.screenshot({path:process.env.BUDGET_SCREENSHOT});
+    result[model].history=await checkSignalHistory(page,model);
     await page.click('#trialReset');
+    assert.ok(await visible(page,'.signal-empty'));
+    await page.keyboard.press('Escape');
+    assert.equal(await visible(page,'#signalPanel'),false);
   }
   await unload(page);
+  // A short, open test aisle reaches its endpoint even on a software renderer.
+  const replay=path.join(temp,'repeat.json');
+  fs.writeFileSync(replay,JSON.stringify({
+    geometry:{roads:[{id:'r',width_m:5,points:[{x:0,y:0},{x:28,y:0}]}],
+      mirrors:[{id:'wall',x:15,y:6,stationM:15}]}
+  }));
+  await (await page.$('#file')).uploadFile(replay);
+  await page.waitForFunction(()=>document.querySelector('#scene').value==='import');
+  await page.setViewport({width:880,height:720,deviceScaleFactor:.5});
+  await checkStoppedTrial(page,['navigation']);
   return result;
+}
+
+async function checkSignalHistory(page,model) {
+  // Record with the panel closed. Inspect an actual earlier frame after pause.
+  await page.select('#trialRate','10');
+  await page.click('#trialResume');
+  await page.waitForFunction(()=>parseFloat(document.querySelector('#trialTime').textContent)>24);
+  await page.click('#trialRun');
+  await page.click('#signalsToggle');
+  await checkController(page,null);
+  const seek='.signal-seek input',toggle='.signal-filters button';
+  const count=await page.$eval(seek,el=>Number(el.max)+1);
+  assert.ok(count>=48);
+  assert.equal(await page.$$eval('.signal-plots canvas',nodes=>nodes.filter(n=>n.clientWidth>100 && n.clientHeight>50).length),4);
+  await page.$eval(seek,el=>{el.value='0';el.dispatchEvent(new Event('input'));});
+  assert.match(await page.$eval('.signal-seek b',el=>el.textContent),/回看 0.1 s/);
+  const values=await page.$$eval('.signal-plots [data-signal]',els=>
+    Object.fromEntries(els.map(el=>[el.dataset.signal,parseFloat(el.textContent)])));
+  assert.ok(values.rawPoints>=values.usedPoints && values.usedPoints>=values.targetPoints && values.targetPoints>0);
+  assert.ok(values.clarityPct>0 && values.clarityPct<=100 && values.marginDb>=0);
+  assert.ok(values.sensorCells>0 && values.markerCells>=values.hitCells && values.hitCells>0);
+  await page.select('[aria-label="时段"]','0');
+  const receiver='.signal-filters select[aria-label="传感器"]';
+  await page.select(receiver,await page.$eval(receiver,el=>el.options[1].value));
+  assert.equal(await page.$eval('[data-signal="sensorCells"]',el=>parseFloat(el.textContent)),1);
+  await page.select(receiver,'');
+  await page.click('.signal-plots canvas');
+  if(model==='lidar' && process.env.SIGNAL_SCREENSHOT)await page.screenshot({path:process.env.SIGNAL_SCREENSHOT});
+  await page.click(toggle);
+  assert.ok(await visible(page,'.signal-spatial canvas'));
+  assert.match(await page.$eval('.signal-faces',el=>el.textContent),model==='lidar'?/正面.*背面.*侧面/:/全向角反射器/);
+  assert.match(await page.$eval('.signal-spatial select',el=>el.value),/^16\//);
+  await page.click('.signal-spatial canvas');
+  assert.match(await page.$eval('.signal-spatial p',el=>el.textContent),/格心 XYZ/);
+  if(model==='mmwave' && process.env.VOXEL_SCREENSHOT)await page.screenshot({path:process.env.VOXEL_SCREENSHOT});
+  await page.click(toggle);
+  await page.click('.signal-seek button');
+  assert.equal(await page.$eval(seek,el=>el.value===el.max),true);
+  await page.setViewport({width:390,height:854,deviceScaleFactor:1});
+  assert.ok(await page.$eval('#signalPanel',el=>el.getBoundingClientRect().left>=0 &&
+    el.scrollWidth<=el.clientWidth+1 && document.documentElement.scrollHeight<=innerHeight));
+  await page.setViewport({width:1512,height:854,deviceScaleFactor:cornerScale});
+  await page.click('#sceneTreeToggle');
+  assert.equal(await visible(page,'#signalPanel'),false);
+  await page.click('#signalsToggle');
+  assert.equal(await visible(page,'#treePanel'),false);
+  return {count,...values};
 }
 
 // HELIOHELIX_ECHO=1 covers model selection and the first GNSS epochs without
@@ -909,7 +972,7 @@ async function exerciseConsole(page,temp,responses) {
   await page.click('#inspectorClose');
   await unload(page);
   await checkStoppedTrial(page,['navigation','service'],/补水位|补给通道/);
-  await checkStoppedTrial(page,['navigation'],/可通行终点/);
+  await checkStoppedTrial(page,['navigation']);
   const badFixture=path.join(temp,'invalid.json');
   fs.writeFileSync(badFixture,'{');
   await (await page.$('#file')).uploadFile(badFixture);
@@ -1001,10 +1064,28 @@ async function checkStoppedTrial(page,ids,reason) {
     assert.match(await page.$eval('#trialWaiting',e=>e.textContent),reason);
   } else assert.equal(await page.$eval('#trialPhase',e=>e.textContent),'已到路段终点');
   await page.click('#trialResume');
-  await new Promise(resolve=>setTimeout(resolve,250));
-  assert.equal(await visible(page,'#trialResume'),true);
-  assert.match(await page.$eval('#trialWaiting',e=>e.textContent),reason);
-  assert.deepEqual(await snapshot(),before);
+  if(ids.includes('service')) {
+    await new Promise(resolve=>setTimeout(resolve,250));
+    assert.equal(await visible(page,'#trialResume'),true);
+    assert.match(await page.$eval('#trialWaiting',e=>e.textContent),reason);
+    assert.deepEqual(await snapshot(),before);
+  } else {
+    await page.waitForFunction(t=>parseFloat(document.querySelector('#trialTime').textContent)>t &&
+      document.querySelector('#passProgress').textContent.includes('第 2 趟'),{},parseFloat(before[0]));
+    assert.equal(await visible(page,'#trialRun'),true);
+    assert.ok(parseFloat((await snapshot())[1])<parseFloat(before[1]));
+    await page.click('#trialRun');
+    await page.click('#signalsToggle');
+    assert.equal(await visible(page,'.signal-history'),true);
+    assert.match(await page.$eval('.signal-state',el=>el.textContent),/第 2 趟/);
+    await page.$eval('.signal-seek input',el=>{el.value='0';el.dispatchEvent(new Event('input'));});
+    assert.match(await page.$eval('.signal-state',el=>el.textContent),/第 1 趟/);
+    await page.click('#trialResume');
+    await page.waitForFunction(()=>document.querySelector('#passProgress').textContent.includes('第 3 趟'),{timeout:90000});
+    assert.match(await page.$eval('.signal-state',el=>el.textContent),/第 1 趟/);
+    await page.click('.signal-seek button');
+    await page.waitForFunction(()=>document.querySelector('.signal-state').textContent.includes('第 3 趟'));
+  }
   await unload(page);
 }
 async function checkSupplyMap(page) {

@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#172b25">
-  <title>HelioHelix · 镜道几何试验台</title><link rel="stylesheet" href="./studio.css"><link rel="stylesheet" href="./field-map.css">
+  <title>HelioHelix · 镜道几何试验台</title><link rel="stylesheet" href="./studio.css"><link rel="stylesheet" href="./field-map.css"><link rel="stylesheet" href="./signal-chart.css">
 </head>
 <body data-edition="workspace">
 <header class="mast"><div class="brand"><i class="mark" aria-hidden="true"></i>HelioHelix</div><span class="mastline"></span><span>镜场系统仿真</span></header>
@@ -71,10 +71,17 @@
               <button id="layersToggle" title="图层与分辨率" class="viewport-tool" aria-controls="layerTools" aria-expanded="false">
                 <svg viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="m2 6 7-3.5L16 6l-7 3.5L2 6Zm0 3 7 3.5L16 9m-14 3 7 3.5 7-3.5"/></svg><span>图层</span>
               </button>
+              <button id="signalsToggle" title="传感器与回波信号图" class="viewport-tool" aria-controls="signalPanel" aria-expanded="false">
+                <svg viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.4" aria-hidden="true"><path d="M2 2v14h14M4.5 10h2l2-6 3 9 2-6h2"/></svg><span>信号图</span>
+              </button>
             </div>
             <div id="controllerTools" role="group" aria-label="交互控制器"></div>
           </nav>
           <div id="controllerCards" aria-label="已加载控制器" hidden></div>
+          <section id="signalPanel" class="float-panel" aria-labelledby="signalTitle" hidden>
+            <header class="panel-heading"><h2 id="signalTitle">传感器与回波信号</h2><button class="close" id="signalsClose" aria-label="收起信号图">×</button></header>
+            <div class="signal-body"></div>
+          </section>
           <aside id="treePanel" class="tree-panel float-panel" aria-labelledby="treeTitle" hidden>
             <header class="panel-heading"><h2 id="treeTitle">场景组件</h2><button class="close" id="treeClose" aria-label="收起组件树">×</button></header>
             <nav id="componentTree" aria-label="场景组件树"></nav>
@@ -106,6 +113,7 @@
             <div class="trial-status">
               <div class="trial-heading"><i class="dot" aria-hidden="true"></i><h2 id="trialTitle" tabindex="-1">镜间清洗推演</h2><output id="trialPhase" aria-live="polite">待命</output></div>
               <output id="routeProgress" hidden></output>
+              <div id="passProgress" hidden></div>
               <div id="trialLive" hidden><span>仿真时间 <b id="trialTime">0.0 s</b></span><span>已洗镜面 <b id="trialCompleted">0 面</b></span><span id="trialArea"></span></div>
               <p id="trialWaiting" role="status" hidden></p>
               <details id="missedMirrors" hidden><summary></summary><ul></ul></details>
@@ -113,7 +121,7 @@
             </div>
             <div class="trial-actions">
               <button id="trialRun" class="primary">运行镜道推演</button>
-              <button id="trialResume" class="primary" aria-describedby="trialWaiting" hidden>继续推演</button>
+              <button id="trialResume" class="primary" aria-describedby="passProgress trialWaiting" hidden>继续推演</button>
               <button id="trialReset" disabled>复位</button><label><span>仿真速度</span> <select aria-label="仿真速度" id="trialRate"><option value="tour" hidden id="tourRate">连续演示</option><option value="1">1×</option><option value="5">5×</option><option value="10">10×</option></select></label></div>
           </section>
         </div>

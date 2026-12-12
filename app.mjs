@@ -10,6 +10,8 @@ import {SceneTree} from './scene-tree.mjs';
 import {resolveModels} from './models.mjs';
 import {ModelDialog} from './model-dialog.mjs';
 import {ControlCards} from './control-cards.mjs';
+import {SignalHistory} from './signal-history.mjs';
+import {SignalChart} from './signal-chart.mjs';
 
 const el=id=>document.getElementById(id);
 const fmt=new Intl.NumberFormat('zh-CN');
@@ -36,7 +38,7 @@ const models=new ModelDialog({
       throw Error('当前场景不可更改配置');
     const selected=resolveModels({...sceneModels.get(pendingSource),[id]:settings});
     if(trial) {
-      if(!window.confirm('应用新模型需要复位，车辆将回到起点，本轮清洗进度、耗时和水电记录将被清除。确认复位并应用？'))return false;
+      if(!window.confirm('应用新模型需要复位，车辆将回到起点，清洗进度、耗时、水电和信号记录将被清除。确认复位并应用？'))return false;
       clearTrial();
       measure();
     }
@@ -58,11 +60,38 @@ const models=new ModelDialog({
   }
 });
 const cards=new ControlCards(el('controllerCards'),models,el('controllerTools'),()=>{
+  showSignals(false);
   tree.showLayers(false);
   tree.showTree(false);
   tree.closeInspector();
 });
-tree.onOpen=()=>cards.close();
+tree.onOpen=()=>{cards.close();showSignals(false);};
+let chart=null,drawnRevision=-1;
+function updateSignals() {
+  if(el('signalPanel').hidden)return;
+  const history=trial?.signals;
+  if(history && drawnRevision===history.revision)return;
+  chart.update(history??{samples:[],model:null,sensors:config.sensors});
+  drawnRevision=history?.revision??-1;
+}
+function showSignals(open) {
+  el('signalPanel').hidden=!open;
+  el('signalsToggle').setAttribute('aria-expanded',String(open));
+  if(!open)return;
+  tree.showLayers(false);
+  tree.showTree(false);
+  tree.closeInspector();
+  cards.close();
+  chart??=new SignalChart(el('signalPanel').querySelector('.signal-body'));
+  drawnRevision=-1;
+  updateSignals();
+}
+el('signalsToggle').onclick=()=>showSignals(el('signalPanel').hidden);
+el('signalsClose').onclick=()=>{showSignals(false);el('signalsToggle').focus();};
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape' && !el('signalPanel').hidden && !document.querySelector('dialog[open]'))
+    el('signalsClose').click();
+});
 cards.onActiveChange=drawCornerEcho;
 
 function drawCornerEcho() {
@@ -105,7 +134,7 @@ const phases={idle:'待命',approach:'驶入维护位',align:'校正车位',sett
 let wasm, pendingScene=null, pendingSource=defaultScene, facingDoc=null, preparing=false, loading=false, sequence=0;
 let config=null, engine, view, fieldMap, frame, occupancy, startPose, selectedIds=Object.freeze([]);
 let selectedVoxel=null, displaySensorMask=0, activeIds=new Set();
-let trial=null, trialState=null, trialTimer=null, trialClock=0, trialTime=0, trialCarry=0, resumeNotice='';
+let trial=null, trialState=null, trialTimer=null, trialClock=0, trialCarry=0, resumeNotice='';
 let dock=null, dockView=null, dockState=null, dockTimer=null, dockClock=0, savedPreset='vehicle';
 
 function notify(message='') {
@@ -263,7 +292,7 @@ function updateTrialPanel() {
     }).filter(Boolean);
     let summary=parts.join('　→　')+(service?'　·　补给 '+service.completedStops+' 次':'');
     if(onDetour)summary+='　·　镜道接续点 '+s.meters.toFixed(1)+' m';
-    if(s?.done && s.canContinue)summary+='　·　点击「继续推演」沿当前环道接续清洗 '+(config.mirrors.length-tasks.length)+' 面';
+    if(s?.continuation==='extend' && config.mirrors.length>tasks.length)summary+='　·　点击「继续推演」沿当前环道接续清洗 '+(config.mirrors.length-tasks.length)+' 面';
     if(summary!==progress.textContent)progress.textContent=summary;
   }
   run.classList.toggle('playing',!!trialTimer);
@@ -275,13 +304,18 @@ function updateTrialPanel() {
   const phase=dockState?'维护舱对接中':s?(trialTimer||s.done||blocked?stage:'已暂停 · '+stage):
     selectedIds.length?'待命 · '+selectedIds.length+' 项控制':'几何展示';
   if(el('trialPhase').textContent!==phase) el('trialPhase').textContent=phase;
+  const pass=el('passProgress');
+  pass.hidden=!(s?.pass>1 || s?.continuation==='repeat');
+  const replay=s?.continuation==='repeat'?'点击「继续推演」从场景起点循环复演，保留余量和历史。':
+    s?.pass>1?'循环复演第 '+s.pass+' 趟'+(selectedIds.includes('telescope')?' · 累计清洗 '+s.totalWashes+' 面次':''):'';
+  if(pass.textContent!==replay)pass.textContent=replay;
   el('trialLive').hidden=!s;
   el('trialCompleted').parentElement.hidden=!selectedIds.includes('telescope');
   el('trialArea').hidden=!selectedIds.includes('telescope');
   el('trialCompleted').textContent=(s?.completedIds.length??0)+' / '+tasks.length+' 面';
   el('trialCompleted').title=s?.completedIds.join('、')??'';
-  el('trialTime').textContent=trialTime.toFixed(1)+' s';
-  el('trialArea').textContent=((s?.coverage??0)*100).toFixed(1)+'% · 累计 '+(s?.cleanedAreaM2??0).toFixed(2)+' m²';
+  el('trialTime').textContent=(s?.elapsedS??0).toFixed(1)+' s';
+  el('trialArea').textContent=((s?.coverage??0)*100).toFixed(1)+'% · 累计 '+(s?.totalAreaM2??0).toFixed(2)+' m²';
   const waiting=s?.waiting?.join(' · ') || (blocked && service.reason) || resumeNotice;
   const notice=el('trialWaiting');
   if(notice.textContent!==waiting)notice.textContent=waiting;
@@ -316,6 +350,7 @@ function updateTrialPanel() {
     prompt.textContent=awaiting || charging || filling ?
       (service.stationLabel??'补给位')+' · '+(charging?'正在充电':filling?'正在注水 · '+service.waterL.toFixed(0)+' L':service.kind==='water'?'注水管已插入，等待开阀':'已对位停稳，等待接电'):'';
   }
+  updateSignals();
   cards.update({config,state:s,running:!!trialTimer,docking:!!dockState,pose:dockState?.pose??s?.pose??startPose,arm:view?.armGeometry});
 }
 function updateDockPanel() {
@@ -367,7 +402,7 @@ function tickTrial() {
     const {x,y}=trialState.pose;
     const neighbours=trial.needsNearbyMirrors?engine.near(x,y).values():[];
     trialState=trial.step(.1,neighbours);
-    trialCarry-=.1;trialTime+=.1;changed=true;
+    trialCarry-=.1;changed=true;
     if(trialState.rtk?.usable===false || trialState.service?.phase==='blocked')break;
     if(adaptive && ((trialState.service?.phase??'work')!==phase || trialState.service?.legLabel!==leg ||
         (moving && rate>3 && nearServiceStop(trialState)))) {
@@ -392,7 +427,8 @@ el('trialRun').onclick=()=>{
   if(!config || !selectedIds.length || dockState)return;
   if(trialTimer){stopTrialClock();updateTrialPanel();return;}
   if(trial)return;
-  trial=new CleaningTrial(config,selectedIds,{pose:startPose,observer:engine.observer});
+  const signals=new SignalHistory(config.sensors,selectedIds.includes('nextMirror')?config.models.nextMirror:null);
+  trial=new CleaningTrial(config,selectedIds,{pose:startPose,observer:engine.observer,signals});
   trialState=trial.snapshot();
   startTrialClock();
 };
@@ -401,8 +437,8 @@ el('trialResume').onclick=()=>{
   // The existing trial owns the coverage grid, resources and the interrupted route.
   try {
     trialState=trial.resume();
-    if(trialState.done || trialState.service?.phase==='blocked') {
-      resumeNotice=trialState.done?'当前已到可通行终点，已保留本次推演进度。':'补给通道仍受阻，车辆保持停车。';
+    if(trialState.service?.phase==='blocked') {
+      resumeNotice='补给通道仍受阻，车辆保持停车。';
       refreshTrial();
       return;
     }
@@ -434,14 +470,13 @@ el('serviceDisconnect').onclick=()=>{
 el('serviceAdvance').onclick=()=>{
   const mode=trialState?.service?.phase;
   if(!trial || !['charging','filling'].includes(mode))return;
-  const key=mode==='charging'?'chargeSeconds':'fillSeconds';
-  const previous=trialState.service[key];
   trialState=trial.advanceService(mode==='charging'?600:60);
-  trialTime+=trialState.service[key]-previous;
   refreshTrial();
 };
 function clearTrial() {
-  stopTrialClock();trial=null;trialState=null;trialTime=0;trialCarry=0;resumeNotice='';
+  stopTrialClock();trial=null;trialState=null;trialCarry=0;resumeNotice='';
+  drawnRevision=-1;
+  chart?.update({samples:[],model:null,sensors:[]});
 }
 el('trialReset').onclick=()=>{
   if(!config || !trial || dockState) return;
@@ -491,6 +526,8 @@ el('dockConnect').onclick=()=>{
 };
 el('dockBoost').onclick=()=>{if(dockState?.phase==='charging')tickDock(600);};
 function releaseScene() {
+  showSignals(false);
+  chart?.destroy();chart=null;
   clearTrial();disconnectDock();dock=null;selectedVoxel=null;activeIds.clear();
   fieldMap?.dispose();fieldMap=null;
   view?.dispose();view=null;occupancy?.dispose();occupancy=null;
@@ -511,6 +548,7 @@ async function activate(next,ids) {
       {...next.docking,bayPose:{x:0,y:0,z:0,yaw:0}}:next.docking);
   }
   config=next;selectedIds=Object.freeze(ids.slice());
+  el('signalsToggle').hidden=!selectedIds.length;
   el('workbench').hidden=false;
   el('setupControls').hidden=true;
   view=new YardView(el('canvas'),config);

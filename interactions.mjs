@@ -319,16 +319,17 @@ class SurfaceCoverage {
 }
 
 export class CleaningTrial {
-  constructor(scene,selection=[],{meters=0,pose,armMode='stowed',armExtensionM=0,observer}={}) {
+  constructor(scene,selection=[],{meters=0,pose,armMode='stowed',armExtensionM=0,observer,signals}={}) {
     this.enabled=new Set(selection);
     const models=resolveModels(scene.models);
     this.models=Object.freeze(Object.fromEntries([...this.enabled].map(id=>[id,models[id]])));
     this.useRtk=this.models.navigation?.model==='multipath';
     this.useCorners=['lidar','mmwave'].includes(this.models.nextMirror?.model);
-    this.cornerEcho=null;
-    this.cornerLock=null;
-    this.rtk=null;
-    this.confirmations=new Map();
+    this.signals=signals;
+    this.elapsedS=0;
+    this.pass=1;
+    this.priorAreaM2=0;
+    this.priorWashes=0;
     this.bowMarginM=(this.models.bow?.marginMm??0)/1000;
     this.routeEnd=routeLength(scene.route);
     const gate=scene.road?.continueAtM;
@@ -339,12 +340,30 @@ export class CleaningTrial {
     for(const id of this.enabled)if(!INTERACTIONS.some(s=>s.id===id))throw new RangeError('未知交互项 '+id);
     this.end=this.nextScene?gate:this.routeEnd;
     this.finishAtExit=!!scene.road?.finishAtExit;
-    this.meters=clamp(meters,0,this.end); this.pose={...routePose(scene.route,this.meters),...pose};
     this.needsNearbyMirrors=this.useRtk||['nextMirror','currentMirror','bow'].some(id=>this.enabled.has(id));
     this.observation=this.enabled.has('nextMirror')||this.enabled.has('currentMirror')?
       (observer??new MirrorObservation(scene.sensors)):null;
-    this.approachRejections=new Map();this.rejectionRows=null;
     this.counts=Object.fromEntries([...this.enabled].map(id=>[id,0]));
+    this.routeSegments=[];
+    let station=0;
+    for(let i=1;i<scene.route.length;i++) {
+      const a=scene.route[i-1], b=scene.route[i];
+      const dx=b.x-a.x,dy=b.y-a.y,len=Math.hypot(dx,dy);
+      if(len)this.routeSegments.push({a,dx,dy,len,station});
+      station+=len;
+    }
+    this.startPass(meters,pose,armMode,armExtensionM);
+  }
+
+  startPass(meters=0,pose,armMode='stowed',armExtensionM=0) {
+    const scene=this.scene;
+    this.meters=clamp(meters,0,this.end);
+    this.pose={...routePose(scene.route,this.meters),...pose};
+    this.cornerEcho=null;
+    this.cornerLock=null;
+    this.rtk=null;
+    this.confirmations=new Map();
+    this.approachRejections=new Map();this.rejectionRows=null;
     this.armMode=armMode; this.armExtensionM=clamp(armExtensionM,0,scene.vehicle.arm?.strokeM??0);
     this.armControl=null; this.completed=new Set(); this.completedArea=0; this.surfaces=new Map(); this.active=[];
     this.steering=this.enabled.has('navigation')||this.enabled.has('nextMirror')?new RollingSteering(scene.vehicle):null;
@@ -357,14 +376,6 @@ export class CleaningTrial {
     this.armMotionPhase='收纳';this.standoffReached=false;
     this.feedExtension=null; this.previousId=null; this.lost=0; this.lastSurface=null;
     this.transfer=null;this.transferCount=0;
-    this.routeSegments=[];
-    let station=0;
-    for(let i=1;i<scene.route.length;i++) {
-      const a=scene.route[i-1], b=scene.route[i];
-      const dx=b.x-a.x,dy=b.y-a.y,len=Math.hypot(dx,dy);
-      if(len)this.routeSegments.push({a,dx,dy,len,station});
-      station+=len;
-    }
     if(this.enabled.has('navigation'))this.service?.prepare(this);
   }
 
@@ -884,15 +895,20 @@ export class CleaningTrial {
     const steps=Math.ceil(dt/stepLimit);
     for(let i=0;i<steps&&!this.done;i++) {
       const seconds=dt/steps,before=this.pose;
+      this.elapsedS+=seconds;
       const phase=this.service?.phase;
       if(this.useRtk && (phase==='outbound'||phase==='returning')) {
         this.counts.navigation++;
-        if(!this.sampleNavigation(local))break;
+        if(!this.sampleNavigation(local)){
+          this.signals?.gap(this.elapsedS,this.pass);
+          break;
+        }
       }
       if(!this.service || !this.enabled.has('navigation'))this.tick(seconds,local,sensorMask);
       else if(this.service.tick(this,seconds)) {
         this.steering.advance(before,this.pose,seconds);
         this.counts.service++;
+        this.signals?.gap(this.elapsedS,this.pass);
         this.cornerEcho=null;this.cornerLock=null;
         this.confirmations.clear();
         this.active=local.filter(m=>Math.hypot(m.x-this.pose.x,m.y-this.pose.y)<=50);
@@ -902,6 +918,11 @@ export class CleaningTrial {
         const oldPose=this.pose,area=this.cleanedArea();
         this.tick(seconds,local,sensorMask);
         this.service.use(Math.hypot(this.pose.x-oldPose.x,this.pose.y-oldPose.y),Math.max(0,this.cleanedArea()-area),seconds);
+      }
+      if(this.done && this.pass>1) {
+        this.repeatRoute();
+        // The supplied neighbourhood belongs to the old end of the route.
+        break;
       }
     }
     return this.snapshot();
@@ -913,9 +934,23 @@ export class CleaningTrial {
     return area;
   }
 
-  get canContinue() {
-    return this.done && (this.nextScene!==null ||
-      !this.finishAtExit && this.enabled.has('navigation') && this.meters<this.routeEnd-.03);
+  get continuation() {
+    if(!this.done)return null;
+    if(this.nextScene || !this.finishAtExit && this.enabled.has('navigation') && this.meters<this.routeEnd-.03)
+      return 'extend';
+    return 'repeat';
+  }
+
+  // The field slice has no surveyed return link. Replay the same work at
+  // station zero without billing a fictitious trip or refreshing the tanks.
+  repeatRoute() {
+    this.priorAreaM2+=this.cleanedArea();
+    this.priorWashes+=this.completed.size;
+    this.pass++;
+    this.finishAtExit=true;
+    this.observation?.retain?.(new Set());
+    this.startPass();
+    this.phase='从场景起点循环复演';
   }
 
   resume() {
@@ -925,7 +960,9 @@ export class CleaningTrial {
       this.service.retry(this);
       this.phase=this.service.snapshot().label;
       this.waiting=this.service.reason?[this.service.reason]:[];
-    } else if(this.canContinue) {
+    } else if(this.continuation==='repeat') {
+      this.repeatRoute();
+    } else if(this.continuation==='extend') {
       if(this.nextScene) {
         this.scene=this.nextScene;
         this.nextScene=null;
@@ -948,8 +985,14 @@ export class CleaningTrial {
 
   advanceService(seconds) {
     if(!Number.isFinite(seconds)||seconds<0)throw new RangeError('补给仿真时长须为非负有限秒数');
-    if(this.service?.phase==='filling')this.service.fill(seconds,this);
-    else this.service?.charge(seconds,this);
+    const service=this.service;
+    if(service && (service.phase==='filling'||service.phase==='charging')) {
+      const before=service.chargeSeconds+service.waterAddedL/service.fillRate;
+      if(service.phase==='filling')service.fill(seconds,this);
+      else service.charge(seconds,this);
+      this.elapsedS+=service.chargeSeconds+service.waterAddedL/service.fillRate-before;
+      this.signals?.gap(this.elapsedS,this.pass);
+    }
     if(this.service && this.service.phase!=='work')this.phase=this.service.snapshot().label;
     return this.snapshot();
   }
@@ -975,7 +1018,10 @@ export class CleaningTrial {
     }
     const frame=on.has('bow') || on.has('telescope') ? vehicleFrame(this.pose) : null;
     this.active=this.needsNearbyMirrors?near.filter(m=>(m.x-this.pose.x)**2+(m.y-this.pose.y)**2<=2500):[];
-    if(this.useRtk && !this.sampleNavigation(this.active)){this.cornerEcho=null;return;}
+    if(this.useRtk && !this.sampleNavigation(this.active)){
+      this.signals?.gap(this.elapsedS,this.pass);
+      this.cornerEcho=null;return;
+    }
     const fix=this.rtk?{x:this.rtk.observedX,y:this.rtk.observedY}:this.pose;
     const station=this.rtk?this.station(fix):this.meters;
     const routeTarget=on.has('navigation')?routePose(scene.route,Math.min(this.end,station+4)):null;
@@ -991,6 +1037,7 @@ export class CleaningTrial {
     const probes=on.has('bow')?scene.sensors.filter((_,i)=>sensorMask&(1<<i)):[];
     if(probes.length)this.bowHit=bowStop(this.active,probes,frame,this.pose,vehicle,this.bowMarginM);
     if(on.has('nextMirror')&&this.target===null)this.acquire(candidates,routeTarget?.yaw??this.pose.yaw);
+    this.signals?.record(this.elapsedS,this.pass,this.pose,this.active,echoes,sensorMask,this.target);
     const m=this.active.find(m=>m.id===this.target);
     // Long-range tracking still guides the approach. The short-range
     // channel must independently see the glass before the arm can engage.
@@ -1213,6 +1260,7 @@ export class CleaningTrial {
       cornerEcho:this.cornerEcho,cornerLock:this.cornerLock,armControl:this.armControl?{...this.armControl}:null,phase:this.phase,targetId:this.target,observedId:this.current,
       unreachable,missed,completedIds:[...this.completed],coverage:this.completed.has(focus)?1:this.surfaces.get(focus)?.fraction??0,cleanedAreaM2:area,
       gapM:this.gap,parallelErrorRad:this.angle,groundRoughnessM:this.roughness,bowHit:this.bowHit,
-      counts:{...this.counts},waiting:this.done?[]:[...this.waiting],done:this.done,canContinue:this.canContinue,swaths};
+      counts:{...this.counts},waiting:this.done?[]:[...this.waiting],done:this.done,canContinue:!!this.continuation,continuation:this.continuation,
+      elapsedS:this.elapsedS,pass:this.pass,totalAreaM2:this.priorAreaM2+area,totalWashes:this.priorWashes+this.completed.size,swaths};
   }
 }

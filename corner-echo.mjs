@@ -1,6 +1,6 @@
 // Marker coordinates use the glass centre as origin. Local X spans the width,
 // Y the height and Z points out of the glass, matching the rendered panel.
-import {MIRROR_RADIUS} from './engine.mjs';
+import {MIRROR_RADIUS,pointCellKey,prismCellKeys} from './engine.mjs';
 import {localToWorld,vehicleFrame} from './truck.mjs';
 
 const signs=[[-1,-1],[1,-1],[1,1],[-1,1]];
@@ -41,6 +41,42 @@ function panel(m) {
 
 function rotate({u,v,n},{x,y,z}) {
   return {x:x*u.x+y*v.x+z*n.x,y:x*u.y+y*v.y+z*n.y,z:x*u.z+y*v.z+z*n.z};
+}
+
+// Match the three 16-sided reflecting discs in fitCornerTargets, excluding
+// their non-reflective mounting bracket. Axes are in panel coordinates.
+const q=Math.SQRT1_2;
+const discs=[
+  [[0,1,0],[0,0,1],[1,0,0]],
+  [[1,0,0],[0,-q,q],[0,q,q]],
+  [[1,0,0],[0,q,q],[0,q,-q]]
+];
+const circle=Array.from({length:16},(_,i)=>[Math.cos(i*Math.PI/8),Math.sin(i*Math.PI/8)]);
+const square=[[-1,-1],[1,-1],[1,1],[-1,1]];
+
+// Called only on admission or a change of mirror geometry. The physical
+// centre is the ray target; a configured range bias moves the measured
+// point, never the marker or the cell in which that ray hit the marker.
+export function markerCells(m,settings) {
+  const p=panel(m);
+  function vector([x,y,z]) {
+    const v=rotate(p,{x,y,z});
+    return [v.x,v.y,v.z];
+  }
+  return markers(m,settings).map(mark=>{
+    const center=along(m,rotate(p,mark),1);
+    const origin=[center.x,center.y,center.z];
+    function prism(path,a,b,axis,w,h,depth) {
+      const u=vector(a),v=vector(b);
+      const polygon=path.map(([s,t])=>origin.map((c,i)=>c+(s*w*u[i]+t*h*v[i])/2));
+      return prismCellKeys(polygon,vector(axis).map(c=>c*depth/2));
+    }
+    const {corner,face,width,height,depth}=mark;
+    const keys=face==='omni'
+      ? [...new Set(discs.flatMap(([a,b,axis])=>prism(circle,a,b,axis,width,width,.045*width)))]
+      : prism(square,[1,0,0],[0,1,0],[0,0,1],width,height,depth);
+    return {corner,face,centerKey:pointCellKey(center),keys};
+  });
 }
 
 // Clip the ray up to the marker against the finite glass/frame envelopes.

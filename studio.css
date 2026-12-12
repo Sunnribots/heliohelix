@@ -143,6 +143,12 @@ main:has(#workbench:not([hidden])) {max-width:none;flex:1;padding:0}
 #controllerTools [aria-expanded=true] small {color:#d4eee0}
 #controllerCards,.float-panel {position:absolute;z-index:3;top:var(--edge);right:var(--panel-right);width:min(320px,var(--available));max-height:calc(100% - var(--edge) - var(--base))}
 .float-panel {overflow:auto;padding:12px 15px 16px}
+#signalPanel {width:min(510px,var(--available));display:flex;flex-direction:column;overflow:hidden}
+#signalPanel .panel-heading {flex:none}
+#passProgress {font-size:12px;color:var(--accent);margin-top:6px;line-height:1.5}
+@media(max-width:1050px) {
+  #viewport:has(#signalPanel:not([hidden])) .trial-status {visibility:hidden}
+}
 @media(max-width:740px) {
   .float-panel,.controller-card {background:var(--panel)}
   #viewport:has(.float-panel:not([hidden]),#controllerCards:not([hidden])) .trial-status {visibility:hidden}

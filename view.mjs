@@ -1274,13 +1274,14 @@ export class YardView {
       this.target.z+=(next.z||0)-(previous.z||0);
     }
     this.pose={...next};
-    // A reset teleports to the original pose, it is not a reverse journey.
-    if(this.hadTrial && !options.cleaning) {
+    // Resets and replay boundaries do not generate road or wheel travel.
+    if(this.hadTrial && (!options.cleaning || this.lastPass!==options.cleaning.pass)) {
       this.lastWheelPose=null;
       for(const {knuckle,spin} of this.vehicle.userData.wheelNodes) {
         knuckle.rotation.z=0;spin.rotation.y=0;
       }
     }
+    this.lastPass=options.cleaning?.pass;
     this.hadTrial=!!options.cleaning;
     if(this.lastWheelPose && (next.x!==this.lastWheelPose.x || next.y!==this.lastWheelPose.y || next.yaw!==this.lastWheelPose.yaw)) {
       const motion=wheelTravel(this.config.vehicle,this.lastWheelPose,next);

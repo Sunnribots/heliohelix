@@ -24,6 +24,28 @@ const cross = (a, b) => [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1
 const minus = (a, b) => a.map((v, i) => v - b[i]);
 const bucket = (x, y) => Math.floor(x / MIRROR_RADIUS) + '/' + Math.floor(y / MIRROR_RADIUS);
 
+// Physical points have stable leaf addresses even where the display uses a
+// coarser cell or has not instantiated the empty-space field.
+const leafAddress = key => MAX_DEPTH+'/'+key;
+export function pointCellKey({x,y,z}) {
+  const point=[x,y,z];
+  return point.every(inWorld) ? leafAddress(pack(...point.map(v=>cellIndex(v,RESOLUTION)))) : null;
+}
+
+function decodeCell(address) {
+  const match = /^(\d{1,2})\/(\d{1,15})$/.exec(address);
+  if (!match) throw new RangeError('体素键无效');
+  const depth = Number(match[1]), index = unpack(Number(match[2]));
+  if (depth > MAX_DEPTH || index.some(i => i >= 2 ** depth)) throw new RangeError('体素键超出层级范围');
+  const [x,y,z] = index.map(i => centre(i,cellSize(depth)));
+  return {x,y,z,depth};
+}
+
+export function cellCenter(address) {
+  const {x,y,z}=decodeCell(address);
+  return {x,y,z};
+}
+
 // Separating axes for the convex shape and a world-aligned voxel. Interval
 // projections are precomputed once per sensor pose or mirror admission.
 function intersectionTester(vertices, faceNormals, edges) {
@@ -74,9 +96,22 @@ function mirrorLeafKeys(mirror) {
   const vertices = [[-1,-1],[1,-1],[1,1],[-1,1]].map(([i,j]) =>
     [x,y,z].map((v,k) => v + i*width*a[k]/2 + j*height*b[k]/2));
   if (!vertices.every(v => v.every(inWorld))) throw new RangeError('镜面超出本地八叉树坐标范围 ' + mirror.id);
-  const intersects = intersectionTester(vertices, [cross(a,b)], [a,b]);
-  const from = XYZ.map((_,i) => cellIndex(Math.min(...vertices.map(v => v[i])), RESOLUTION));
-  const to = XYZ.map((_,i) => cellIndex(Math.max(...vertices.map(v => v[i])), RESOLUTION));
+  return convexLeafKeys(vertices,[cross(a,b)],[a,b]);
+}
+
+// A convex mid-plane polygon in world XYZ, extruded in both directions.
+// Reuse the surface SAT and leaf grid without modifying mirror occupancy.
+export function prismCellKeys(polygon,halfAxis) {
+  const vertices=polygon.flatMap(p=>[-1,1].map(s=>p.map((v,i)=>v+s*halfAxis[i])));
+  const edges=polygon.map((p,i)=>minus(p,polygon[(i+1)%polygon.length]));
+  const normals=edges.map(edge=>cross(halfAxis,edge));
+  return convexLeafKeys(vertices,[halfAxis,...normals],[halfAxis,...edges]).map(leafAddress);
+}
+
+function convexLeafKeys(vertices,normals,edges) {
+  const intersects = intersectionTester(vertices,normals,edges);
+  const from = XYZ.map((_,i) => Math.max(0,cellIndex(Math.min(...vertices.map(v => v[i])), RESOLUTION)));
+  const to = XYZ.map((_,i) => Math.min(2*BIAS-1,cellIndex(Math.max(...vertices.map(v => v[i])), RESOLUTION)));
   const keys = [];
   for (let i = from[0]; i <= to[0]; ++i) for (let j = from[1]; j <= to[1]; ++j)
     for (let k = from[2]; k <= to[2]; ++k) {
@@ -353,12 +388,7 @@ export class Engine {
   }
 
   queryKey(address) {
-    const match = /^(\d{1,2})\/(\d{1,15})$/.exec(address);
-    if (!match) throw new RangeError('体素键无效');
-    const depth = Number(match[1]), packed = Number(match[2]);
-    const index = unpack(packed);
-    if (depth > MAX_DEPTH || index.some(i => i >= 2 ** depth)) throw new RangeError('体素键超出层级范围');
-    const [x,y,z] = index.map(i => centre(i,cellSize(depth)));
+    const {x,y,z,depth}=decodeCell(address);
     return this.query(x,y,z,depth);
   }
 

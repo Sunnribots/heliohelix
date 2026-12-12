@@ -4,6 +4,7 @@ import {readFileSync} from 'node:fs';
 import {chain,cut,blend,turnRadius} from './deploy/export-delingha-multi.cjs';
 import {importScene,routeLength} from './scene.mjs';
 import {Engine} from './engine.mjs';
+import {SignalHistory} from './signal-history.mjs';
 import {CleaningTrial,INTERACTIONS} from './interactions.mjs';
 import {RoutePlanner} from './service.mjs';
 
@@ -29,7 +30,7 @@ test('补给自动确认和流量校验，转场不分配任务镜',()=>{
   assert.throws(()=>importScene(doc),/作业镜/);
 });
 
-test('暂停续行保留当前状态，分段停车需显式放行，终点不能越界',()=>{
+test('暂停续行保留当前状态，末段可启动循环，跨轮不再停在中间分段',()=>{
   const doc={geometry:{roads:[{id:'r',width_m:4,points:[{x:0,y:0},{x:24,y:0}]}],
     mirrors:[{id:'a',x:5,y:5,stationM:5},{id:'b',x:19,y:5,stationM:19}]},
     heliohelix:{continueAtM:12,finishAtExit:true,workSections:[{id:'w',fromM:0,kind:'wash',mirrorSide:'left'}]}};
@@ -43,8 +44,22 @@ test('暂停续行保留当前状态，分段停车需显式放行，终点不�
   assert.deepEqual(trial.resume().pose,stop.pose);
   assert.equal(trial.scene.mirrors.length,2);
   const end=trial.step(10,[]);
-  assert.ok(end.done && !end.canContinue && Math.abs(end.meters-24)<.03);
-  assert.deepEqual(trial.resume(),end);
+  assert.ok(end.done && end.canContinue && Math.abs(end.meters-24)<.03);
+  assert.equal(end.continuation,'repeat');
+  const again=trial.resume();
+  assert.equal(again.pass,2);
+  assert.equal(again.done,false);
+  assert.equal(again.meters,0);
+  assert.equal(again.elapsedS,end.elapsedS);
+  let state=again,passedGate=false;
+  for(let i=0;i<500;i++) {
+    state=trial.step(.1);
+    assert.ok(!state.done && state.meters>=0 && state.meters<=24);
+    if(state.meters>13)passedGate=true;
+  }
+  assert.ok(passedGate && state.pass>=5);
+  assert.equal(state.counts.navigation,again.counts.navigation+500);
+  assert.ok(Math.abs(state.elapsedS-again.elapsedS-50)<1e-7);
 });
 
 // Site coordinates remain on the protected ECS and never enter Git.
@@ -68,7 +83,8 @@ test('50 MW 洗完第 58 环再补给，预算包含第 59 环续洗段，收臂
       assert.ok(link && link.distance<plan.distance,'充电后直行转补水');
     }
   }
-  const trial=new CleaningTrial(scene,INTERACTIONS.map(i=>i.id),{observer:engine.observer});
+  const signals=new SignalHistory(scene.sensors,scene.models?.nextMirror);
+  const trial=new CleaningTrial(scene,INTERACTIONS.map(i=>i.id),{observer:engine.observer,signals});
   let s=trial.snapshot(),checkpoint,detourM=0,backs=0,ticks=0;
   const stages=new Set(),sections=new Set(),stops=new Set();
   const reverse={wash:0,service:0};
@@ -157,11 +173,31 @@ test('50 MW 洗完第 58 环再补给，预算包含第 59 环续洗段，收臂
   }
   console.log({resumed:s.meters,completed:s.completedIds.length,missed:s.missed.map(m=>m.reason),area:s.cleanedAreaM2});
   assert.ok(s.done && Math.abs(s.meters-routeLength(scene.route))<.05);
-  assert.ok(s.meters>stop.meters && !s.canContinue);
+  assert.ok(s.meters>stop.meters && s.canContinue && s.continuation==='repeat');
   assert.equal(s.completedIds.length,scene.mirrors.length);
   assert.equal(s.service.completedStops,2);
   assert.equal(s.missed.length,0);
-  assert.deepEqual(trial.resume(),s);
+  const replay=trial.resume();
+  assert.ok(!replay.done && replay.pass===2 && replay.meters===0);
+  assert.equal(replay.totalWashes,s.completedIds.length);
+  assert.equal(replay.completedIds.length,0);
+  assert.equal(replay.totalAreaM2,s.cleanedAreaM2);
+  assert.equal(replay.elapsedS,s.elapsedS);
+  assert.deepEqual(replay.counts,s.counts);
+  for(const key of ['energyKWh','waterL','chargeSeconds','waterAddedL','odometerM','completedStops'])
+    assert.equal(replay.service[key],s.service[key],key);
+  assert.equal(replay.service.budget.section,scene.road.workSections[0].id);
+  assert.equal(replay.service.budget.mirrors,5);
+  let next=replay;
+  for(let i=0;i<60000 && next.pass===2 && next.service.phase!=='blocked';i++)
+    next=trial.step(.1,engine.near(next.pose.x,next.pose.y).values());
+  assert.equal(next.pass,3,next.service.reason??next.phase);
+  assert.equal(next.totalWashes,2*scene.mirrors.length);
+  assert.ok(Math.abs(next.totalAreaM2-2*s.cleanedAreaM2)<.001);
+  assert.ok(signals.samples.some(r=>r.gap));
+  for(const pass of [1,2])assert.ok(signals.samples.some(r=>r.pass===pass && r.usedPoints>0 && r.clarityPct>0));
+  console.log({pass:next.pass,washes:next.totalWashes,time:next.elapsedS,stops:next.service.completedStops,
+    frames:signals.samples.length,withReturns:signals.samples.filter(r=>r.rawPoints>0).length});
   // Remove the proposed western connection. Keep the same initial stocks,
   // mirror assignments and inlet positions. No implicit reverse-path fallback.
   const closed={...scene,service:{...scene.service,stations:stations.map(({exit,returnStationM,...rest})=>rest)}};

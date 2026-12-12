@@ -1,0 +1,36 @@
+.signal-body {
+  min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;
+  scrollbar-color:#b4c5b9 transparent;container-type:inline-size;
+  color:var(--muted);font-size:12px;line-height:1.5;font-variant-numeric:tabular-nums;
+}
+.signal-body button,.signal-body select {padding:4px 7px;min-width:0;font-size:12px;line-height:1.4}
+.signal-body button {color:var(--accent);white-space:nowrap}
+.signal-body button:focus-visible,.signal-body select:focus-visible,.signal-body input:focus-visible {outline-offset:-2px}
+.signal-filters,.signal-seek,.signal-heading,.signal-legend {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.signal-filters select:first-child {flex:1}
+.signal-filters button[aria-pressed=true] {background:#e3efe6}
+.signal-seek {margin:9px 0 5px}
+.signal-seek b {color:var(--ink);min-width:5em}
+.signal-seek input {flex:1;min-width:0;margin:0;accent-color:var(--accent);cursor:pointer}
+.signal-seek button:disabled {opacity:1;background:#e3efe6;border-color:transparent}
+.signal-empty {padding:16px 0}
+.signal-state {display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap;padding:6px 9px;background:#edf4ed;border-radius:5px;color:#365c4a;overflow-wrap:anywhere}
+.signal-heading {justify-content:space-between;gap:4px 8px;padding:9px 0 4px}
+.signal-heading h3 {color:var(--ink);font-size:12px}
+.signal-legend {gap:3px 12px}
+.signal-legend span {display:flex;align-items:center;gap:4px;font-size:11px;white-space:nowrap}
+.signal-legend span::before {content:'';display:block;width:11px;border-top:2px solid var(--series)}
+.signal-legend b {color:var(--series);font-size:12px;font-weight:600}
+.signal-body canvas {display:block;width:100%;cursor:crosshair}
+.signal-plots canvas {height:clamp(76px,10.5dvh,94px)}
+.signal-spatial canvas {height:clamp(152px,28dvh,280px);margin:8px 0;background:#eff5ee;border-radius:5px}
+.signal-spatial select {display:block;width:100%;margin-bottom:5px}
+.signal-note {margin-top:8px;font-size:11px}
+@container (max-width:320px) {
+  .signal-filters {gap:4px}
+  .signal-filters select:first-child {flex-basis:100%}
+  .signal-filters select:nth-child(2) {flex:1}
+  .signal-seek input {order:1;flex-basis:100%}
+  .signal-seek button {margin-left:auto}
+  .signal-legend {gap:3px 7px}
+}
