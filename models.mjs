@@ -12,6 +12,17 @@ const cornerFields=()=>[
   field('rangeBiasMm','测距零偏','mm',-100,100,1,0,'正值表示测得距离偏远')
 ];
 
+const pedestrianFields=()=>[
+  field('rangeM','周向识别距离','m',15,50,1,24),
+  field('marginM','侧向余量','m',.3,1.5,.1,.6),
+  field('clearS','连续净空时间','s',.5,5,.1,1)
+];
+const meetingFields=()=>[
+  field('rangeM','会车探测距离','m',25,50,1,36),
+  field('gapM','车间净距下限','m',1,5,.1,2),
+  field('clearS','连续净空时间','s',.5,5,.1,1)
+];
+
 export const MODEL_SPECS=Object.freeze({
   navigation:model('车顶 GNSS / RTK 天线','车身 50 m 内的有限镜面与示例卫星方向。天线坐标以车体原点为基准。','大闭环用定位观测修正循迹航向。靠镜及补给沿规划轨迹限速，定位无解时停车。',
     choice('ideal','轮速惯导递推','从出发点起仅用轮速与惯导递推，不校正累计漂移。保留原方案编号供旧配置对照。'),
@@ -79,6 +90,16 @@ export const MODEL_SPECS=Object.freeze({
     choice('exact','法向无附加零偏','用测距点拟合镜面法向，不附加角度零偏。'),
     choice('offset','法向角度偏差','作业调姿时叠加偏航与倾角观测偏差，接触判据保持不变。',[
       field('yawDeg','偏航偏差','°',-3,3,.1,.3),field('tiltDeg','倾角偏差','°',-3,3,.1,0)
+    ])),
+  pedestrian:model('周向人员识别雷达','依照车速、制动距离、双弓外廓与伸臂侧划定动态警戒区。','人员侵入时停车、保持臂位并暂停清洗。连续净空后重建接触。参数仅供仿真。',
+    choice('radar','动态警戒区','按人员雷达的距离、方位和目标外廓判断是否侵入警戒区。',pedestrianFields()),
+    choice('predictive','横穿预判','用目标速度矢量外推横穿轨迹，提前停车。',[
+      ...pedestrianFields(),field('horizonS','预判时长','s',.2,3,.1,1.2)
+    ])),
+  meeting:model('周向车辆雷达','按雷达相对位置、速度、通道宽度与车辆外廓判断会车冲突。','窄道本车停车，人工车模拟退让。宽直道有足够侧向净空时才允许人工车从侧方通过。仅模拟配合让行的司机。',
+    choice('priority','单道互斥','发现对向车即让行，待雷达确认冲突区清空后再行驶。',meetingFields()),
+    choice('predictive','时距避让','按闭合速度和预计相遇时间制动。对方已退让且距离足够时，允许限速跟行。',[
+      ...meetingFields(),field('horizonS','会车时距','s',2,8,.5,5)
     ])),
   service:model('电池电量与水箱液位','车辆剩余库存和场景内可达补给位。','入道前估算整道耗水、用电及储备。余量不足先补给，作业中不按储备阈值返站。',
     choice('scene','场景储备阈值','用场景的水电储备量加上整道预计用量判断能否进镜道。'),

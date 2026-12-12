@@ -143,6 +143,8 @@ export class SceneTree {
     this.taskMirrorIds=null;
     this.mirrorList=null;
     this.activeMirrors=[];
+    this.trafficList=null;
+    this.activeActors=new Set();
     this.telemetry={};
   }
 
@@ -234,29 +236,53 @@ export class SceneTree {
         ]:[])
       ]);
     }
+    if(config.traffic?.workers || config.traffic?.manualTruck) {
+      this.trafficList=this.group(environment,'人员与人工清洗车',true);
+      this.trafficList.summary.id='trafficToggle';
+      this.trafficList.count=element('span','0');
+      this.trafficList.count.className='node-count';
+      this.trafficList.summary.append(this.trafficList.count);
+    }
     this.mirrorList=this.group(environment,'附近定日镜',false);
     this.mirrorList.summary.id='nearMirrorsToggle';
     this.mirrorCount=element('span','0');this.mirrorCount.className='node-count';
     this.mirrorList.summary.append(this.mirrorCount);
-    if(config.docking && v.battery && v.chargePort)this.node(environment,'dock','维护舱充电');
+    const swap=config.service?.swap;
+    const cycle=()=>this.telemetry.swap??this.telemetry.service?.swap;
+    const storage=()=>cycle()?.storage??this.telemetry.service?.storage;
+    if(swap)this.node(environment,'dock','双侧换电站 · 对接试验');
+    else if(config.docking && v.battery && v.chargePort)this.node(environment,'dock','维护舱充电');
     if(config.service?.stations.length) {
       const facilities=this.group(environment,'补给设施',true).branches;
       const nest=shelterEnvelope(v,config.sensors);
       for(const station of config.service.stations) {
-        this.node(facilities,'station:'+station.id,station.label??station.id,()=>[
-          ['用途',station.kind==='battery'?'车巢充电位':'补水停车位'],
+        const exchange=station.kind==='battery' && swap;
+        const current=()=>cycle()?.stationId===station.id?cycle():null;
+        const name=station.label??station.id;
+        const title=exchange?name.replace(/充电(车巢|仓|站|位)?/g,'换电站'):name;
+        this.node(facilities,'station:'+station.id,title,()=>[
+          ['用途',exchange?'双侧换电站':station.kind==='battery'?'车巢充电位':'补水停车位'],
           ['驶离作业线',metres(station.roadStationM)],['进站距离',metres(routeLength(station.access))],
           ['停车中心',coordinates(station.bay)],['停车朝向',degrees(station.bay.yaw)],
           ...returnRows(station,()=>this.telemetry.service),
           ...(station.kind==='battery'?[
-            ['车巢净长 × 净宽',metres(nest.length)+' × '+metres(nest.clearWidth)],
-            ['门净宽 × 净高',metres(nest.doorWidth)+' × '+metres(nest.clearHeight)]
+            ['车巢净长 × 净宽',metres(nest.length)+' × '+metres(exchange?Math.max(7.8,nest.clearWidth):nest.clearWidth)],
+            ...(exchange?[['门架净高',metres(nest.clearHeight)]]:[['门净宽 × 净高',metres(nest.doorWidth)+' × '+metres(nest.clearHeight)]])
           ]:[]),
-          ...(station.kind==='water'?[['注水位置','水箱顶部，停稳后降管'],['流量',(config.service.fillLPerS??40)+' L/s']]:
+          ...(station.kind==='water'?[['注水位置','水箱顶部，停稳后降管'],['流量',(config.service.fillLPerS??40)+' L/s']]:exchange?[
+            ['双侧轨道','A 组卸下旧包，B 组安装备包'],
+            ['换电阶段',()=>current()?.fault || current()?.label || '待命'],
+            ['紧固机构',()=>current()?.fault?'换电故障':current()?.locked?'双侧锁止':current()?'未锁止':'—'],
+            ['储能容量',(swap.storage?.capacityKWh??v.battery.capacityKWh)+' kWh'],
+            ['余电来源',swap.storage?.source??'场景配置'],
+            ['回充功率上限',(swap.storage?.chargeKW??0)+' kW'],
+            ['备包库存',()=>storage()?storage().readySets+' / '+storage().sets+' 套':'待采样'],
+            ['当前回充功率',()=>Number.isFinite(storage()?.inputKW)?storage().inputKW.toFixed(1)+' kW':'待采样']
+          ]:
             [['充电功率',(config.docking?.powerKW??0)+' kW']]),
           ['位置依据',station.evidence??'场景配置'],
-          ['作业状态',()=>this.telemetry.service?.stationId===station.id?
-            (this.telemetry.service.legLabel || this.telemetry.service.label || '已调度'):'空闲']
+          ['作业状态',()=>current()?.label || (this.telemetry.service?.stationId===station.id?
+            (this.telemetry.service.legLabel || this.telemetry.service.label || '已调度'):'空闲')]
         ]);
       }
     }
@@ -290,7 +316,14 @@ export class SceneTree {
       ];
     });
     if(v.tank)this.node(truck,'tank','水箱',()=>[['水箱容量',v.tank.capacityL.toLocaleString()+' L'],['长 × 宽 × 高',dimensions(v.tank)]]);
-    if(v.battery)this.node(truck,'battery','动力电池',()=>[['额定容量',v.battery.capacityKWh+' kWh'],['电池包',v.battery.packs.length+' 组']]);
+    if(v.battery)this.node(truck,'battery','动力电池',()=>[
+      ['额定容量',v.battery.capacityKWh+' kWh'],['电池包',v.battery.packs.length+' 组'],
+      ...(swap?[
+        ['换电方式','双侧卸装，左右同步'],
+        ['在车电池',()=>cycle()?.onVehicle===null?'已卸下':cycle()?.onVehicle==='new'?'新包在车':'在车'],
+        ...v.battery.packs.map(p=>[p.y>0?'左包安装中心':'右包安装中心',coordinates(p)])
+      ]:[])
+    ]);
     if(config.sensors.length) {
       const sensors=this.group(truck,'传感器',false).branches;
       for(const s of config.sensors)this.node(sensors,'sensor:'+s.id,s.label??s.id,()=>[
@@ -334,9 +367,38 @@ export class SceneTree {
     byId('inspectorTitle').focus({preventScroll:true});
   }
 
+  updateTraffic(actors=[]) {
+    if(this.activeActors.size===actors.length && actors.every(a=>this.activeActors.has(a.id)))return;
+    const ids=new Set(actors.map(a=>a.id));
+    for(const id of this.activeActors) {
+      if(ids.has(id))continue;
+      const key='traffic:'+id;
+      if(this.selected===key)this.closeInspector(true);
+      this.records.get(key)?.button.remove();
+      this.records.delete(key);
+    }
+    for(const {id,kind} of actors) {
+      if(this.activeActors.has(id))continue;
+      const label=(kind==='worker'?'工作人员 ':'人工清洗车 ')+id;
+      const actor=()=>this.telemetry.traffic?.actors?.find(a=>a.id===id);
+      const track=()=>this.telemetry.traffic?.detections?.find(r=>r.id===id);
+      this.node(this.trafficList.branches,'traffic:'+id,label,()=>[
+        ['场景坐标',()=>coordinates(actor())],
+        ['航向',()=>degrees(actor()?.yaw)],
+        ['速度',()=>Number.isFinite(actor()?.speedMps)?actor().speedMps.toFixed(2)+' m/s':'—'],
+        ['雷达测距',()=>metres(track()?.rangeM)],
+        ['识别状态',()=>this.telemetry.traffic?.hazardId===id?'触发停车':track()?'已识别':'未探测'],
+        ['长 × 宽 × 高',()=>[actor()?.length,actor()?.width,actor()?.height].every(Number.isFinite)?dimensions(actor()):'—']
+      ]);
+    }
+    this.activeActors=ids;
+    this.trafficList.count.textContent=String(ids.size);
+  }
+
   update(frame,telemetry={}) {
     if(!this.config || !frame)return;
     this.telemetry={...telemetry,pose:telemetry.pose??frame.pose};
+    if(this.trafficList)this.updateTraffic(telemetry.traffic?.actors);
     const mirrors=frame.mirrors;
     if(mirrors.length!==this.activeMirrors.length || mirrors.some((m,i)=>m.id!==this.activeMirrors[i].id)) {
       const ids=new Set(mirrors.map(m=>'mirror:'+m.id));

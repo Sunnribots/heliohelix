@@ -6,7 +6,8 @@ import {departureScene} from './service.mjs';
 import {DockingTrial} from './docking.mjs';
 import {DockView} from './dock-view.mjs';
 import {YardView} from './view.mjs';
-import {createDemo, importScene, routePose} from './scene.mjs';
+import {createDemo, importScene, routePose, withSwapStations} from './scene.mjs';
+import {SwapTrial} from './swap-station.mjs';
 import {createOccupancy} from './occupancy.mjs';
 import {SceneTree} from './scene-tree.mjs';
 import {resolveLighting,resolveModels} from './models.mjs';
@@ -31,6 +32,9 @@ if(!publicDemo) {
 }
 const tree=new SceneTree();
 const sceneModels=new Map();
+const storagePlans=new Map();
+const usableSwapBay=s=>s.kind==='battery' && s.enabled!==false && s.reachable!==false && !s.entryReverse && s.exit?.length;
+let planRequest=0, dockPaused=false, restoreFieldMap=false;
 const models=new ModelDialog({
   getContext:()=>({
     scene:config??pendingScene,name:sceneList.selectedOptions[0]?.textContent??'',
@@ -110,6 +114,7 @@ const sceneRecipes=new Map();
 const sceneFacings=new Map();
 const scenePeriods=new Map();
 const sceneMissions=new Map();
+const sceneTraffic=new Map();
 const feedback=new FeedbackPanel(el('openFeedback'),el('feedbackSummary'));
 const sceneList=el('scene');
 const builtins=[...sceneList.options];
@@ -183,12 +188,13 @@ function draw() {
   if(!dockState && view.stationViews) {
     const service=trialState?.service;
     for(const [id,stationView] of view.stationViews) {
+      if(view.swapStations.some(s=>s.id===id))continue;
       if(service?.stationId!==id){stationView.reset();continue;}
       stationView.update({...service,plugged:service.phase==='charging',
         powerKW:service.phase==='charging'?(service.powerKW??config.docking?.powerKW??0):0});
     }
   }
-  view.update(shown,{...flags,follow:true,sensorMask:displaySensorMask,cleaning:trialState});
+  view.update(shown,{...flags,follow:true,sensorMask:displaySensorMask,cleaning:trialState,swap:dockState?.swap});
   drawCornerEcho();
 }
 function inspect() {
@@ -228,7 +234,7 @@ function measure(initialFrame) {
   recordActivity('卸载',[...activeIds].filter(id=>!now.has(id)));
   activeIds=now;
   fieldMap.update(pose,frame.mirrors,trialState?.meters??0,trialState?.service);
-  tree.update(frame,{pose,arm:view.armGeometry,meters:trialState?.meters??0,service:trialState?.service});
+  tree.update(frame,{pose,arm:view.armGeometry,meters:trialState?.meters??0,service:trialState?.service,traffic:trialState?.traffic,swap:dockState?.swap});
   inspect();
   draw();
 }
@@ -250,62 +256,99 @@ const picks=()=>Array.from(el('interactionOptions').querySelectorAll('input:chec
 const canWash=(scene,ids)=>!!scene?.vehicle.arm && !scene.road?.previewOnly &&
   ['navigation','nextMirror','currentMirror','telescope'].every(id=>ids.includes(id));
 function configureMission(source,scene,imported) {
-  const lanes=laneCatalog(scene).filter(row=>row.ids.length);
-  const selected=sceneMissions.get(source);
-  let order=selected??missionConfig(scene.mission,scene);
-  if(!selected) {
-    const linked=!imported && source===(requested??defaultScene);
-    const task=linked && params.get('task');
-    const mode=['find','continuous'].includes(task)?task:scene.mission?.mode??'find';
-    let washed=order.washed;
-    if(linked && params.has('washed')) {
-      const query=params.getAll('washed').flatMap(value=>value.split(',')).filter(Boolean);
-      washed=lanes.filter(row=>query.includes(row.id)).map(row=>row.id);
-      if(query.some(id=>!washed.includes(id)))sceneNotice('链接中的部分已洗镜道与本场景不匹配，已忽略。');
-    }
-    order=missionConfig({...order,mode,washed},scene);
-    sceneMissions.set(source,order);
-  }
-  el('washedLanes').replaceChildren(...lanes.map(row=>{
-    const label=document.createElement('label'),input=document.createElement('input');
-    input.type='checkbox';input.value=row.id;input.checked=order.washed.includes(row.id);
-    label.append(input,row.label+' · '+row.ids.length+' 面');
-    return label;
-  }));
+  if(sceneMissions.has(source))return;
+  // Task records belong to the imported work order. A link may only select a mode.
+  const linked=!imported && source===(requested??defaultScene);
+  const task=linked && params.get('task');
+  const mode=['find','continuous'].includes(task)?task:scene.mission?.mode??'find';
+  const order=missionConfig(scene.mission,scene);
+  sceneMissions.set(source,Object.freeze({...order,mode}));
 }
+const canSelectLane=ids=>canWash(pendingScene,ids) && laneCatalog(pendingScene).some(row=>row.ids.length);
 function selectedMission(ids) {
   const order=sceneMissions.get(pendingSource);
-  return canWash(pendingScene,ids) && el('washedLanes').childElementCount && order?.mode==='find'?
-    order:missionConfig({mode:'continuous'},pendingScene);
+  return canSelectLane(ids)?order:missionConfig({...order,mode:'continuous'},pendingScene);
 }
 function updateMission(ids,locked) {
   const mode=el('missionMode'),note=el('missionNote');
-  const available=canWash(pendingScene,ids) && !!el('washedLanes').childElementCount;
+  const available=canSelectLane(ids);
   missionPreview=null;
-  el('missionRow').hidden=!pendingScene || !!pendingScene.road?.previewOnly;
+  el('taskSetup').hidden=!pendingScene || !!pendingScene.road?.previewOnly;
   mode.disabled=locked || !available;
   mode.value=available?sceneMissions.get(pendingSource).mode:'continuous';
   const find=mode.value==='find';
-  el('washedRow').hidden=!find;
-  for(const input of el('washedLanes').querySelectorAll('input'))input.disabled=locked || !find;
   if(find) {
     const planner=new LaneMission({...sceneForLoad(),mission:selectedMission(ids)});
     const lane=planner.select(0);
     missionPreview={...planner.summary(0,new Set()),following:lane?planner.find(lane.toM)?.label:null};
-    note.textContent=lane?'目标 '+lane.label+' · 待洗 '+lane.ids.length+' 面 · 距入口 '+lane.distanceM.toFixed(1)+' m。勾选已洗镜道可跳过该道。':
+    note.textContent=lane?'目标 '+lane.label+' · 待洗 '+lane.ids.length+' 面 · 距入口 '+lane.distanceM.toFixed(1)+' m。':
       missionPreview.reason+'。请检查已洗记录或切换任务模式。';
   } else {
-    note.textContent=available?'按场景原有顺序运行，忽略已洗镜道标记。':
+    note.textContent=available?'按场景原有顺序连续清洗各段。':
       '自动选道需要作业镜、清洗臂和定位、靠镜、当前镜面感知、伸缩控制。';
   }
   note.dataset.blocked=String(find && !missionPreview.count);
 }
-el('missionMode').onchange=el('washedLanes').onchange=()=>{
+el('missionMode').onchange=()=>{
   if(config || loading || preparing || !pendingScene || el('missionMode').disabled)return;
-  const washed=Array.from(el('washedLanes').querySelectorAll('input:checked'),input=>input.value);
-  const order=missionConfig({...sceneMissions.get(pendingSource),mode:el('missionMode').value,washed},pendingScene);
+  const order=missionConfig({...sceneMissions.get(pendingSource),mode:el('missionMode').value},pendingScene);
   sceneMissions.set(pendingSource,order);
   syncSceneUrl(pendingSource);
+  updateSetup();
+};
+// Dynamic actors and their controllers are a single opt-in. The large and
+// small factory mirror presets share the same interaction recipe.
+const trafficControllers={workers:'pedestrian',manualTruck:'meeting'};
+const trafficOption=id=>el('interactionOptions').querySelector('input[value="'+id+'"]');
+function configureTraffic(source,scene,imported) {
+  const defaults=!imported && source!=='factory-service';
+  const traffic=sceneTraffic.get(recipeKey(source))??scene.traffic??{workers:defaults,manualTruck:defaults};
+  for(const [actor,id] of Object.entries(trafficControllers)) {
+    const control=trafficOption(id);
+    const enabled=!!control && traffic[actor]===true;
+    el(actor).checked=enabled;
+    if(control)control.checked=enabled;
+  }
+  el('trafficSeed').value=traffic.seed??42;
+}
+function selectedTraffic() {
+  const seed=el('trafficSeed');
+  return Object.freeze({workers:el('workers').checked,manualTruck:el('manualTruck').checked,
+    seed:seed.validity.valid?seed.valueAsNumber:42});
+}
+function updateTraffic(locked) {
+  const inactive=!pendingScene || !!pendingScene.road?.previewOnly;
+  el('trafficRow').hidden=inactive;
+  for(const [actor,id] of Object.entries(trafficControllers)) {
+    el(actor).disabled=locked || inactive;
+    const control=trafficOption(id);
+    if(!control)continue;
+    control.disabled=locked || inactive || !el(actor).checked;
+    control.closest('.model-option').querySelector('button').disabled=control.disabled;
+  }
+  const seed=el('trafficSeed');
+  const enabled=el('workers').checked || el('manualTruck').checked;
+  if(!enabled && !seed.validity.valid)seed.value=42;
+  seed.disabled=locked || inactive || !enabled;
+  const valid=seed.validity.valid;
+  const note=el('trafficNote');
+  note.dataset.blocked=String(!valid);
+  note.textContent=!valid?'请输入 1 至 999999 之间的整数。':enabled?
+    '相同场景和种子可复现相遇过程。':'勾选工作人员或人工清洗车，同步启用对应交互。';
+  return valid;
+}
+for(const [actor,id] of Object.entries(trafficControllers)) {
+  el(actor).onchange=()=>{
+    if(el(actor).disabled || !pendingScene)return;
+    trafficOption(id).checked=el(actor).checked;
+    sceneTraffic.set(recipeKey(pendingSource),selectedTraffic());
+    sceneRecipes.set(recipeKey(pendingSource),picks());
+    updateSetup();
+  };
+}
+el('trafficSeed').oninput=()=>{
+  if(el('trafficSeed').disabled || !pendingScene)return;
+  if(el('trafficSeed').validity.valid)sceneTraffic.set(recipeKey(pendingSource),selectedTraffic());
   updateSetup();
 };
 function configureOptions(recipe,scene=pendingScene) {
@@ -322,6 +365,10 @@ function configureOptions(recipe,scene=pendingScene) {
     input.onchange=()=>{
       if(config){input.checked=selectedIds.includes(option.id);return;}
       if(loading) return;
+      for(const [actor,id] of Object.entries(trafficControllers))if(option.id===id) {
+        el(actor).checked=input.checked;
+        sceneTraffic.set(recipeKey(pendingSource),selectedTraffic());
+      }
       if(pendingScene) sceneRecipes.set(recipeKey(pendingSource),picks());
       updateSetup();
     };
@@ -335,30 +382,50 @@ const designScene=source=>!publicDemo && (source==='delingha-50mw' || source==='
 const designAvailable=()=>designScene(pendingSource) && !!pendingScene;
 function sceneForLoad(){
   const scene=hasDepartureChoice()?departureScene(pendingScene,departureMode):pendingScene;
-  return designAvailable()?withWashDesign(scene,strokeMode):scene;
+  const truck=designAvailable()?withWashDesign(scene,'efficient'):scene;
+  return storagePlans.has(pendingSource)?withSwapStations(truck,storagePlans.get(pendingSource)):truck;
 }
-function showStrokeChoice() {
-  el('strokeRow').hidden=!designAvailable();
-  if(!designAvailable())return;
-  const {vehicle:v,road}=sceneForLoad();
-  const arm=v.arm,width=v.transportWidth;
-  const dimensions='全缩销距 '+arm.pinLength.toFixed(2)+' m · 全伸 '+(arm.pinLength+arm.strokeM).toFixed(2)+
-    ' m · 外宽 '+width.toFixed(2)+' m · 道宽 '+road.width.toFixed(2)+' m · 居中单侧余量 '+Math.round((road.width-width)*500)+' mm';
-  const note={
-    standard:'沿用原车模型，超出作业范围的镜面单独记录。',
-    long:'只加长行程，保留原伺服响应。可切换「连续换镜」比较换镜时间。',
-    tuned:'调整小臂位置和阻尼增益，保持原推力和速度限制。',
-    compact:'在伺服调优基础上，双弓与探头每侧内移 30 mm。',
-    efficient:'缩短全缩销距 100 mm 并调优伺服。换镜时小臂全缩，净空足够才保持大臂展开。'
-  }[strokeMode];
-  el('strokeNote').textContent=dimensions+'。'+note+(strokeMode==='standard'?'':' 仅供仿真，待实车校核。');
+function updateStorage(locked) {
+  const plan=storagePlans.get(pendingSource)??pendingScene?.service?.swap?.storage;
+  el('storageRow').hidden=!plan;
+  el('storageImport').disabled=el('storageReset').disabled=locked;
+  el('storageReset').hidden=!storagePlans.has(pendingSource);
+  el('swapDemo').disabled=el('loadVehicle').disabled || !plan || !pendingScene.service.stations.some(usableSwapBay);
+  if(!plan)return;
+  const ready=plan.initialKWh.filter(kwh=>kwh===plan.pack_kwh).length;
+  el('storageNote').textContent=plan.source+' · 满电 '+ready+' / '+plan.ports+' 套 · 回充上限 '+plan.chargeKW+
+    ' kW。'+(el('swapDemo').disabled && !locked && !pendingScene.service.stations.some(usableSwapBay)?
+    '此站缺少前进出站路线。':'独立演示不改变清洗任务库存。');
 }
-el('strokeMode').onchange=()=>{
-  if(config || preparing || loading)return;
-  strokeMode=el('strokeMode').value;
-  sceneDesigns.set(pendingSource,strokeMode);
-  showStrokeChoice();syncSceneUrl(pendingSource);updateSetup();
+el('storageImport').onclick=()=>el('storageFile').click();
+el('storageReset').onclick=()=>{
+  if(config || loading || preparing)return;
+  planRequest++;storagePlans.delete(pendingSource);notify();updateSetup();
 };
+el('storageFile').onchange=async event=>{
+  const file=event.target.files[0],scene=pendingScene,request=++planRequest;
+  event.target.value='';
+  if(!file || !scene?.service?.swap || config || loading || preparing)return;
+  const stale=()=>request!==planRequest || config || loading || preparing || scene!==pendingScene;
+  try {
+    if(file.size>16*1024*1024)throw Error('配电计划超过 16 MiB，请按仿真时段分段导入。');
+    const input=JSON.parse(await file.text());
+    if(stale())return;
+    if(!Array.isArray(input?.fields))throw Error('请提供配电计划来源 source 和各镜场时序 fields。');
+    const {storage}=withSwapStations(scene,input).service.swap;
+    storagePlans.set(pendingSource,storage);
+    notify();updateSetup();
+  } catch(error) {if(!stale())notify('配电计划未更改。'+error.message);}
+};
+function showVehicleDesign() {
+  const note=el('strokeNote');
+  note.hidden=!designAvailable();
+  if(note.hidden){note.textContent='';return;}
+  const {vehicle:{arm,transportWidth:width},road}=sceneForLoad();
+  note.textContent=designs.efficient.label+' · 小臂行程 '+arm.strokeM.toFixed(2)+' m · 全缩销距 '+arm.pinLength.toFixed(2)+
+    ' m · 全伸 '+(arm.pinLength+arm.strokeM).toFixed(2)+' m · 外宽 '+width.toFixed(2)+' m · 道宽 '+road.width.toFixed(2)+
+    ' m · 居中单侧余量 '+Math.round((road.width-width)*500)+' mm（仿真构型，待实车校核）';
+}
 function departureStock({vehicle,service}) {
   const water=service.initialWaterL??vehicle.tank.capacityL;
   const energy=service.initialEnergyKWh??vehicle.battery.capacityKWh*vehicle.battery.initialSoc;
@@ -389,22 +456,25 @@ function updateSetup() {
   const empty=!sceneList.options.length;
   sceneList.hidden=empty;
   el('vehicleSetup').hidden=empty;
+  el('sceneOrigin').hidden=!pendingScene;
   el('emptyScenes').hidden=!empty;
   el('deleteScene').disabled=locked || preparing || empty;
   el('restoreScenes').hidden=!removed.size;
   el('restoreScenes').disabled=locked || preparing;
   el('restoreScenes').textContent='恢复内置场景（'+removed.size+'）';
-  el('strokeMode').disabled=locked || preparing || !designAvailable();
   el('mirrorFacing').disabled=locked || preparing || !facingDoc;
   const lighting=config?.lighting??selectedLighting();
   el('period').disabled=locked || preparing || !pendingScene;
   el('period').value=lighting.period;
-  el('periodNote').textContent=lightingNote(lighting);
+  el('periodNote').textContent=lighting.period==='night'?
+    '夜间作业灯 '+lighting.lampKW+' kW，启用水电消耗后计入用电。':'白昼背景光折算为 '+lighting.dayLossDb+' dB 的激光回波损失。';
   models.setDisabled(locked||preparing||!pendingScene);
   feedback.setDisabled(locked||preparing||!pendingScene);
+  const trafficValid=updateTraffic(locked||preparing);
   const ids=picks();
   updateMission(ids,locked||preparing);
-  el('loadVehicle').disabled=locked || !wasm || preparing || !pendingScene || missionPreview?.count===0;
+  el('loadVehicle').disabled=locked || !wasm || preparing || !pendingScene || !trafficValid || missionPreview?.count===0;
+  updateStorage(locked||preparing);
   const departure=el('departureMode');
   el('departureRow').hidden=!hasDepartureChoice();
   departure.disabled=locked || preparing || !hasDepartureChoice() || !ids.includes('service');
@@ -418,7 +488,7 @@ function updateSetup() {
     (spec.requires??[]).filter(req=>!ids.includes(req)).map(req=>spec.label+'需要'+INTERACTIONS.find(s=>s.id===req).label));
   el('setupSummary').textContent=ids.length+' / '+el('interactionOptions').childElementCount+' 项';
   el('setupNote').textContent=!wasm?'正在读取仿真内核…':loading?'正在加载车辆…':preparing?'正在准备场景…':!pendingScene?'请选择可用的场景。':
-    missionPreview?.count===0?missionPreview.reason:missing.length?'缺少输入的控制器将等待。'+missing.join('；'):
+    !trafficValid?el('trafficNote').textContent:missionPreview?.count===0?missionPreview.reason:missing.length?'缺少输入的控制器将等待。'+missing.join('；'):
     ids.length?'加载后锁定勾选项，待命时可通过卡片的「⋮」切换模型。':'本场景将仅展示几何模型。';
 }
 // Sampling latency can delay the first packet. Keep the clock running until
@@ -431,7 +501,7 @@ function updateTrialPanel() {
   const moving=service?.phase==='outbound'||service?.phase==='returning';
   const run=el('trialRun'),resume=el('trialResume'),stopped=!!trial && !trialTimer;
   const transferFocus=document.activeElement===(stopped?run:resume);
-  run.closest('.trial-actions').hidden=!selectedIds.length;
+  run.closest('.trial-actions').hidden=!selectedIds.length || !!dockState?.swap;
   run.hidden=stopped;
   resume.hidden=!stopped;
   const lane=s?.mission??missionPreview;
@@ -447,13 +517,15 @@ function updateTrialPanel() {
   const preview=config?.road?.previewOnly;
   const multi=config?.road?.finishAtExit;
   const section=config?.road?.workSections?.findLast(part=>part.fromM<=(s?.meters??0));
-  el('trialTitle').textContent=preview?'规划线几何回放':onDetour?'补给调度':multi?
+  el('trialTitle').textContent=dockState?.swap?'双侧换电':preview?'规划线几何回放':onDetour?'补给调度':multi?
     (section?.ringId?'第 '+section.ringId+' 环':'主干道转场'):'镜间清洗推演';
   const progress=el('routeProgress');
-  progress.hidden=!multi && !lane;
-  if(lane) {
+  progress.hidden=!dockState?.swap && !multi && !lane;
+  if(dockState?.swap) {
+    progress.textContent='独立演示 · '+dockState.storage.elapsedS.toFixed(1)+' s · '+(dockPaused?'已暂停':dockState.station.label);
+  } else if(lane) {
     let summary='目标 '+lane.label+' · '+lane.count+' 面';
-    if(designAvailable() && strokeMode!=='standard')summary+=' · '+designs[strokeMode].label+' '+config.vehicle.arm.strokeM.toFixed(2)+' m';
+    if(designAvailable())summary+=' · '+designs.efficient.label+' '+config.vehicle.arm.strokeM.toFixed(2)+' m';
     if(lane.remainingM>0)summary+=' · 距入口 '+lane.remainingM.toFixed(1)+' m';
     if(nextLane)summary+=' → 下一条 '+nextLane.label;
     else if(!s && lane.following)summary+=' → 可接续 '+lane.following;
@@ -480,10 +552,10 @@ function updateTrialPanel() {
   seek.disabled=!!dockState || !!s?.done || service?.phase==='blocked' || !!service?.canConfirm || sensorFault(s);
   seek.textContent=seeking?'取消快进':'快进到擦镜位';
   el('trialRate').disabled=seeking;
-  const stage=moving && service.legLabel?service.legLabel:s?.phase;
+  const stage=!s?.traffic?.hold && moving && service.legLabel?service.legLabel:s?.phase;
   el('trialPhase').dataset.servicePhase=service?.phase??'';
   const blocked=service?.phase==='blocked';
-  const phase=dockState?'维护舱对接中':s?(seeking?'快进 · '+stage:trialTimer||s.done||blocked?stage:
+  const phase=dockState?(dockState.label??'维护舱对接中'):s?(seeking?'快进 · '+stage:trialTimer||s.done||blocked?stage:
     s.atWashEntry?'已到擦镜位 · 已暂停':'已暂停 · '+stage):
     selectedIds.length?'待命 · '+selectedIds.length+' 项控制':'几何展示';
   if(el('trialPhase').textContent!==phase) el('trialPhase').textContent=phase;
@@ -510,6 +582,16 @@ function updateTrialPanel() {
   speed.parentElement.hidden=!selectedIds.includes('navigation') && !selectedIds.includes('nextMirror');
   speed.textContent=!s?.elapsedS||reading?.reason==='等待传感器首帧'?'待采样':
     reading?.usable && Number.isFinite(reading.speedMps)?(reading.speedMps*3.6).toFixed(1)+' km/h':'无信号';
+  const traffic=s?.traffic,status=el('trafficStatus');
+  status.hidden=!traffic;
+  const braking=traffic?.hold && Math.abs(reading?.speedMps)>.01;
+  status.dataset.hold=braking?'braking':traffic?.hold??'';
+  if(traffic) {
+    const event=braking?'雷达触发制动，等待轮速归零':traffic.reason || (traffic.speedLimitMps<Infinity?'雷达跟踪中，限速通行':
+      traffic.detections.length?'雷达持续跟踪':'警戒区净空');
+    const text=event+' · 累计避让 '+(traffic.workerStops+traffic.manualStops)+' 次 / '+traffic.delayS.toFixed(1)+' s';
+    if(status.textContent!==text)status.textContent=text;
+  }
   const waiting=s?.waiting?.join(' · ') || (s?.sensors?.usable===false && s.sensors.reason) ||
     (blocked && service.reason) || resumeNotice || lane?.reason || '';
   const notice=el('trialWaiting');
@@ -530,7 +612,8 @@ function updateTrialPanel() {
   missed.hidden=!rows?.length;
   if(missed.hidden)missed.open=false;
   const awaiting=service?.canConfirm===true, charging=service?.phase==='charging', filling=service?.phase==='filling';
-  el('serviceActions').hidden=!moving && !awaiting && !charging && !filling;
+  const swapping=service?.phase==='swap';
+  el('serviceActions').hidden=!moving && !awaiting && !charging && !filling && !swapping;
   el('serviceConfirm').hidden=!awaiting;
   el('serviceConfirm').textContent=service?.kind==='water'?'人工确认注水':'人工接电';
   el('serviceAdvance').hidden=!charging && !filling;
@@ -544,26 +627,64 @@ function updateTrialPanel() {
     prompt.textContent=journey+(Number.isFinite(service.remainingM)?' · 剩余 '+service.remainingM.toFixed(1)+' m':'');
   } else {
     prompt.removeAttribute('aria-live');
-    prompt.textContent=awaiting || charging || filling ?
+    prompt.textContent=swapping?service.stationLabel+' · '+service.swap.label+' · '+swapFeedback(service.swap):
+      awaiting || charging || filling ?
       (service.stationLabel??'补给位')+' · '+(charging?'正在充电':filling?'正在注水 · '+service.waterL.toFixed(0)+' L':service.kind==='water'?'注水管已插入，等待开阀':'已对位停稳，等待接电'):'';
   }
   updateSignals();
-  cards.update({config,state:s,running:!!trialTimer,docking:!!dockState,pose:dockState?.pose??s?.pose??startPose,arm:view?.armGeometry});
+  cards.update({config,state:s,swap:dockState?.swap,running:!!trialTimer,docking:!!dockState,pose:dockState?.pose??s?.pose??startPose,arm:view?.armGeometry});
+}
+function swapFeedback(s) {
+  if(s.fault)return s.fault;
+  if(s.phase==='wait-stock')return '满电库存不足，保持锁止';
+  const pack=({old:'旧包在车',new:'新包在车'})[s.onVehicle]??'已卸下旧包';
+  const f=s.feedback;
+  if(!f)return pack+' · 等待反馈';
+  const secured=f.robots.every(r=>r.locked);
+  return pack+' · '+(secured?'双侧锁紧':'紧固进度 '+Math.round(f.fastener*100)+'%')+
+    (s.active?' · '+s.active+' 组承托 '+f.robots.filter(r=>r.id===s.active && r.supported).length+' / 2':'');
 }
 function updateDockPanel() {
   const s=dockState??dock?.snapshot(), phase=dockState?.phase??'idle';
   el('dockPhase').dataset.phase=phase;
-  el('dockPhase').textContent=dock?phases[phase]:'未配置';
+  const exchange=dock instanceof SwapTrial;
+  const complete=['fault','complete'].includes(phase);
+  el('dockHeading').textContent=exchange?'换电状态':'对接状态';
+  el('dockPhase').dataset.operation=s?.swap?.phase??'';
+  el('dockPhase').textContent=dock?s.label??phases[phase]:'未配置';
+  el('dockStart').textContent=exchange?'开始换电演示':'开始对接试验';
+  el('dockCamera').dataset.preset=exchange?'swap':'dock';
+  el('dockCamera').textContent=exchange?'查看换电':'查看电口';
+  el('dockPause').hidden=!exchange || !dockState || complete;
+  el('dockPause').textContent=dockPaused?'继续':'暂停';
+  el('swapInfo').hidden=!exchange;
+  el('dockRate').disabled=complete;
+  const labels=exchange?['叉位纵差','叉位高差','回充功率','车辆净增']:['端口偏差','方向偏差','站侧功率','本次入包'];
+  el('dockLive').querySelectorAll('dt').forEach((dt,i)=>{dt.textContent=labels[i];});
+  if(exchange) {
+    const store=s.storage;
+    el('swapFeedback').textContent=s.swap?swapFeedback(s.swap):'左右同步 · A 组卸包，B 组装包';
+    const holding=s.phase==='swap' && s.swap.phase!=='wait-stock';
+    el('swapStock').textContent=(holding?'本车预留 1 套 · ':'')+'满电 '+store.readySets+' / '+store.sets+' 套 · 储能 '+store.storedKWh.toFixed(2)+' / '+
+      store.capacityKWh+' kWh。回收余电 '+store.returnedKWh.toFixed(1)+' kWh，累计回充 '+store.chargedKWh.toFixed(2)+' kWh。';
+    el('feedSource').textContent=(store.demo?'演示配电':store.source)+' · '+store.feeds.length+' 场合计 '+store.availableKW.toFixed(1)+' kW';
+    const list=el('feedList');
+    if(list.childElementCount!==store.feeds.length)list.replaceChildren(...store.feeds.map(()=>document.createElement('li')));
+    store.feeds.forEach((feed,i)=>{list.children[i].textContent=feed.id+' · '+feed.allocatedKW.toFixed(1)+' kW · 实收 '+feed.receivedKWh.toFixed(2)+' kWh';});
+  }
   el('dockConnect').hidden=phase!=='awaiting-connection';
-  el('dockEnergy').textContent=dock?'电池 '+(100*s.soc).toFixed(1)+'% · '+s.storedKWh.toFixed(1)+' / '+config.vehicle.battery.capacityKWh+' kWh':'当前场景未配置充电对接。';
-  el('dockStart').disabled=!dock || !!trialState;
+  el('dockEnergy').textContent=s?.swap?.onVehicle===null?'车载电池已卸下 · 等待新包':
+    s?.swap?.onVehicle==='new' && s.swap.newKWh===null?'新包装入 · 等待锁止与清场复核':
+    dock?'电池 '+(100*s.soc).toFixed(1)+'% · '+s.storedKWh.toFixed(1)+' / '+config.vehicle.battery.capacityKWh+' kWh':'当前场景未配置充电对接。';
+  el('dockStart').disabled=!dock || !!trialState || exchange && !usableSwapBay(dock.station);
   el('dockStart').hidden=!!dockState;el('dockLive').hidden=!dockState;
   el('dockExit').hidden=!dockState;el('dockCamera').hidden=!dockState;el('dockBoost').hidden=phase!=='charging';
   el('dockExit').textContent=s?.plugged?'断电撤枪并退出':'退出试验';
   if(!dockState) return;
-  el('dockError').textContent=(s.positionErrorM*1000).toFixed(0)+' mm';
-  el('dockAngle').textContent=(s.headingErrorRad*180/Math.PI).toFixed(1)+'°';
-  el('dockPower').textContent=s.powerKW.toFixed(1)+' kW';
+  const mm=n=>Number.isFinite(n)?(n*1000).toFixed(0)+' mm':'—';
+  el('dockError').textContent=mm(exchange?s.swap?.xErrorM:s.positionErrorM);
+  el('dockAngle').textContent=exchange?mm(s.swap?.heightErrorM):(s.headingErrorRad*180/Math.PI).toFixed(1)+'°';
+  el('dockPower').textContent=(exchange?s.storage.inputKW:s.powerKW).toFixed(1)+' kW';
   el('dockAdded').textContent=s.deliveredKWh.toFixed(2)+' kWh';
 }
 function stopTrialClock() {
@@ -593,6 +714,7 @@ function tickTrial() {
   const phase=trialState.service?.phase??'work',leg=trialState.service?.legLabel;
   const moving=phase==='outbound' || phase==='returning';
   const rate=!adaptive?Number(el('trialRate').value):['charging','filling'].includes(phase)?300:
+    phase==='swap'?(trialState.service.swap.phase==='wait-stock'?300:2):
     ['centering','inserting','lifting','parking','align'].includes(phase)?1:
     moving?(nearServiceStop(trialState)?3:60):8;
   // Seek runs the same control steps as playback. Bound the work per UI
@@ -604,10 +726,15 @@ function tickTrial() {
   while(trialCarry>=.1 && !trialState.done) {
     const {x,y}=trialState.pose;
     const neighbours=trial.needsNearbyMirrors?engine.near(x,y).values():[];
-    const wasAtEntry=trialState.atWashEntry,pass=trialState.pass;
+    const wasAtEntry=trialState.atWashEntry,pass=trialState.pass,hold=trialState.traffic?.hold;
     trialState=trial.step(.1,neighbours);
     trialCarry-=.1;changed=true;
     if(sensorFault(trialState) || trialState.service?.phase==='blocked')break;
+    if(trialState.traffic?.hold && trialState.traffic.hold!==hold) {
+      // The trigger packet still contains the last moving wheel sample.
+      // Allow the next encoder reading to confirm rest before holding a frame.
+      seeking=false;trialCarry=0;break;
+    }
     if(seeking) {
       const s=trialState;
       if((s.atWashEntry && !wasAtEntry) || s.pass!==pass || s.bowHit || s.waiting.some(reason=>reason!=='等待传感器首帧') ||
@@ -721,33 +848,50 @@ function tickDock(dt) {
   dockState=dock.step(dt);dockView.update(dockState);
   const after=dockState.pose;
   if(before.x!==after.x || before.y!==after.y || before.z!==after.z || before.yaw!==after.yaw) measure();
-  else view.scheduleRender();
+  else if(dockState.swap) {
+    draw();
+    tree.update(frame,{pose:after,arm:view.armGeometry,meters:0,swap:dockState.swap});
+  } else view.scheduleRender();
   updateDockPanel();
-  if(['full','fault','disconnected'].includes(dockState.phase)) clearInterval(dockTimer);
+  if(dockState.swap)updateTrialPanel();
+  if(['full','fault','disconnected','complete'].includes(dockState.phase)) clearInterval(dockTimer);
 }
 function startDockClock() {
   clearInterval(dockTimer);dockClock=performance.now();
   dockTimer=setInterval(()=>{
     const now=performance.now(),dt=(now-dockClock)/1000;
-    dockClock=now;tickDock(dt*Number(el('dockRate').value));
+    dockClock=now;tickDock(Math.min(.35,dt)*Number(el('dockRate').value));
   },125);
 }
 el('dockStart').onclick=()=>{
   if(!config || !dock || dockState || trial) return;
   savedPreset=document.querySelector('[data-preset][aria-pressed="true"]')?.dataset.preset??'vehicle';
+  dockPaused=false;
   dockState=dock.start();
-  const nest=config.service?.stations.find(s=>s.kind==='battery');
+  restoreFieldMap=!!dockState.swap && el('fieldMapToggle')?.getAttribute('aria-expanded')==='true';
+  if(restoreFieldMap)el('fieldMapToggle').click();
+  const nest=dockState.station??config.service?.stations.find(s=>s.kind==='battery');
   dockView=view.stationViews?.get(nest?.id)??new DockView(view.scene,dock.station);
-  dockView.update(dockState);measure();setPreset('dock');updateDockPanel();updateTrialPanel();startDockClock();
+  dockView.update(dockState);measure();setPreset(dockState.swap?'swap':'dock');updateDockPanel();updateTrialPanel();
+  if(dockState.phase!=='fault')startDockClock();
+};
+el('dockPause').onclick=()=>{
+  if(!dockState?.swap || ['complete','fault'].includes(dockState.phase))return;
+  dockPaused=!dockPaused;
+  if(dockPaused)clearInterval(dockTimer);
+  else startDockClock();
+  updateDockPanel();updateTrialPanel();
 };
 function disconnectDock() {
+  if(restoreFieldMap && el('fieldMapToggle')?.getAttribute('aria-expanded')==='false')el('fieldMapToggle').click();
+  restoreFieldMap=false;
   clearInterval(dockTimer);dockTimer=null;
   if(dockState) dock.disconnect();
   if(dockView) {
     if(view?.stationViews && [...view.stationViews.values()].includes(dockView))dockView.reset();
     else dockView.dispose();
   }
-  dockView=null;dockState=null;
+  dockView=null;dockState=null;dockPaused=false;
 }
 el('dockExit').onclick=()=>{
   if(!dockState) return;
@@ -775,8 +919,10 @@ async function activate(next,ids) {
   startPose=routePose(next.route,0);
   engine=new Engine({...next,occupancy:backend});
   const initialFrame=engine.step(startPose,{armMode:'stowed'});
-  if(next.vehicle.chargePort && next.vehicle.battery && next.docking!==null) {
-    const nest=next.service?.stations.find(s=>s.kind==='battery');
+  const nest=next.service?.stations.find(usableSwapBay)??next.service?.stations.find(s=>s.kind==='battery');
+  if(next.service?.swap && nest) {
+    dock=new SwapTrial(next,nest);
+  } else if(next.vehicle.chargePort && next.vehicle.battery && next.docking!==null) {
     dock=new DockingTrial(next.vehicle,nest?.bay??startPose,nest?
       {...next.docking,bayPose:{x:0,y:0,z:0,yaw:0}}:next.docking,next.feedback);
   }
@@ -792,6 +938,8 @@ async function activate(next,ids) {
   };
   tree.load(config);
   el('washView').hidden=!config.fieldContext;
+  el('swapView').hidden=!config.service?.swap;
+  el('trafficView').hidden=!config.traffic?.workers && !config.traffic?.manualTruck;
   el('fieldLayers').hidden=!config.fieldContext;
   fieldMap=new FieldMap(el('viewport'),config);
   cards.load(INTERACTIONS.filter(spec=>selectedIds.includes(spec.id)));
@@ -804,7 +952,7 @@ async function activate(next,ids) {
   let source=pendingSource==='delingha-multi'?multiSource(config):config.source;
   if(hasDepartureChoice() && ids.includes('service'))
     source+=' · '+el('departureMode').selectedOptions[0].textContent+' · '+departureStock(config);
-  if(designAvailable())source+=' · '+designs[strokeMode].label+' · 小臂行程 '+v.arm.strokeM.toFixed(2)+' m · '+el('strokeNote').textContent;
+  if(designAvailable())source+=' · '+el('strokeNote').textContent;
   if(config.road?.previewOnly) {
     const hit=routeObstruction(v,startPose,initialFrame.mirrors);
     source='规划线几何回放 · '+(hit?'按当前镜面模型，起点车身净空不足':'未核验全程净空');
@@ -828,15 +976,23 @@ async function activate(next,ids) {
   notify();
 }
 el('loadVehicle').onclick=async()=>{
-  if(config || loading || !pendingScene || !wasm || preparing || missionPreview?.count===0) return;
+  if(config || loading || !pendingScene || !wasm || preparing || !el('trafficSeed').validity.valid || missionPreview?.count===0) return;
   loading=true;updateSetup();
   try {
     const ids=picks();
     await activate({...sceneForLoad(),lighting:selectedLighting(),models:sceneModels.get(pendingSource).selected,
-      feedback:feedback.settings,mission:selectedMission(ids)},ids);
+      feedback:feedback.settings,mission:selectedMission(ids),traffic:selectedTraffic()},ids);
   }
   catch(error){releaseScene();notify(error.message);}
   finally {loading=false;updateSetup();}
+};
+el('swapDemo').onclick=async()=>{
+  if(el('swapDemo').disabled)return;
+  await el('loadVehicle').onclick();
+  if(config?.service?.swap && dock) {
+    tree.select('dock');
+    el('dockStart').click();
+  }
 };
 el('exitScene').onclick=()=>{
   if(!config || loading) return;
@@ -844,8 +1000,10 @@ el('exitScene').onclick=()=>{
   ++sequence;releaseScene();notify();
   el('source').textContent=setupIntro;
   el('scene').value=pendingSource;
-  configureOptions(previous);updateSetup();
-  el('vehicleSetup').open=true;el('loadVehicle').focus();
+  configureOptions(previous);
+  configureTraffic(pendingSource,pendingScene,importedFiles.has(pendingSource));
+  updateSetup();
+  el('loadVehicle').focus();
 };
 function syncSceneUrl(source) {
   const url=new URL(location.href);
@@ -857,13 +1015,11 @@ function syncSceneUrl(source) {
   else url.searchParams.delete('facing');
   if(source && !importedFiles.has(source) && scenePeriods.has(source))url.searchParams.set('period',scenePeriods.get(source));
   else url.searchParams.delete('period');
-  if(designScene(source) && strokeMode!=='standard')url.searchParams.set('arm',strokeMode);
-  else url.searchParams.delete('arm');
+  url.searchParams.delete('arm');
+  url.searchParams.delete('washed');
   const order=source && !importedFiles.has(source) && sceneMissions.get(source);
-  if(order && (order.mode==='continuous' || order.washed.length || url.searchParams.has('task')))url.searchParams.set('task',order.mode);
+  if(order && (order.mode==='continuous' || url.searchParams.has('task')))url.searchParams.set('task',order.mode);
   else url.searchParams.delete('task');
-  if(order?.mode==='find' && order.washed.length)url.searchParams.set('washed',order.washed.join(','));
-  else url.searchParams.delete('washed');
   if(url.href!==location.href)history.replaceState(history.state,'',url);
 }
 function backToLane(scene) {
@@ -879,8 +1035,7 @@ function showFacingChoice() {
   const count=backToLane(pendingScene);
   const note=el('facingNote');
   note.dataset.blocked=String(count>0);
-  const guidance=facing==='mixed'?'作业镜朝路，周边镜朝塔。':
-    facing==='tower'?'反射面按镜心到塔位的水平方向设置。':'镜面沿各自通道排列，未匹配镜道时朝塔。';
+  const guidance=facing==='road'?'未匹配镜道的镜面朝塔。':'';
   note.textContent=guidance+'仅调整水平方位，保留倾角和逐镜设置。'+
     (count?count+' 面作业镜背向通道，无法从本侧清洗。'+(facing==='tower'?'清洗可选混合模式。':''):'');
 }
@@ -891,26 +1046,31 @@ el('mirrorFacing').onchange=event=>{
   }
   try {
     const cleaningPose={...pendingScene.cleaningPose,facing:event.target.value};
-    pendingScene=importScene(facingDoc,{cleaningPose});
+    const scene=importScene(facingDoc,{cleaningPose});
+    pendingScene=importedFiles.has(pendingSource)?scene:builtinStations(scene);
     showFacingChoice();updateSetup();syncSceneUrl(pendingSource);notify();
   } catch(error) {
     event.target.value=pendingScene.cleaningPose.facing;
     notify(error.message);
   }
 };
+function builtinStations(scene) {
+  // Without a supply route there is no physical bay at the first waypoint.
+  return scene.service?.stations.some(s=>s.kind==='battery')?withSwapStations(scene):{...scene,docking:null};
+}
 function multiSource(scene) {
   const stations=scene.service.stations.filter(s=>s.enabled!==false && s.reachable!==false);
   const water=stations.filter(s=>s.kind==='water'),power=stations.filter(s=>s.kind==='battery');
   const planned=water.filter(s=>s.evidence?.includes('候选')).length;
   const {lengthMeters,extraMeters}=scene.provenance.slice;
   const continuation=extraMeters?' · 续段 '+extraMeters.toFixed(1)+' m，两段共 '+(lengthMeters+extraMeters).toFixed(1)+' m':'';
-  return scene.source+continuation+' · 规划充电仓 '+power.length+' 处，补水点 '+water.length+' 处'+
+  return scene.source+continuation+' · 规划换电站 '+power.length+' 处，补水点 '+water.length+' 处'+
     (planned?'，其中新增 '+planned+' 处为仿真候选':'');
 }
 async function prepareScene(source,file,requestedFacing) {
   if(config || loading) return;
   const seq=++sequence;
-  preparing=true;updateSetup();el('vehicleSetup').open=true;notify();
+  preparing=true;updateSetup();notify();
   try {
     let next,doc;
     file??=importedFiles.get(source);
@@ -946,21 +1106,22 @@ async function prepareScene(source,file,requestedFacing) {
     if(adjustable && facing!==next.cleaningPose.facing && ['mixed','tower','road'].includes(facing)) {
       next=importScene(doc,{cleaningPose:{...next.cleaningPose,facing}});
     }
+    if(!file)next=builtinStations(next);
     loadModels(source,next,!!file);
     const restored=sceneRecipes.get(recipeKey(source));
     const withService=['factory-service','delingha-aisle','delingha-multi'].includes(source) ||
       source==='delingha-50mw' && next.service?.stations.length;
     configureMission(source,next,!!file);
     configureOptions(restored??next.interactions??(withService?INTERACTIONS.map(spec=>spec.id):undefined),next);
+    configureTraffic(source,next,!!file);
     feedback.load(source,next.feedback);
     if(file && !importedFiles.has(source)) {
       importedFiles.set(source,file);
       sceneList.add(new Option('导入 · '+file.name,source));
     }
     pendingScene=next;pendingSource=source;el('scene').value=source;
-    strokeMode=sceneDesigns.get(source)??'standard';
-    el('strokeMode').value=strokeMode;
-    showStrokeChoice();
+    showVehicleDesign();
+    el('vehicleSetup').querySelector('.setup-body').scrollTop=0;
     facingDoc=adjustable?doc:null;
     showFacingChoice();
     if(source==='factory'||source==='factory-small'||source==='factory-side-change') {
@@ -969,7 +1130,7 @@ async function prepareScene(source,file,requestedFacing) {
       el('mirrorFit').textContent=next.mirrors.length+' 面镜 · 沿线路中心里程每 '+spacingM+' m 一面 · 镜面 '+m.width.toFixed(2)+' × '+m.height.toFixed(2)+' m · 有效刷长 '+arm.brushLength.toFixed(2)+' m · 沿镜面高度上下各余 '+((arm.brushLength-m.height)/2).toFixed(2)+' m（模板配置）。';
       if(source==='factory-side-change') el('mirrorFit').append(' 按行车方向，0 至 80 m 路段在右侧作业，80 m 起在左侧作业。');
     } else if(source==='factory-service') {
-      el('mirrorFit').textContent='厂内补给演练 · 10 面镜。整道水电不足时先补给，停稳后人工确认接电或开阀，注水管自动对准并插入罐顶。';
+      el('mirrorFit').textContent='厂内补给演练 · 10 面镜。整道水电不足时先补给，停稳后自动双侧换电。注水管自动对准并插入罐顶，人工确认开阀。';
     } else if(next.road?.previewOnly) {
       const label=source==='delingha'?'SOSSIM · DT V'+next.provenance.geometryRevision+' 规划线':next.name;
       el('mirrorFit').textContent=label+'。周边 '+(next.service?.obstacleMirrors?.length??0)+' 面镜仅用于感知与避障。回放不代表实车可通行。';
@@ -1013,6 +1174,7 @@ function selectRemaining(preferred,requestedFacing,requestedPeriod) {
   facingDoc=null;
   el('facingRow').hidden=true;
   el('mirrorFit').textContent='';
+  showVehicleDesign();
   el('interactionOptions').replaceChildren();
   if(pendingSource && ['day','night'].includes(requestedPeriod))scenePeriods.set(pendingSource,requestedPeriod);
   if(pendingSource)return prepareScene(pendingSource,null,available?requestedFacing:null);
@@ -1043,6 +1205,7 @@ deleteDialog.onclose=()=>{
   sceneList.remove(index);
   sceneFacings.delete(id);
   scenePeriods.delete(id);
+  storagePlans.delete(id);
   sceneMissions.delete(id);
   feedback.saved.delete(id);
   if(id==='delingha-multi')departureMode='normal';
@@ -1051,7 +1214,10 @@ deleteDialog.onclose=()=>{
     localStorage.removeItem(modelKey(id));
     localStorage.removeItem(modelKey(id,1));
   } catch {}
-  if(![...sceneList.options].some(o=>recipeKey(o.value)===recipeKey(id)))sceneRecipes.delete(recipeKey(id));
+  if(![...sceneList.options].some(o=>recipeKey(o.value)===recipeKey(id))) {
+    sceneRecipes.delete(recipeKey(id));
+    sceneTraffic.delete(recipeKey(id));
+  }
   const next=sceneList.options[index]??sceneList.options[index-1];
   syncSceneUrl('');
   selectRemaining(next?.value);
@@ -1085,14 +1251,14 @@ el('file').onchange=event=>{
 };
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden){stopTrialClock();if(trialState)refreshTrial();else if(config)updateTrialPanel();clearInterval(dockTimer);}
-  else if(dockState && !['full','fault','disconnected'].includes(dockState.phase)) startDockClock();
+  else if(dockState && !dockPaused && !['complete','full','fault','disconnected'].includes(dockState.phase)) startDockClock();
 });
 for(const id of [...viewFlags,'resolution']) el(id).onchange=draw;
-for(const button of document.querySelectorAll('[data-preset]')) button.onclick=()=>setPreset(button.dataset.preset);
+for(const button of document.querySelectorAll('[data-preset]')) button.onclick=()=>{
+  setPreset(button.dataset.preset);
+  if(button.id==='swapView' && dockState?.swap)tree.select('dock');
+};
 const params=new URLSearchParams(location.search),requested=params.get('scene');
-const sceneDesigns=new Map();
-let strokeMode='standard';
-if(designScene(requested) && Object.hasOwn(designs,params.get('arm')))sceneDesigns.set(requested,params.get('arm'));
 try {
   for(const option of builtins)if(localStorage.getItem(deletionKey(option.value))==='1') {
     removed.add(option.value);

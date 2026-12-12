@@ -5,6 +5,8 @@ const os = require('node:os');
 const path = require('node:path');
 
 const publicDemo=process.env.HELIOHELIX_PUBLIC==='1';
+const trafficOnly=process.env.HELIOHELIX_TRAFFIC==='1';
+const swapOnly=process.env.HELIOHELIX_SWAP==='1';
 const echoOnly=process.env.HELIOHELIX_ECHO==='1';
 const entryOnly=process.env.HELIOHELIX_ENTRY==='1';
 const missionOnly=process.env.HELIOHELIX_MISSION==='1';
@@ -36,7 +38,7 @@ async function stageIntercept(page, releaseRoot) {
     // being changed by this candidate. Never expose them to a public build.
     if(!publicDemo && process.env.READ_INSTALLED_FIELDS==='1' &&
         (['delingha.json','delingha-aisle.json','delingha-50mw.json'].includes(name) ||
-          ((echoOnly||viewportOnly||cornerOnly) && name==='delingha-multi.json' && !fs.existsSync(path.join(root,name))))) {
+          ((swapOnly||trafficOnly||echoOnly||viewportOnly||cornerOnly) && name==='delingha-multi.json' && !fs.existsSync(path.join(root,name))))) {
       return req.respond({status:200,contentType:mime['.json'],body:fs.readFileSync('/opt/heliohelix/current/private/'+name)});
     }
     const file = path.resolve(root, name);
@@ -84,24 +86,12 @@ async function inspectCanvas(page) {
 
 async function exerciseSingle(page) {
   await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled);
-  assert.equal(await page.$eval('#strokeMode',el=>el.value),designOnly?'efficient':'long');
-  await page.select('#strokeMode','standard');
-  assert.equal(new URL(page.url()).searchParams.has('arm'),false);
-  await page.select('#strokeMode','long');
-  assert.equal(new URL(page.url()).searchParams.get('arm'),'long');
-  if(designOnly){
-    await page.select('#strokeMode','compact');
-    assert.match(await page.$eval('#strokeNote',el=>el.textContent),/外宽 3\.11 m.*445 mm/);
-    await page.select('#strokeMode','efficient');
-    assert.equal(new URL(page.url()).searchParams.get('arm'),'efficient');
-    assert.match(await page.$eval('#strokeNote',el=>el.textContent),/3\.43 m.*5\.33 m.*外宽 3\.17 m.*415 mm/);
-    assert.equal(await page.$eval('#period',el=>el.value),'night');
-  }
+  await checkFixedDesign(page);
+  if(designOnly)assert.equal(await page.$eval('#period',el=>el.value),'night');
   await checkSensorDefaults(page);
   await choose(page,modules);
   await load(page,modules);
-  assert.ok(await page.$eval('#strokeMode',el=>el.disabled));
-  assert.match(await page.$eval('#source',el=>el.textContent),designOnly?/1\.90 m/:/1\.80 m/);
+  assert.match(await page.$eval('#source',el=>el.textContent),/1\.90 m/);
   await page.click('#washView');
   await page.waitForSelector('.mirror-labels span',{visible:true});
   await page.click('#layersToggle');
@@ -152,7 +142,8 @@ async function exerciseSingle(page) {
 
 async function main() {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(),'heliohelix-browser-'));
-  let browser;
+  let browser,page;
+  const faults = [], failed = [];
   try {
     // The installed Sparticuz bundle supplies SwiftShader on headless ECS.
     const executablePath = process.env.CHROMIUM_EXECUTABLE || await chromium.executablePath();
@@ -160,30 +151,45 @@ async function main() {
     if (!args.some(a => a.startsWith('--use-angle='))) args.push('--use-gl=angle','--use-angle=swiftshader');
     args.push('--enable-webgl','--enable-unsafe-swiftshader');
     browser = await puppeteer.launch({executablePath,args,headless:true,userDataDir:temp,protocolTimeout:lightOnly?90000:960000});
-    const page = await browser.newPage();
+    page = await browser.newPage();
     page.setDefaultTimeout(60000);
-    const faults = [], failed = [];
     page.on('pageerror',err => faults.push(String(err)));
     const responses = new Map();
     page.on('response',r => responses.set(new URL(r.url()).pathname,r.status()));
     page.on('requestfailed',r => {if (r.resourceType() !== 'image') failed.push(r.url()+': '+r.failure()?.errorText);});
     if (process.env.STAGE_DIR) await stageIntercept(page,process.env.STAGE_DIR);
-    await page.setViewport(lightOnly?{width:1120,height:740,deviceScaleFactor:.5}:
+    await page.setViewport(swapOnly||trafficOnly?{width:1200,height:900,deviceScaleFactor:1}:lightOnly?{width:1120,height:740,deviceScaleFactor:.5}:
       {width:viewportOnly||cornerOnly?1512:880,height:854,deviceScaleFactor:cornerScale});
     const start=new URL(base);
-    if(!publicDemo)start.search=(echoOnly||viewportOnly||cornerOnly)?'?scene=delingha-multi&facing=tower':'?scene=factory';
-    if(process.env.HELIOHELIX_CROSS_DESIGN==='1' && !publicDemo)start.searchParams.set('arm','efficient');
+    if(!publicDemo)start.search=(swapOnly||trafficOnly||echoOnly||viewportOnly||cornerOnly)?'?scene=delingha-multi&facing=tower':'?scene=factory';
+    // Old bookmarks must no longer override the vehicle or mark lanes as clean.
     if(missionOnly && !publicDemo){start.searchParams.set('task','find');start.searchParams.set('washed','west-58');}
     if(singleOnly)start.search='?scene=delingha-50mw&facing=tower&arm='+(designOnly?'efficient&period=night':'long');
-    if(!lightOnly)start.searchParams.set('task','continuous');
+    if(!lightOnly && !trafficOnly && !swapOnly)start.searchParams.set('task','continuous');
+    if((swapOnly||trafficOnly) && !publicDemo)start.searchParams.set('task','find');
     const response=await page.goto(start.href,{waitUntil:'domcontentloaded'});
     assert.equal(response.status(),200);
     await checkBrand(page);
-    const result=singleOnly?await exerciseSingle(page):lightOnly?await exerciseLight(page,responses):entryOnly?await exerciseEntry(page):cornerOnly?await exerciseCorners(page,temp):viewportOnly?await exerciseViewport(page,responses):
+    const result=swapOnly?await exerciseSwap(page):trafficOnly?await exerciseTraffic(page):singleOnly?await exerciseSingle(page):lightOnly?await exerciseLight(page,responses):entryOnly?await exerciseEntry(page):cornerOnly?await exerciseCorners(page,temp):viewportOnly?await exerciseViewport(page,responses):
       echoOnly?await exerciseEcho(page,responses):await exerciseConsole(page,temp,responses);
     assert.deepEqual(faults,[]);
     assert.deepEqual(failed,[]);
     console.log(JSON.stringify({mode:process.env.STAGE_DIR?'staged':'https',url:page.url(),...result}));
+  } catch(error) {
+    if(page && (trafficOnly || swapOnly)) {
+      const read=page.evaluate(()=>{
+        const state={background:document.hidden,contextLost:document.querySelector('#canvas canvas')?.getContext('webgl2')?.isContextLost()};
+        for(const id of ['trialTime','trialPhase','trialWaiting','trialCompleted','trafficStatus','trialSpeed',
+          'trialRun','trialResume','dockPhase','dockEnergy','swapStock','message']) {
+          const el=document.getElementById(id);
+          if(el)state[id]={text:el.textContent,hidden:el.hidden,...el.dataset};
+        }
+        return state;
+      }).catch(e=>String(e));
+      const state=await Promise.race([read,new Promise(resolve=>setTimeout(()=>resolve('Renderer unresponsive'),5000).unref())]);
+      console.error(JSON.stringify({state,faults,failed}));
+    }
+    throw error;
   } finally {
     if (browser) await browser.close();
     fs.rmSync(temp,{recursive:true,force:true});
@@ -191,6 +197,8 @@ async function main() {
 }
 
 const modules=['navigation','nextMirror','bow','currentMirror','ground','telescope','armParallel','brushParallel'];
+const trafficInputs={pedestrian:'#workers',meeting:'#manualTruck'};
+const allModules=[...modules,'service',...Object.keys(trafficInputs)];
 const cardSelector='#controllerCards article[data-module]';
 const toolSelector='#controllerTools button[data-controller]';
 const tool=id=>toolSelector+'[data-controller="'+id+'"]';
@@ -227,7 +235,20 @@ async function checkSensorDefaults(page,root='#interactionOptions') {
   const models=await page.$$eval(root+' [data-model-name]',nodes=>Object.fromEntries(
     nodes.map(node=>[node.dataset.modelName,node.dataset.model])));
   for(const [id,model] of Object.entries(sensorDefaults))assert.equal(models[id],model,root+' '+id);
-  return models;
+  return Object.fromEntries(Object.entries(models).filter(([name])=>!(name in trafficInputs)));
+}
+
+async function checkFixedDesign(page) {
+  assert.equal(await page.$('#strokeMode,#washedRow,#washedLanes'),null);
+  assert.match(await page.$eval('#strokeNote',el=>el.textContent),/1\.90 m.*3\.43 m.*5\.33 m.*外宽 3\.17 m.*415 mm/);
+}
+
+// Preserve the single-vehicle fixtures for the geometry and sensor regressions.
+async function configureActors(page,ids) {
+  if(!await visible(page,'#trafficRow'))return;
+  for(const [id,selector] of Object.entries(trafficInputs)) {
+    if(await page.$eval(selector,el=>el.checked)!==ids.includes(id))await page.click(selector);
+  }
 }
 
 async function checkController(page,selected) {
@@ -244,10 +265,180 @@ async function showController(page,id) {
   await checkController(page,id);
 }
 
+async function exerciseSwap(page) {
+  const scene=publicDemo?'factory':'delingha-multi';
+  await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled && document.querySelector('#swapDemo')?.disabled===false);
+  assert.equal(await page.$eval('#scene',el=>el.value),scene);
+  assert.ok(await visible(page,'#swapDemo'));
+  await page.evaluate(()=>{
+    const files=new DataTransfer();
+    const plan={source:'验收用配电时段',initialKWh:[20,50],fields:[
+      {id:'场 A',intervals:[{fromS:0,toS:300,allocatedKW:70}]}
+    ]};
+    files.items.add(new File([JSON.stringify(plan)],'plan.json',{type:'application/json'}));
+    const input=document.getElementById('storageFile');
+    input.files=files.files;
+    input.dispatchEvent(new Event('change',{bubbles:true}));
+  });
+  await page.waitForFunction(()=>document.querySelector('#storageNote').textContent.includes('满电 0 / 2'));
+  await page.click('#storageReset');
+  assert.match(await page.$eval('#storageNote',el=>el.textContent),/满电 1 \/ 1/);
+  const trace=await checkDockSwap(page,'#swapDemo');
+  return {scene,...trace};
+}
+
+async function checkDockSwap(page,startButton) {
+  // Observe from before launch to catch even the short entry and departure
+  // phases on the accelerated public and field demos.
+  const monitor=await page.evaluateHandle(()=>{
+    const el=id=>document.getElementById(id);
+    const trace={phases:[],operations:[],capturing:false};
+    const observer=new MutationObserver(()=>{
+      const {phase,operation}=el('dockPhase').dataset;
+      if(!phase || phase==='idle')return;
+      if(phase!==trace.phases.at(-1))trace.phases.push(phase);
+      if(operation && operation!==trace.operations.at(-1))trace.operations.push(operation);
+      if(phase==='entry')trace.initial=el('dockEnergy').textContent;
+      if(phase==='exit')trace.departure=el('dockEnergy').textContent;
+      // Freeze the visible simulation while the new packs approach.
+      if(!trace.capturing && phase==='swap' && ['b-insert','b-lift','b-support','b-lock'].includes(operation)) {
+        trace.capturing=true;
+        el('dockPause').click();
+      }
+    });
+    observer.observe(el('dockPhase'),{attributes:true,attributeFilter:['data-phase','data-operation']});
+    return {observer,trace};
+  });
+  try {
+    await page.click(startButton);
+    await page.waitForSelector('#dockLive',{visible:true});
+    assert.ok(await page.$eval('#trialRun',el=>el.disabled));
+    assert.ok(await visible(page,'#swapStock'));
+    assert.equal(await visible(page,'#dockConnect'),false);
+    await page.select('#dockRate','5');
+    await page.waitForFunction(({trace})=>trace.capturing || trace.phases.includes('fault') || trace.phases.includes('complete'),
+      {polling:100,timeout:210000},monitor);
+    assert.match(await page.$eval('#dockPhase',el=>el.dataset.operation??''),/^b-/);
+    assert.equal(await page.$eval('#dockPause',el=>el.textContent),'继续');
+    assert.doesNotMatch(await page.$eval('#dockDetails',el=>el.textContent),/NaN|undefined/);
+    if(swapOnly)await page.screenshot({path:path.resolve('..','swap.png')});
+    await page.click('#dockPause');
+    await page.waitForFunction(()=>['complete','fault'].includes(document.querySelector('#dockPhase').dataset.phase),
+      {polling:200,timeout:210000});
+    const trace=await monitor.evaluate(({trace})=>trace);
+    assert.deepEqual(trace.phases,['entry','swap','exit','complete'],JSON.stringify(trace));
+    const sequence=trace.operations.filter(v=>/^[ab]-/.test(v)).map(v=>v[0]).join('');
+    assert.match(sequence,/^a+b+$/,JSON.stringify(trace));
+    trace.energy=await page.$eval('#dockEnergy',el=>el.textContent);
+    trace.stock=await page.$eval('#swapStock',el=>el.textContent);
+    assert.match(trace.initial,/kWh/);
+    for(const text of [trace.departure,trace.energy]) {
+      assert.match(text,/kWh/);
+      assert.match(text,/100(?:\.0+)?\s*%|240(?:\.0+)?\s*\/\s*240/);
+    }
+    assert.notEqual(trace.initial,trace.energy);
+    assert.match(trace.stock,/kWh/);
+    return trace;
+  } finally {
+    await monitor.evaluate(({observer})=>observer.disconnect());
+    await monitor.dispose();
+  }
+}
+
+// Exercise both encounters through the same controls as an operator. The
+// observer catches short holds even when SwiftShader renders slowly on ECS.
+async function exerciseTraffic(page) {
+  await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled);
+  const scene=publicDemo?'factory':'delingha-multi';
+  assert.equal(await page.$eval('#scene',el=>el.value),scene);
+  assert.equal(await page.$('#washedRow,#washedLanes,#strokeMode'),null);
+  if(!publicDemo)await checkFixedDesign(page);
+  for(const selector of ['#environmentSetup #facingRow','#environmentSetup #periodRow',
+    '#environmentSetup #trafficRow','#taskSetup #missionRow','#taskSetup #departureRow'])
+    assert.ok(await page.$(selector),selector);
+  assert.ok(await visible(page,'#missionRow'));
+  assert.equal(await page.$eval('#missionMode',el=>el.value),'find');
+  const seed=await page.$eval('#trafficSeed',el=>el.valueAsNumber);
+  assert.ok(Number.isInteger(seed) && seed>=1 && seed<=999999);
+  for(const [id,selector] of Object.entries(trafficInputs)) {
+    const state=()=>page.$eval('#interactionOptions input[value="'+id+'"]',el=>[el.checked,el.disabled]);
+    assert.ok(await page.$eval(selector,el=>el.checked));
+    assert.deepEqual(await state(),[true,false]);
+    await page.click(selector);
+    assert.deepEqual(await state(),[false,true]);
+    await page.click(selector);
+    assert.deepEqual(await state(),[true,false]);
+  }
+  await choose(page,allModules);
+  const edit='#interactionOptions button[data-model-for="meeting"]';
+  for(const [from,to] of [['priority','predictive'],['predictive','priority']]) {
+    await page.click(edit);
+    await page.waitForSelector('#modelDialog[open]',{visible:true});
+    assert.equal(await page.$eval('#modelChoice',el=>el.value),from);
+    assert.deepEqual(await page.select('#modelChoice',to),[to]);
+    await page.click('#modelSave');
+    await page.waitForSelector('#modelDialog',{hidden:true});
+    assert.equal(await page.$eval('#interactionOptions [data-model-name="meeting"]',el=>el.dataset.model),to);
+  }
+  await page.evaluate(async()=>{
+    await document.fonts.ready;
+    document.querySelector('#setupControls').scrollTop=0;
+    document.querySelector('#vehicleSetup .setup-body').scrollTop=0;
+  });
+  const capture=name=>page.screenshot({path:path.resolve('..','traffic-'+name+'.png')});
+  await capture('setup');
+  await load(page,allModules);
+  await verifyLocked(page,allModules);
+  for(const selector of [...Object.values(trafficInputs),'#trafficSeed','#interactionOptions input[value="pedestrian"]',
+    '#interactionOptions input[value="meeting"]'])assert.ok(await page.$eval(selector,el=>el.disabled),selector);
+  await page.select('#trialRate','10');
+  const snapshot=()=>page.evaluate(()=>{
+    const text=id=>document.getElementById(id).textContent;
+    return {seconds:parseFloat(text('trialTime')),hold:document.getElementById('trafficStatus').dataset.hold,
+      status:text('trafficStatus'),speed:text('trialSpeed'),washed:parseInt(text('trialCompleted')),phase:text('trialPhase')};
+  });
+  assert.ok(await visible(page,'#trafficView'));
+  await page.click('#trafficView');
+  const encounters=[];
+  for(const [hold,id] of [['worker','pedestrian'],['manual','meeting']]) {
+    await page.evaluate(hold=>{
+      const status=document.getElementById('trafficStatus');
+      const observer=new MutationObserver(()=>{
+        if(status.dataset.hold!==hold)return;
+        observer.disconnect();
+        document.getElementById('trialRun').click();
+      });
+      observer.observe(document.getElementById('trialTime'),{childList:true});
+    },hold);
+    await page.click(encounters.length?'#trialResume':'#trialRun');
+    await page.waitForFunction(()=>!document.querySelector('#trialResume').hidden,{polling:200,timeout:150000});
+    const event=await snapshot();
+    assert.equal(event.hold,hold,JSON.stringify(event));
+    assert.equal(parseFloat(event.speed),0,JSON.stringify(event));
+    assert.ok(await visible(page,'#trafficStatus'));
+    await showController(page,id);
+    assert.ok(parseInt(await page.$eval(card(id)+' [data-count]',el=>el.textContent))>0);
+    event.decision=await page.$eval(card(id)+' [data-metric="trafficDecision"]',el=>el.textContent);
+    event.range=await page.$eval(card(id)+' [data-metric="trackRange"]',el=>el.textContent);
+    assert.ok(parseFloat(event.range)>=0,JSON.stringify(event));
+    await capture(hold);
+    encounters.push(event);
+  }
+  const last=encounters.at(-1);
+  await page.click('#trialResume');
+  await page.waitForFunction(before=>parseInt(document.querySelector('#trialCompleted').textContent)>before &&
+    !['worker','manual'].includes(document.querySelector('#trafficStatus').dataset.hold),
+    {polling:200,timeout:180000},last.washed);
+  const resumed=await snapshot();
+  assert.ok(resumed.seconds>last.seconds && resumed.washed>=1,JSON.stringify(resumed));
+  return {scene,seed,encounters,resumed};
+}
+
 async function choose(page,ids) {
   await page.waitForSelector('#setupControls',{visible:true});
+  await configureActors(page,ids);
   const options=await page.$$eval('#interactionOptions input',nodes=>nodes.map(node=>node.value));
-  assert.deepEqual([...options].sort(),[...modules,'service'].sort());
+  assert.deepEqual([...options].sort(),[...allModules].sort());
   for(const id of options) {
     const selector='#interactionOptions input[value="'+id+'"]';
     if(await page.$eval(selector,el=>el.checked)!==ids.includes(id)) await page.click(selector);
@@ -256,6 +447,7 @@ async function choose(page,ids) {
 
 async function load(page,ids) {
   await page.waitForFunction(()=>document.querySelector('#loadVehicle')?.disabled===false);
+  await configureActors(page,ids);
   await page.click('#loadVehicle');
   await page.waitForFunction(()=>document.querySelector('#canvas canvas') || !document.querySelector('#message').hidden);
   if(!await page.$('#canvas canvas'))throw Error('Scene activation failed: '+await page.$eval('#message',el=>el.textContent));
@@ -745,8 +937,7 @@ async function exerciseLight(page,responses) {
     }
     await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled);
     assert.equal(await page.$eval('#scene',el=>el.value),scene);
-    if(process.env.HELIOHELIX_CROSS_DESIGN==='1' && !publicDemo)
-      assert.equal(await page.$eval('#strokeMode',el=>el.value),'efficient');
+    if(!publicDemo)await checkFixedDesign(page);
     assert.equal(responses.get(base.pathname+'delingha-multi.json'),publicDemo?undefined:200);
     assert.deepEqual(await page.$eval('#period',el=>[el.value,el.disabled]),[period,false]);
     let models=await checkSensorDefaults(page);
@@ -779,11 +970,7 @@ async function exerciseLight(page,responses) {
     await choose(page,ids);
     assert.equal(await page.$eval('#missionMode',el=>el.value),'find');
     if(missionOnly && !publicDemo) {
-      assert.deepEqual(await page.$$eval('#washedLanes input:checked',els=>els.map(el=>el.value)),['west-58']);
-      assert.match(await page.$eval('#missionNote',el=>el.textContent),/59 环.*18 面/);
-      await page.click('#washedLanes input[value="east-59"]');
-      assert.ok(await page.$eval('#loadVehicle',el=>el.disabled));
-      await page.click('#washedLanes input[value="east-59"]');
+      assert.match(await page.$eval('#missionNote',el=>el.textContent),/58 环.*5 面/);
     }
     await page.click('#openFeedback');
     await page.waitForSelector('#feedbackDialog[open]');
@@ -816,7 +1003,7 @@ async function exerciseLight(page,responses) {
     results[period]={...state,meanLuma,models};
     if(missionOnly) {
       const progress=await page.$eval('#routeProgress',el=>el.textContent);
-      if(!publicDemo)assert.match(progress,/59 环.*18 面/);
+      if(!publicDemo)assert.match(progress,/58 环.*5 面/);
       // Stop on a frame with actual contact and nonzero measured coverage.
       // Drive the same resume control as the operator.
       await page.select('#trialRate','10');
@@ -1095,7 +1282,7 @@ async function exerciseEcho(page,responses) {
   assert.equal(responses.get(base.pathname+'delingha-multi.json'),publicDemo?undefined:200);
   await choose(page,ids);
   const names=await page.$$eval('#interactionOptions button[data-model-for]',rows=>rows.map(el=>el.dataset.modelFor));
-  assert.deepEqual(names.sort(),ids.slice().sort());
+  assert.deepEqual(names.sort(),[...allModules].sort());
 
   // Editing a draft and pressing Escape must preserve the model and checkbox.
   await checkSensorDefaults(page);
@@ -1200,8 +1387,9 @@ async function exerciseEcho(page,responses) {
 }
 
 async function exerciseConsole(page,temp,responses) {
-  await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled &&
-    document.querySelectorAll('#interactionOptions input:checked').length===8);
+  await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled);
+  assert.deepEqual(await page.$$eval('#interactionOptions input:checked',rows=>rows.map(el=>el.value).sort()),
+    [...modules,...Object.keys(trafficInputs)].sort());
   assert.equal(await page.$('#canvas canvas'),null);
   assert.deepEqual(await cardIds(page),[]);
   if(publicDemo){
@@ -1234,20 +1422,7 @@ async function exerciseConsole(page,temp,responses) {
   const washing=await runWash(page,modules,2);
   await openNode(page,'dock');
   assert.equal(await visible(page,'#loaded'),false);
-  await page.click('#dockStart');
-  await page.select('#dockRate','60');
-  await page.waitForFunction(()=>document.querySelector('#dockPhase').dataset.phase==='awaiting-connection');
-  assert.equal(parseFloat(await page.$eval('#dockPower',el=>el.textContent)),0);
-  await page.click('#dockConnect');
-  await page.waitForFunction(()=>document.querySelector('#dockPhase').dataset.phase==='charging');
-  assert.ok(await page.$eval('#trialRun',el=>el.disabled));
-  await page.select('#dockRate','1');
-  assert.ok(parseFloat(await page.$eval('#dockError',el=>el.textContent))<=35);
-  assert.match(await page.$eval('#dockPower',el=>el.textContent),/120.0 kW/);
-  const energy=()=>page.$eval('#dockAdded',el=>parseFloat(el.textContent));
-  const before=await energy();
-  await page.click('#dockBoost');
-  assert.ok(Math.abs((await energy())-before-18.8)<.16);
+  await checkDockSwap(page,'#dockStart');
   await page.click('#dockExit');
   await page.click('#inspectorClose');
   await unload(page);
@@ -1294,12 +1469,8 @@ async function exerciseConsole(page,temp,responses) {
   await page.click('#trialRun');
   await page.waitForSelector('#serviceConfirm',{visible:true,timeout:150000});
   const firstService=await page.$eval('#serviceConfirm',el=>el.textContent);
-  assert.match(firstService,/人工/);
+  assert.match(firstService,/人工.*水/);
   await page.click('#serviceConfirm');
-  if(firstService==='人工接电') {
-    await page.waitForSelector('#serviceAdvance',{visible:true});
-    await page.click('#serviceAdvance');
-  }
   await unload(page);
 
   const fixture=path.join(temp,'sossim.json');
@@ -1311,6 +1482,24 @@ async function exerciseConsole(page,temp,responses) {
   assert.equal(new URL(page.url()).searchParams.has('scene'),false);
   await load(page,['ground']);
   assert.equal(await page.$eval('[data-metric="surface"]',el=>el.textContent),'默认平地');
+  // A legacy imported scene without a swap station still uses its charge port.
+  await openNode(page,'dock');
+  await page.click('#dockStart');
+  await page.select('#dockRate','60');
+  await page.waitForFunction(()=>document.querySelector('#dockPhase').dataset.phase==='awaiting-connection');
+  assert.equal(parseFloat(await page.$eval('#dockPower',el=>el.textContent)),0);
+  await page.click('#dockConnect');
+  await page.waitForFunction(()=>document.querySelector('#dockPhase').dataset.phase==='charging');
+  assert.ok(await page.$eval('#trialRun',el=>el.disabled));
+  await page.select('#dockRate','1');
+  assert.ok(parseFloat(await page.$eval('#dockError',el=>el.textContent))<=35);
+  assert.match(await page.$eval('#dockPower',el=>el.textContent),/120.0 kW/);
+  const energy=()=>page.$eval('#dockAdded',el=>parseFloat(el.textContent));
+  const before=await energy();
+  await page.click('#dockBoost');
+  assert.ok(Math.abs((await energy())-before-18.8)<.16);
+  await page.click('#dockExit');
+  await page.click('#inspectorClose');
   await page.click('#trialRun');
   await page.waitForFunction(()=>document.querySelector('[data-metric="roughness"]').textContent==='0 mm');
   assert.equal(await visible(page,'#trialWaiting'),false);
@@ -1452,7 +1641,7 @@ async function checkSupplyMap(page) {
     const details=await page.$eval('#nodeDetails',el=>Object.fromEntries(
       [...el.querySelectorAll('dt')].map(dt=>[dt.textContent,dt.nextElementSibling.textContent])));
     if(details['用途']==='补水停车位')water++;
-    if(details['用途']==='车巢充电位')power++;
+    if(/换电/.test(details['用途']))power++;
     if(details['位置依据'].includes('候选'))candidates++;
     assert.ok(parseFloat(details['进站距离'])>0 && parseFloat(details['出站至汇入口'])>0);
     assert.ok(parseFloat(details['汇入作业线'])>=0);
@@ -1533,7 +1722,7 @@ async function checkSupplyReturn(page) {
     const trace=await monitor.evaluate(({trace})=>trace);
     assert.equal(trace.error,null,JSON.stringify(trace));
     assert.ok(trace.stages.includes('outbound') && trace.stages.includes('returning') &&
-      trace.stages.includes('filling') && trace.stages.includes('charging'),JSON.stringify(trace));
+      trace.stages.includes('filling') && trace.stages.includes('swap'),JSON.stringify(trace));
     assert.ok(trace.forwardM>8,JSON.stringify(trace));
     assert.deepEqual(trace.legs.slice(0,3),['前进驶出补给位','沿主干道行驶','转入第 59 环入口']);
     await page.waitForSelector('#trialResume',{visible:true,timeout:480000});
@@ -1563,7 +1752,7 @@ async function checkField50(page,responses) {
   assert.equal(responses.get(base.pathname+'delingha-multi.json'),200);
   const fit=await page.$eval('#mirrorFit',el=>el.textContent);
   assert.match(fit,/第 58 环.*第 59 环.*DT.*通行线.*推算/);
-  assert.match(fit,/充电仓 1 处.*补水点 3 处.*新增 2 处为仿真候选/);
+  assert.match(fit,/换电站 1 处.*补水点 3 处.*新增 2 处为仿真候选/);
   assert.match(fit,/首段 16 面作业镜.*继续推演.*第 59 环再洗 [1-9]/);
   if(process.env.MULTI_SETUP)await page.screenshot({path:process.env.MULTI_SETUP});
   await page.select('#departureMode','exercise');

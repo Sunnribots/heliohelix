@@ -18,13 +18,114 @@ function jointHold({state,arm}) {
 }
 
 const quantity=(value,capacity,unit)=>Number.isFinite(value)&&Number.isFinite(capacity)?value.toFixed(1)+' / '+capacity.toFixed(1)+' '+unit:'—';
+
+// Only display radar tracks, never the simulator's actor positions. Keep
+// range and speed tied to the same track when several targets are present.
+function nearestTrack(traffic,kind) {
+  let nearest=null;
+  for(const track of traffic?.detections??[]) {
+    if(track.kind===kind && Number.isFinite(track.rangeM) && (!nearest || track.rangeM<nearest.rangeM))nearest=track;
+  }
+  return nearest;
+}
+function trafficDecision({state}) {
+  const t=state?.traffic;
+  if(!t)return '等待采样';
+  if(t.hold)return t.reason||({worker:'人员入区，停车',manual:'会车停车让行',fault:'雷达异常，停车'})[t.hold];
+  if(t.passing)return '减速错车';
+  return t.workerStops || t.manualStops?'已解除停车限制':'正常放行';
+}
+const trafficFields=kind=>[
+  ['trafficDecision','通行决策',trafficDecision],
+  ['trackCount','雷达目标',({state})=>{
+    const tracks=state?.traffic?.detections;
+    return tracks?tracks.filter(t=>t.kind===kind).length+(kind==='worker'?' 人':' 辆'):'—';
+  }],
+  ['nearestTrack','最近目标',({state})=>nearestTrack(state?.traffic,kind)?.id??'—'],
+  ['trackRange','目标距离',({state})=>metres(nearestTrack(state?.traffic,kind)?.rangeM)],
+  ['trackSpeed','目标速度',({state})=>speed(nearestTrack(state?.traffic,kind)?.speedMps)],
+  ['ownSpeed','本车测速',({state})=>speed(state?.sensors?.speedMps)]
+];
+const trafficDelay=['trafficDelay','人车避让总时长',({state})=>(state?.traffic?.delayS??0).toFixed(1)+' s'];
+const exchange=({state,swap})=>swap??state?.service?.swap;
+const storage=c=>exchange(c)?.storage??c.state?.service?.storage;
+const swapScene=({config})=>!!config.service?.swap;
+const activeSwap=c=>swapScene(c) && !!exchange(c);
+const metric=(n,unit)=>Number.isFinite(n)?n.toFixed(1)+' '+unit:'—';
+function supportFeedback(s) {
+  const robots=s?.feedback?.robots;
+  if(!robots)return '—';
+  if(!s.active)return '归位 '+robots.filter(r=>r.parked).length+' / '+robots.length;
+  const pair=robots.filter(r=>r.id===s.active);
+  return s.active+' 组到位 '+pair.filter(r=>r.seated).length+' / 承托 '+pair.filter(r=>r.supported).length;
+}
+const swapFields=[
+  ['swapPhase','换电阶段',c=>exchange(c)?.fault || exchange(c)?.label || '待命',swapScene],
+  ['swapFeedback','泊位反馈',c=>{
+    const f=exchange(c).feedback;
+    return f?'第 '+f.seq+' 帧 · '+(f.aligned?'已对准':'未对准'):exchange(c).fault?'反馈无效':'等待采样';
+  },activeSwap],
+  ['swapSupport','双侧叉车反馈',c=>supportFeedback(exchange(c)),activeSwap],
+  ['swapError','叉位纵差 / 高差',c=>mm(exchange(c).xErrorM)+' / '+mm(exchange(c).heightErrorM),activeSwap],
+  ['swapLock','紧固反馈',c=>{
+    const s=exchange(c),f=s.feedback;
+    if(!f)return '—';
+    if(f.robots.every(r=>r.locked))return '双侧锁止';
+    if(f.robots.every(r=>r.released))return '双侧松开';
+    return '紧固度 '+percent(f.fastener);
+  },activeSwap],
+  ['swapPacks','车载电池',c=>({old:'旧包在车',new:'新包在车'})[exchange(c).onVehicle]??'已卸下',activeSwap],
+  ['storageStock','满电 / 总库存',c=>{
+    const s=storage(c);
+    return s?s.readySets+' / '+s.sets+' 套':'待采样';
+  },swapScene],
+  ['storageEnergy','站内储能',c=>quantity(storage(c)?.storedKWh,storage(c)?.capacityKWh,'kWh'),swapScene],
+  ['storagePower','分配功率 / 取电',c=>metric(storage(c)?.availableKW,'kW')+' / '+metric(storage(c)?.inputKW,'kW'),swapScene],
+  ['storageReceived','累计取电',c=>metric(storage(c)?.receivedKWh,'kWh'),swapScene],
+  ['storageSource','配电来源',c=>{
+    const supply=storage(c)??c.config.service.swap.storage;
+    return supply?.source??'—';
+  },swapScene],
+  ['storageCharge','累计回充 / 损耗',c=>metric(storage(c)?.chargedKWh,'kWh')+' / '+metric(storage(c)?.lossKWh,'kWh'),swapScene],
+  ['storageReturn','收回旧包余电',c=>metric(storage(c)?.returnedKWh,'kWh'),swapScene],
+  ['swapCount','已换电',c=>(storage(c)?.swaps??0)+' 次',swapScene]
+];
 const definitions = {
+  pedestrian: [
+    ...trafficFields('worker'),
+    ['guardLength','警戒区前 / 后',({state})=>{
+      const z=state?.traffic?.zone;
+      return z?metres(z.frontM)+' / '+metres(z.rearM):'—';
+    }],
+    ['guardWidth','警戒区左 / 右',({state})=>{
+      const z=state?.traffic?.zone;
+      return z?metres(z.leftM)+' / '+metres(z.rightM):'—';
+    }],
+    ['workerStops','人员触发停车',({state})=>(state?.traffic?.workerStops??0)+' 次'],
+    trafficDelay
+  ],
+  meeting: [
+    ...trafficFields('manual'),
+    ['passingRoom','错车空间',({state})=>{
+      const t=state?.traffic;
+      return t?.wide==null?'—':t.wide?'可并行':'仅容单车';
+    }],
+    ['passingSpeed','会车限速',({state})=>speed(state?.traffic?.speedLimitMps)],
+    ['manualStops','会车触发停车',({state})=>(state?.traffic?.manualStops??0)+' 次'],
+    trafficDelay
+  ],
   service: [
     ['meterEnergy','电量读数',({state,config})=>quantity(state?.service?.measuredEnergyKWh,config.vehicle.battery?.capacityKWh,'kWh')],
     ['meterWater','液位读数',({state,config})=>quantity(state?.service?.measuredWaterL,config.vehicle.tank?.capacityL,'L')],
     ['trackingError','补给循迹误差',({state})=>errorMm(state?.service?.trackingErrorM)],
-    ['battery','电量真值',({state,config})=>quantity(state?.service?.energyKWh??config.service?.initialEnergyKWh??(config.vehicle.battery?.initialSoc*config.vehicle.battery?.capacityKWh),config.vehicle.battery?.capacityKWh,'kWh')],
+    ['battery','电量真值',c=>{
+      const {state,config}=c,b=config.vehicle.battery,s=exchange(c);
+      if(s?.onVehicle===null)return '已卸包';
+      if(s?.onVehicle==='new' && s.newKWh==null)return '等待复核';
+      return quantity(s?.newKWh??s?.oldKWh??state?.service?.energyKWh??config.service?.initialEnergyKWh??b?.initialSoc*b?.capacityKWh,b?.capacityKWh,'kWh');
+    }],
     ['water','余水真值',({state,config})=>quantity(state?.service?.waterL??config.service?.initialWaterL??config.vehicle.tank?.capacityL,config.vehicle.tank?.capacityL,'L')],
+    ...swapFields,
     ['lane','核算镜道',({state})=>{
       const b=state?.service?.budget;
       return b?b.label+' · '+b.mirrors+' 面':'待起步';
@@ -37,13 +138,16 @@ const definitions = {
       const b=state?.service?.budget;
       return b?b.requiredWaterL.toFixed(1)+' L / '+b.requiredEnergyKWh.toFixed(2)+' kWh':'—';
     }],
-    ['admission','入道决策',({state})=>{
+    ['admission','入道决策',({state,config})=>{
       const s=state?.service;
       return !s?.budget?'—':s.phase==='blocked'?'停车等待':s.budget.admitted?'已放行':
-        s.phase==='returning'?'返程后复核':s.kind==='battery'?'先充电':s.kind==='water'?'先补水':'待核算';
+        s.phase==='returning'?'返程后复核':s.kind==='battery'?(config.service?.swap?'先换电':'先充电'):s.kind==='water'?'先补水':'待核算';
     }],
-    ['destination','补给位',({state})=>state?.service?.stationLabel??'—'],
-    ['servicePhase','补给状态',({state})=>state?.service?.label??'待命'],
+    ['destination','补给位',({state,swap,config})=>{
+      const name=state?.service?.stationLabel??(swap && config.service?.stations.find(s=>s.id===swap.stationId)?.label);
+      return config.service?.swap?name?.replace(/充电(车巢|仓|站|位)?/g,'换电站')??'—':name??'—';
+    }],
+    ['servicePhase','补给状态',({state,swap})=>swap?.label??state?.service?.label??'待命'],
     ['serviceLeg','补给路段',({state})=>state?.service?.legLabel||'—'],
     ['rejoin','补给后接续',({state})=>state?.service?.resumeLabel??(state?.service?.stationId?'返回原接续点':'—')],
     ['odometer','累计行驶',({state})=>metres(state?.service?.odometerM??0,1)],
@@ -187,6 +291,8 @@ function element(tag,text) {
 // Compact labels are for the tool rail. The card, accessible name and
 // tooltip always use the full interaction name from the loaded scene.
 const tools={
+  pedestrian:['人员雷达','M12 3a2 2 0 1 1 0 4 2 2 0 1 1 0-4M8 21l3-6 1-6-4 2-1 3m5-5 2 4 3 1m-6 1 4 2v4M5 6q-5 5-1 11M19 6q5 5 1 11'],
+  meeting:['会车避让','M4 8h16l-4-4m4 12H4l4 4M3 11v2m6-2v2m6-2v2m6-2v2'],
   navigation:['定位行走','M12 2v3m0 14v3M2 12h3m14 0h3 M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0 M9 15l3-7 3 7-3-1z'],
   nextMirror:['选镜靠镜','M3 18h7l-3-3m3 3-3 3M4 11l2-7h15l-3 11h-5m-1-11-2 7M5 9h14'],
   bow:['双弓探障','M4 19V9q0-4 4-4h1m11 14V9q0-4-4-4h-1M2 19h20M12 6v6m0 3v.3'],
@@ -281,7 +387,7 @@ export class ControlCards {
         row.append(element('dt',label),value); list.append(row);
         const only=index<definitions[spec.id].length?null:
           spec.id==='navigation'?['multipath']:model?[model]:['lidar','mmwave'];
-        return {value,read,only};
+        return {value,read,only,when:typeof model==='function'?model:null};
       });
       const footer=element('footer'), count=element('output','0');
       count.dataset.count='';
@@ -298,7 +404,7 @@ export class ControlCards {
     for(const {spec,fields,status,count,missing} of this.cards) {
       const iterations=state?.counts[spec.id]??0;
       let label='待命';
-      if(docking) label='维护舱对接中';
+      if(docking) label=swapScene(context)?'换电试验':'维护舱对接中';
       else if(missing) label='等待依赖';
       else if(state?.done) label='已结束';
       else if(state && !running) label='已暂停';
@@ -306,9 +412,9 @@ export class ControlCards {
       if(status.textContent!==label)status.textContent=label;
       count.textContent=String(iterations);
       const model=context.config.models[spec.id].model;
-      for(const {value,read,only} of fields) {
-        if(only) {
-          const visible=only.includes(model);
+      for(const {value,read,only,when} of fields) {
+        if(only || when) {
+          const visible=when?when(context):only.includes(model);
           if(value.parentElement.hidden===visible)value.parentElement.hidden=!visible;
           if(!visible)continue;
         }

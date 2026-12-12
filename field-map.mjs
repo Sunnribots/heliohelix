@@ -174,7 +174,7 @@ function returnArrows(ctx,points,project,w,h,reserved) {
   }
 }
 
-function stationPins(ctx,stations,activeId,project,w,h,reserved) {
+function stationPins(ctx,stations,activeId,project,w,h,reserved,swap) {
   // Give the selected berth first choice, keeping the car and tower readable.
   const candidates=[[0,0],[0,-26],[0,26],[30,0],[-30,0],[30,-26],[-30,26],[-30,-26],[30,26],[0,-50],[0,50]];
   for(const station of stations) {
@@ -198,7 +198,7 @@ function stationPins(ctx,stations,activeId,project,w,h,reserved) {
     ctx.arc(pin.x,pin.y,active?11:9,0,2*Math.PI);
     ctx.fillStyle=color;ctx.fill();
     ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.stroke();
-    ctx.fillStyle='#fff';ctx.fillText(water?'水':'电',pin.x,pin.y);
+    ctx.fillStyle='#fff';ctx.fillText(water?'水':swap?'换':'电',pin.x,pin.y);
     reserved.push({...pin,width:26,height:24});
   }
 }
@@ -217,16 +217,17 @@ function checkpointPin(ctx,{x,y},w,h,reserved,text='接续点') {
   reserved.push({x:tx,y:ty,width:half+10,height:17});
 }
 
-function serviceTitle(service) {
+function serviceTitle(service,swap) {
   if(!service || service.phase==='work')return '';
   if(service.phase==='returning')return service.resumeLabel?'驶向'+service.resumeLabel:'返回作业';
   if(service.phase==='blocked')return '补给受阻';
   if(!service.kind)return '准备补给';
   const water=service.kind==='water';
-  if(service.phase==='outbound')return water?'去补水':'去充电';
+  if(service.phase==='outbound')return water?'去补水':swap?'去换电':'去充电';
   if(service.phase==='filling')return '注水中';
   if(service.phase==='charging')return '充电中';
-  return water?'补水位':'充电位';
+  if(service.phase==='swap')return service.swap?.phase==='wait-stock'?'等待备电':'换电中';
+  return water?'补水位':swap?'换电位':'充电位';
 }
 
 function mirrors(ctx,items,project,scale) {
@@ -287,7 +288,9 @@ export class FieldMap {
       if(!this.multi && road.ringId===config.road.ringId && road.kind==='ring' && road.planned)
         this.continuation.addPath(path(road.points));
     }
-    this.stations=(config.service?.stations??[]).filter(s=>s.enabled!==false && s.reachable!==false);
+    this.swap=!!config.service?.swap;
+    this.stations=(config.service?.stations??[]).filter(s=>s.enabled!==false && s.reachable!==false)
+      .map(s=>this.swap && s.kind==='battery'?{...s,label:(s.label??s.id).replace(/充电(车巢|仓|站|位)?/g,'换电站')}:s);
     this.spurs=this.stations.map(station=>({station,access:path(station.access),exit:station.exit?.length?path(station.exit):null}));
     const hasReturn=this.spurs.some(s=>s.exit);
     this.route=config.route;
@@ -309,8 +312,9 @@ export class FieldMap {
       gps?'<span class="map-active">DT 设计中心线</span>':
       '<span class="map-active map-detail">清洗插值线</span><span class="map-fix map-detail">DT 原始点</span>'}
       ${gps?'<span class="map-gps">实车 GPS</span>':''}
-      ${this.multi && this.stations.some(s=>s.kind==='water')?'<span class="map-water">补水位</span>':''}
-      ${this.multi && this.stations.some(s=>s.kind==='battery')?'<span class="map-charge">充电位</span>':''}
+      ${(this.multi||this.swap) && this.stations.some(s=>s.kind==='water')?'<span class="map-water">补水位</span>':''}
+      ${(this.multi||this.swap) && this.stations.some(s=>s.kind==='battery')?
+        this.swap?'<span class="map-charge map-swap">换电位</span>':'<span class="map-charge">充电位</span>':''}
       ${hasReturn?'<span class="map-spur">进站</span><span class="map-exit">返程</span>':
         this.stations.length?'<span class="map-spur map-detail">规划补给线</span>':''}
       <span>主干道</span><span class="map-planned">推算路段</span>
@@ -321,7 +325,8 @@ export class FieldMap {
     this.canvas=panel.querySelector('canvas');
     const lineLabel=this.multi?'绿色线为仿真作业路径，蓝紫色虚线为转场。':
       gps?'绿色线为 DT 设计中心线。':'绿色线为清洗插值线。';
-    const serviceLabel=hasReturn?'紫色虚线进站，青色箭头指向出站返程方向。':'';
+    const serviceLabel=(hasReturn?'紫色虚线进站，青色箭头指向出站返程方向。':'')+
+      (this.swap?'棕色换字标注双侧换电位。':'');
     this.canvas.setAttribute('aria-label',this.canvas.getAttribute('aria-label')+lineLabel+serviceLabel);
     if(gps) {
       const details=gps.date+' 实车 GPS · '+this.samples.length+' 个采样点';
@@ -371,7 +376,7 @@ export class FieldMap {
     if(!this.panel)return;
     this.pose=pose;
     this.active=active;
-    if(this.multi) {
+    if(this.multi||this.swap) {
       const section=this.sections.findLast(s=>s.fromM<=meters);
       this.stationId=service?.stationId;
       this.checkpoint=this.stationId?routePose(this.route,service.resumeM??meters):null;
@@ -383,9 +388,10 @@ export class FieldMap {
       else if(points!==this.direct?.points)this.direct={
         points,line:path(points),bounds:extendBounds({...this.network.accessBounds},points)
       };
-      this.detail=service?.legLabel || service?.stationLabel || '';
-      this.ringId=section?.kind==='wash' && section.ringId!=null?String(section.ringId):null;
-      const phase=serviceTitle(service);
+      this.detail=service?.swap?.label || service?.legLabel || service?.stationLabel || '';
+      if(this.swap && service?.kind==='battery')this.detail=this.detail.replace(/充电(车巢|仓|站|位)?/g,'换电站');
+      if(this.multi)this.ringId=section?.kind==='wash' && section.ringId!=null?String(section.ringId):null;
+      const phase=serviceTitle(service,this.swap);
       this.title=phase || (this.ringId?'第 '+this.ringId+' 环':section?.kind==='transit'?'转场':'作业道');
     }
     this.render();
@@ -395,7 +401,7 @@ export class FieldMap {
     const stationId=this.focusId??this.stationId;
     const selected=this.spurs.find(s=>s.station.id===stationId);
     const direct=selected && stationId===this.stationId?this.direct:null;
-    if(this.multi) {
+    if(this.multi||this.swap) {
       const name=this.focusId && selected?.station.label;
       const title=name || this.title,detail=name || this.detail;
       if(title!==this.heading.textContent)this.heading.textContent=title;
@@ -455,9 +461,9 @@ export class FieldMap {
       const text='距塔约 '+distance+' m';
       if(text!==this.readout.textContent)this.readout.textContent=text;
     }
-    if(this.multi) {
+    if(this.multi||this.swap) {
       const ordered=selected?[selected.station,...this.stations.filter(s=>s!==selected.station)]:this.stations;
-      stationPins(ctx,ordered,stationId,project,w,h,reserved);
+      stationPins(ctx,ordered,stationId,project,w,h,reserved,this.swap);
       if(this.checkpoint)checkpointPin(ctx,project(this.checkpoint),w,h,reserved,this.resumeLabel);
       if(selected)returnArrows(ctx,direct?.points??selected.station.exit,project,w,h,reserved);
       else for(const station of ordered)returnArrows(ctx,station.exit,project,w,h,reserved);

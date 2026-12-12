@@ -1,5 +1,6 @@
 import {VehicleSensors} from './vehicle-sensors.mjs';
 import {resolveFeedback,transformPoint,navigationFrame} from './feedback.mjs';
+import {TrafficSimulation} from './traffic.mjs';
 import {LaneMission} from './mission.mjs';
 // Coordinates in metres. The controller receives only the current 50 m neighbourhood.
 // The surface footprint uses the same joint pose as the renderer and the OctoMap.
@@ -23,7 +24,9 @@ export const INTERACTIONS = Object.freeze([
   ['telescope','清洗臂展开与伸缩',['currentMirror']],
   ['armParallel','随车镜间距动态调节伸缩',['currentMirror','telescope']],
   ['brushParallel','刷头与镜面平行调节',['currentMirror','telescope']],
-  ['service','水电消耗与返站补给',['navigation']]
+  ['service','水电消耗与返站补给',['navigation']],
+  ['pedestrian','人员识别与停车保护',[]],
+  ['meeting','人工清洗车会车避让',[]]
 ].map(([id,label,requires])=>Object.freeze({id,label,requires})));
 
 const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
@@ -328,7 +331,7 @@ class SurfaceCoverage {
 }
 
 export class CleaningTrial {
-  constructor(scene,selection=[],{meters=0,pose,armMode='stowed',armExtensionM=0,observer,signals,replay,forceReceiver,receiver=receiveMirrors}={}) {
+  constructor(scene,selection=[],{meters=0,pose,armMode='stowed',armExtensionM=0,observer,signals,replay,forceReceiver,trafficReceiver,receiver=receiveMirrors}={}) {
     this.enabled=new Set(selection);
     const models=resolveModels(scene.models);
     this.models=Object.freeze(Object.fromEntries([...this.enabled].map(id=>[id,models[id]])));
@@ -341,6 +344,7 @@ export class CleaningTrial {
     this.mission=scene.mission?.mode==='find' && ['navigation','nextMirror','currentMirror','telescope'].every(id=>this.enabled.has(id))?
       new LaneMission(scene):null;
     this.receiver=receiver;
+    this.trafficReceiver=trafficReceiver;
     this.lighting=resolveLighting(scene.lighting);
     // Only task metadata can cross into a decoded observation, never map coordinates or angles.
     this.assignments=new Map(scene.mirrors.map(({id,road,roadId,road_id,site_id,workSection})=>
@@ -376,6 +380,9 @@ export class CleaningTrial {
 
   startPass(meters=0,pose,armMode='stowed',armExtensionM=0) {
     const scene=this.scene;
+    this.traffic=null;
+    this.trafficSimulation=(scene.traffic?.workers && this.models.pedestrian || scene.traffic?.manualTruck && this.models.meeting)?
+      new TrafficSimulation(scene,this.models,this.trafficReceiver,this.pass):null;
     this.meters=clamp(meters,0,this.end);
     this.pose={...routePose(scene.route,this.meters),...pose};
     this.cornerEcho=null;
@@ -1082,6 +1089,26 @@ export class CleaningTrial {
     }
   }
 
+  trafficStop(dt) {
+    const phase=this.service?.phase??'work';
+    this.traffic=this.trafficSimulation.step({dt,timeS:this.elapsedS,pose:this.pose,station:this.meters,
+      sensors:this.sensors,armMode:this.armMode,phase});
+    for(const id of ['pedestrian','meeting'])if(this.enabled.has(id))this.counts[id]++;
+    if(!this.traffic.hold)return false;
+    // Discrete stop interlock. Keep the plan, brush pose, route checkpoint
+    // and both coverage maps, but require fresh pressure before washing again.
+    this.speed=0;this.slide.velocity=0;this.slew.velocity=0;
+    this.contactReady=false;this.contactHeldS=0;this.forceN=null;
+    this.cornerEcho=null;this.workReading=null;this.measuredGapM=null;
+    this.waiting=[];this.phase=this.traffic.hold==='worker'?'人员避让':this.traffic.hold==='manual'?'停车会车':'雷达异常';
+    if(this.enabled.has('navigation')) {
+      this.counts.navigation++;
+      if(this.service) {this.service.use(0,0,dt);this.counts.service++;}
+    }
+    this.signals?.gap(this.elapsedS,this.pass,this.sensors,this.service);
+    return true;
+  }
+
   step(dt,nearMirrors=[],sensorMask=(1<<this.scene.sensors.length)-1) {
     if(!Number.isFinite(dt)||dt<0||dt>10)throw new RangeError('交互步长须介于 0 与 10 秒');
     if(!dt||this.done||!this.enabled.size)return this.snapshot();
@@ -1090,10 +1117,12 @@ export class CleaningTrial {
     for(let i=0;i<steps&&!this.done;i++) {
       const seconds=dt/steps,before=this.pose;
       this.elapsedS+=seconds;
+      this.service?.storage?.step(seconds);
       if(!this.readInstruments(local,sensorMask)) {
         if(this.enabled.has('navigation'))this.counts.navigation++;
         continue;
       }
+      if(this.trafficSimulation && this.trafficStop(seconds))continue;
       if(!this.service || !this.enabled.has('navigation'))this.tick(seconds,local,sensorMask);
       else if(this.service.tick(this,seconds)) {
         this.steering.advance(before,this.pose,seconds);
@@ -1187,7 +1216,9 @@ export class CleaningTrial {
       const before=service.chargeSeconds+service.waterAddedL/service.fillRate;
       if(service.phase==='filling')service.fill(seconds,this);
       else service.charge(seconds,this);
-      this.elapsedS+=service.chargeSeconds+service.waterAddedL/service.fillRate-before;
+      const elapsed=service.chargeSeconds+service.waterAddedL/service.fillRate-before;
+      this.elapsedS+=elapsed;
+      service.storage?.step(elapsed);
       this.signals?.gap(this.elapsedS,this.pass,this.sensors,this.service);
     }
     if(this.service && this.service.phase!=='work')this.phase=this.service.snapshot().label;
@@ -1202,7 +1233,7 @@ export class CleaningTrial {
 
   tick(dt,near,sensorMask) {
     const on=this.enabled, scene=this.scene, vehicle=scene.vehicle;
-    for(const id of on)this.counts[id]++;
+    for(const id of on)if(!this.trafficSimulation || id!=='pedestrian' && id!=='meeting')this.counts[id]++;
     this.waiting=[];this.gap=null;this.measuredGapM=null;this.workReading=null;this.targetGapM=null;this.angle=null;
     for(const spec of INTERACTIONS) {
       if(on.has(spec.id)&&spec.requires.some(id=>!on.has(id)))
@@ -1432,7 +1463,7 @@ export class CleaningTrial {
       const speedLimit=!approaching ? .52 :this.transfer?
         Math.min(entrySpeed,vehicle.arm.servo.transferMaxSpeedMps):
         partial?Math.min(.7,entrySpeed):this.armMode==='stowed'?entrySpeed:Math.min(1.5,entrySpeed);
-      const movement=driveStep(vehicle,this.sensors.speedMps,limit*speedLimit,dt);
+      const movement=driveStep(vehicle,this.sensors.speedMps,Math.min(limit*speedLimit,this.traffic?.speedLimitMps??Infinity),dt);
       this.speed=movement.speedMps;
       const derivative=pathAt(m,p,p.position).slope;
       const bridge=partial?Math.max(0,p.lastFix+2.5-p.position):Infinity;
@@ -1466,7 +1497,7 @@ export class CleaningTrial {
         if(entry>=-.12)mirrorM=Math.min(mirrorM,entry);
       }
       const speedLimit=cruiseTarget(vehicle,{remainingM:this.end-station,mirrorM,turnRad:difference(routeTarget.yaw,nav.yaw),dt});
-      const movement=driveStep(vehicle,this.sensors.speedMps,limit*speedLimit,dt);
+      const movement=driveStep(vehicle,this.sensors.speedMps,Math.min(limit*speedLimit,this.traffic?.speedLimitMps??Infinity),dt);
       this.speed=movement.speedMps;
       const distance=Math.min(movement.distanceM,Math.hypot(routeTarget.x-nav.x,routeTarget.y-nav.y));
       nextPose=this.steering.preview(nav,fix,routeTarget,distance,dt);
@@ -1551,10 +1582,10 @@ export class CleaningTrial {
       const reason=record?.reason??(coverage>0?'本趟只完成部分镜面覆盖':'本趟未获取可行靠镜轨迹');
       return {id:m.id,reason,coverage,...(record?{meters:record.meters}:{})};
     }):[];
-    return {mission:this.mission?.summary(this.meters,this.finished),sensors:this.sensors,camera:this.camera,forceN:this.forceN,
+    return {traffic:this.traffic,mission:this.mission?.summary(this.meters,this.finished),sensors:this.sensors,camera:this.camera,forceN:this.forceN,
       pose:{...this.pose},steering:this.steering?.snapshot()??null,rtk:this.rtk,meters:this.meters,workSection:this.sectionAt()?.id??null,service:this.service?.snapshot()??null,armMode:this.armMode,armExtensionM:this.armExtensionM,
       armTargetExtensionM:this.armTargetExtensionM,armExtensionVelocityMps:this.slide.velocity,
-      atWashEntry:this.plan?.stage==='wash' && Math.abs(this.plan.position-this.plan.entry)<=1e-5 &&
+      atWashEntry:!this.traffic?.hold && this.plan?.stage==='wash' && Math.abs(this.plan.position-this.plan.entry)<=1e-5 &&
         !this.contactReady && this.current===this.target && !this.bowHit,
       armDeployment:this.slew.position/(Math.PI/2),armMotionPhase:this.armMotionPhase,contactHeldS:this.contactHeldS,
       transfer:this.transfer?{fromId:this.transfer.fromId,toId:this.transfer.toId,stage:this.transfer.stage,

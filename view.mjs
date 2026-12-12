@@ -3,6 +3,7 @@ import {truckScale,wheelTravel,bowTube,BOW_TUBE_RADIUS,CAB_REAR_X,waterInlet} fr
 import {armPose} from './arm-geometry.mjs';
 import {groundHeight} from './scene.mjs';
 import {buildServiceStations,shelterEnvelope} from './dock-view.mjs';
+import {mountSwapPacks} from './swap-view.mjs';
 import {markers} from './corner-echo.mjs';
 
 const TAU = 2 * Math.PI;
@@ -207,7 +208,10 @@ export function chassis(config, shadow) {
   // Longitudinal frame members and crossmembers remain visible between the battery boxes.
   for(const y of [-.53,.53]) box(body,p.frame,8.99,.18,.41,-.11,y,1.00);
   for(const x of [-4.15,-3.20,-2.14,-1.20,-.2,1.12,2.02,3.14,4.06]) box(body,p.trim,.13,1.32,.26,x,0,.99);
-  box(body,p.trim,6.33,2.36,.14,-1.35,0,1.34);
+  // Keep the equipment deck at the same height while clearing the cartridge
+  // top and its service lift. Legacy bodies retain the original deck section.
+  const deck=config.service?.swap ? .07 : .14;
+  box(body,p.trim,6.33,2.36,deck,-1.35,0,1.41-deck/2);
   box(body,p.frame,.22,2.48,.28,-4.66,0,.85);
   for(const y of [-.89,.89]) {
     box(body,p.tail,.075,.46,.15,-4.795,y,1.03);
@@ -271,14 +275,15 @@ export function chassis(config, shadow) {
     box(bracket,p.steel,.16*scale.x,Math.abs(outer-wall),.028*scale.z,sensor.x,(wall+outer)/2,ledge);
   }
   // Dark battery enclosures on both frame rails, between steering axle and tandem.
-  for(const [index,b] of (v.battery?.packs??[]).entries()){
+  if(config.service?.swap)assembly.userData.syncPacks=mountSwapPacks(assembly,v);
+  else for(const [index,b] of (v.battery?.packs??[]).entries()){
     const side=Math.sign(b.y)||1;
     const pack=box(assembly,p.pack,b.length,b.width,b.height,b.x,b.y,b.z);
     pack.name='traction-battery-'+index;
     for(const dx of [-.36,.36]) box(assembly,p.trim,.05*scale.x,b.width+.012*scale.y,b.height+.022*scale.z,b.x+b.length*dx,b.y,b.z);
     box(assembly,p.amber,b.length*.30,.017*scale.y,.043*scale.z,b.x,b.y+side*b.width/2,b.z+b.height*.24);
   }
-  if(v.chargePort){
+  if(v.chargePort && !config.service?.swap){
     const c=v.chargePort, socket=new THREE.Group();
     socket.name='charge-port';socket.position.set(c.x,c.y,c.z);socket.rotation.z=c.yaw;
     assembly.add(socket);
@@ -302,6 +307,168 @@ export function chassis(config, shadow) {
   }
   assembly.userData.wheelNodes=v.wheels.map(w=>wheelNode(assembly,w,p));
   return assembly;
+}
+
+// Traffic meshes are display-only. Ground truth places each actor; only
+// received tracks get a coloured target marker. +X points forward, +Z up.
+function workerNode(body,shadow) {
+  const vest=material(0xff6514),trim=material(0xeafa8e),pants=material(0x263e57);
+  const boot=material(0x232d33),skin=material(0xc6885d),helmet=material(0xffbf19);
+  vest.emissive.setHex(0x702000);
+  trim.emissive.setHex(0x757b20);
+  helmet.emissive.setHex(0x684900);
+  const pivot=(parent,x,y,z)=>{
+    const joint=new THREE.Group();
+    joint.position.set(x,y,z);parent.add(joint);return joint;
+  };
+  contactShadow(body,shadow,1.25,.96);
+  const hips=pivot(body,0,0,.91),arms=[],legs=[];
+  const middle=rod(hips,vest,V(0,0,.01),V(0,0,.53),.187,12);
+  middle.scale.x=.73;
+  for(const h of [.12,.20])rod(hips,trim,V(0,0,h),V(0,0,h+.034),.19,12).scale.x=.73;
+  rod(hips,pants,V(0,0,.49),V(0,0,.62),.095);
+  mesh(hips,new THREE.SphereGeometry(.125,12,10),skin,0,0,.68).scale.z=1.19;
+  box(hips,boot,.035,.195,.048,.105,0,.708);
+  rod(hips,helmet,V(.018,0,.737),V(.018,0,.756),.165,16);
+  mesh(hips,new THREE.SphereGeometry(.141,16,8,0,TAU,0,Math.PI/2),helmet,0,0,.75)
+    .rotation.x=Math.PI/2;
+  for(const side of [-1,1]) {
+    for(const x of [-.124,.124])box(hips,trim,.02,.047,.30,x,side*.083,.38);
+    const upper=pivot(hips,0,side*.214,.48),elbow=pivot(upper,0,0,-.29);
+    rod(upper,vest,V(0,0,0),V(0,0,-.30),.077);
+    rod(upper,trim,V(0,0,-.18),V(0,0,-.22),.079);
+    rod(elbow,vest,V(0,0,0),V(0,0,-.252),.063);
+    mesh(elbow,new THREE.SphereGeometry(.064,8,6),boot,0,0,-.28).scale.z=1.4;
+    elbow.rotation.y=-.32;
+    arms.push(upper);
+    const thigh=pivot(hips,0,side*.103,0),knee=pivot(thigh,0,0,-.408);
+    rod(thigh,pants,V(0,0,.036),V(0,0,-.432),.097);
+    rod(knee,pants,V(0,0,.019),V(0,0,-.417),.084);
+    rod(knee,trim,V(0,0,-.252),V(0,0,-.29),.086);
+    const foot=pivot(knee,0,0,-.41);
+    box(foot,boot,.267,.153,.126,.05,0,-.028);
+    legs.push({thigh,knee,foot});
+  }
+  return (distance,speed)=>{
+    const phase=TAU*distance/1.38, amplitude=Math.min(1,Math.abs(speed)/1.15);
+    const swing=Math.sin(phase)*amplitude;
+    hips.position.z=.91-.035*swing*swing;
+    legs.forEach(({thigh,knee,foot},i)=>{
+      const dir=i?1:-1;
+      const bend=.65*Math.max(0,dir*Math.cos(phase))*amplitude;
+      thigh.rotation.y=-dir*.36*swing-bend*.55;
+      knee.rotation.y=bend;
+      foot.rotation.y=-thigh.rotation.y-bend;
+      arms[i].rotation.y=dir*.36*swing;
+    });
+  };
+}
+
+function manualTruckNode(body,shadow) {
+  const white=material(0xf4f2e7),dark=material(0x25313a),metal=material(0x9da9b0,.4);
+  const glass=material(0x214252,.2,.25),orange=material(0xfaa126),brush=material(0x265c66);
+  const lamp=new THREE.MeshBasicMaterial({color:0xffefb3});
+  const tail=new THREE.MeshBasicMaterial({color:0xf6482a});
+  orange.emissive.setHex(0x682400);
+  const wheels=[];
+  contactShadow(body,shadow,8.7,3.7);
+  box(body,dark,7.14,1.65,.40,0,0,.86);
+  box(body,white,5.02,2.32,.16,-1.12,0,1.16);
+  cabProfile(body,white,[[1.55,1.11],[3.53,1.11],[3.53,1.97],[3.34,2.92],[1.55,2.92]],1.085);
+  box(body,glass,.06,2.06,.83,3.474,0,2.40).rotation.y=-.197;
+  box(body,orange,2.08,2.24,.27,2.54,0,1.72);
+  box(body,white,1.98,2.28,.11,2.49,0,2.99);
+  box(body,dark,.19,2.37,.25,3.605,0,.94);
+  for(const h of [1.2,1.33,1.46])box(body,dark,.05,1.35,.08,3.58,0,h);
+  for(const side of [-1,1]) {
+    box(body,glass,1.49,.036,.79,2.55,side*1.12,2.41);
+    box(body,dark,.24,.04,.06,1.92,side*1.126,1.92);
+    box(body,dark,.14,.12,.32,3.31,side*1.19,2.36);
+    box(body,lamp,.065,.43,.15,3.594,side*.88,1.27);
+    box(body,tail,.06,.45,.15,-3.65,side*.86,1.15);
+    rod(body,orange,V(2.58,side*.76,3.05),V(2.58,side*.76,3.265),.12,12);
+    for(const x of [-2.68,-1.43,2.57]){
+      const spin=new THREE.Group();
+      spin.position.set(x,side*.97,.51);body.add(spin);wheels.push(spin);
+      mesh(spin,new THREE.CylinderGeometry(.51,.51,.38,24),dark);
+      mesh(spin,new THREE.CylinderGeometry(.31,.31,.08,20),metal,0,side*.18,0);
+      box(spin,dark,.29,.1,.14,0,side*.2,0);
+    }
+  }
+  // Elliptic tank, safety stripes, pump guard and stowed cylindrical roller.
+  const shell=rod(body,white,V(-3.1,0,1.99),V(1.07,0,1.99),1.06,28);
+  shell.scale.z=.71;
+  for(const x of [-2.73,.65])rod(body,metal,V(x,0,1.99),V(x+.075,0,1.99),1.08,28).scale.z=.71;
+  for(const side of [-1,1])box(body,orange,4.13,.038,.22,-1,side*1.075,1.99);
+  box(body,orange,.44,2.17,1.31,-3.36,0,1.93);
+  for(let i=0;i<5;i++)box(body,dark,.04,1.73,.075,-3.584,0,1.53+i*.2);
+  box(body,dark,.28,.47,1.78,1.27,0,2.12);
+  box(body,metal,4.13,.25,.15,-.72,0,2.88);
+  rod(body,brush,V(-3,0,3.12),V(.91,0,3.12),.18,18);
+  for(let i=0;i<9;i++)rod(body,orange,V(-2.92+i*.45,0,3.12),V(-2.87+i*.45,0,3.12),.182,18);
+  return distance=>{for(const wheel of wheels)wheel.rotation.y=distance/.51;};
+}
+
+function trafficView(scene,vehicle,shadow) {
+  const root=new THREE.Group(),footprint=new THREE.Group();
+  root.name='traffic';footprint.name='radar-guard';vehicle.add(footprint);scene.add(root);
+  footprint.visible=false;
+  const guard=new THREE.MeshBasicMaterial({color:0xf69326,transparent:true,opacity:.13,depthWrite:false});
+  mesh(footprint,new THREE.PlaneGeometry(1,1),guard);
+  const corners=[V(-.5,-.5,0),V(.5,-.5,0),V(.5,.5,0),V(-.5,.5,0)];
+  const edge=new THREE.LineBasicMaterial({color:0xf69326});
+  line(footprint,[...corners,corners[0]],edge);
+  // Reuse actor assemblies up to the simultaneous high-water mark. Hidden
+  // slots stay in the scene graph for disposal with the main scene.
+  const slots={worker:[],manual:[]};
+  function allocate(worker) {
+    const node=new THREE.Group(),cue=new THREE.Group();
+    root.add(node);node.add(cue);
+    const highlight=new THREE.MeshBasicMaterial();
+    if(worker)mesh(cue,new THREE.RingGeometry(.49,.56,32),highlight,0,0,.055);
+    else for(const x of [-1,1])for(const y of [-1,1]){
+      box(cue,highlight,.92,.077,.025,x*3.47,y*1.42,.067);
+      box(cue,highlight,.077,.68,.025,x*3.89,y*1.12,.067);
+    }
+    const pin=mesh(cue,new THREE.OctahedronGeometry(.149),highlight,0,0,worker?2.18:3.75);
+    pin.scale.z=1.45;
+    return {node,cue,highlight,motion:worker?workerNode(node,shadow):manualTruckNode(node,shadow)};
+  }
+  return (cleaning,showFrustums)=>{
+    const traffic=cleaning?.traffic,z=traffic?.zone;
+    root.visible=!!traffic;
+    footprint.visible=!!z && (showFrustums || !!traffic.detections?.length || !!traffic.hold);
+    if(!traffic)return;
+    for(const pool of Object.values(slots))for(const slot of pool)slot.node.visible=false;
+    const count={worker:0,manual:0};
+    for(const actor of traffic.actors??[]) {
+      const kind=actor.kind,worker=kind==='worker';
+      const slot=slots[kind][count[kind]++]??=allocate(worker);
+      const {node,cue,highlight}=slot;
+      node.name='traffic:'+actor.id;
+      node.visible=true;
+      node.position.set(actor.x,actor.y,actor.z??0);
+      node.rotation.z=actor.yaw??0;
+      const baseWidth=worker ? .6 : 2.5, baseHeight=worker?1.78:3.3;
+      const width=(actor.width??baseWidth)/baseWidth;
+      node.scale.set(worker?width:(actor.length??7.4)/7.4,width,(actor.height??baseHeight)/baseHeight);
+      const dt=cleaning.elapsedS-slot.time;
+      const speed=actor.speedMps??0;
+      slot.distance=slot.id===actor.id && slot.pass===cleaning.pass && dt>=0?
+        slot.distance+speed*dt:0;
+      slot.id=actor.id;slot.pass=cleaning.pass;slot.time=cleaning.elapsedS;
+      slot.motion(slot.distance,speed);
+      const danger=traffic.hazardId===actor.id;
+      cue.visible=danger||!!traffic.detections?.some(r=>r.id===actor.id);
+      highlight.color.setHex(danger?0xff4137:0x00dbce);
+    }
+    if(!footprint.visible)return;
+    // Local edges span [-rear, front] in X and [-right, left] in Y.
+    const left=z.leftM??z.halfWidthM,right=z.rightM??z.halfWidthM;
+    footprint.scale.set(z.frontM+z.rearM,left+right,1);
+    footprint.position.set((z.frontM-z.rearM)/2,(left-right)/2,.054);
+    guard.color.setHex(traffic.hold?0xff352a:0xf69326);edge.color.copy(guard.color);
+  };
 }
 
 // A rigid box section with its long axis between two pins.
@@ -916,6 +1083,7 @@ export class YardView {
     const shadow=shadowTexture();
     this.vehicle=chassis(config,shadow);
     this.scene.add(this.vehicle);
+    this.syncTraffic=trafficView(this.scene,this.vehicle,shadow);
     this.armMode=null;
     this.setArmPose('stowed');
     this.frustums=new THREE.Group();
@@ -933,6 +1101,7 @@ export class YardView {
       this.scene.add(this.contextLines);
     }
     this.stationViews=buildServiceStations(this.scene,config,(x,y)=>groundHeight(config,x,y));
+    this.swapStations=config.service?.swap?config.service.stations.filter(s=>s.kind==='battery'):[];
 
     const ringPoints=[];
     for(let i=0;i<150;i++) {
@@ -996,7 +1165,7 @@ export class YardView {
     this.camera.aspect=width/height;
     this.camera.updateProjectionMatrix();
     if(this.presetMode==='vehicle' || this.presetMode==='side') this.preset(this.presetMode);
-    else if(this.presetMode==='wash') this.preset('wash');
+    else if(['wash','traffic','swap'].includes(this.presetMode)) this.preset(this.presetMode);
     else if(this.presetMode==='service-station') this.focusServiceStation(this.focusedStation);
     else this.scheduleRender();
   }
@@ -1005,7 +1174,27 @@ export class YardView {
     const pose=this.pose;
     this.presetMode=mode; this.focusedStation=null; this.follow=true;
     this.target.set(pose.x,pose.y,(pose.z || 0)+.8);
-    if(this.inletFocus && (mode==='wash' || mode==='vehicle')) {
+    if((mode==='swap' || (this.swapFocus && (mode==='vehicle' || mode==='wash'))) && this.swapStations?.length) {
+      const station=this.swapStations.find(s=>s.id===this.swapFocus?.stationId)??this.swapStations[0];
+      const bay=station.bay, pack=this.config.vehicle.battery.packs[0];
+      const visiting=this.swapFocus && !this.swapFocus.done && Math.hypot(pose.x-bay.x,pose.y-bay.y)<.45;
+      const aspect=Math.max(.33,this.camera.aspect);
+      // Sight down the open side between the end portals. Frame both transfer
+      // units and the rails during the hand-off, then follow the forward exit.
+      const dx=visiting?pack.x:this.swapFocus?(pose.x-bay.x)*Math.cos(bay.yaw)+(pose.y-bay.y)*Math.sin(bay.yaw):0;
+      const dy=visiting?1.53:0;
+      this.target.set(bay.x+dx*Math.cos(bay.yaw)-dy*Math.sin(bay.yaw),
+        bay.y+dx*Math.sin(bay.yaw)+dy*Math.cos(bay.yaw),(bay.z??0)+(visiting?1.2:1.74));
+      this.azimuth=bay.yaw+(visiting?1.20:.98);
+      this.elevation=visiting ? .43 : .64;
+      this.distance=visiting?Math.max(12.5,17/aspect):Math.max(19,21/aspect);
+      if(this.swapFocus && aspect>1) {
+        // Keep both forks visible beside the equipment inspector.
+        const shift=visiting?1.55:2.45;
+        this.target.x-=Math.sin(this.azimuth)*shift;
+        this.target.y+=Math.cos(this.azimuth)*shift;
+      }
+    } else if(this.inletFocus && (mode==='wash' || mode==='vehicle')) {
       const port=waterInlet(this.config.vehicle), y=port.y+.28*port.alignmentTravelM;
       this.target.set(pose.x+port.x*Math.cos(pose.yaw)-y*Math.sin(pose.yaw),
         pose.y+port.x*Math.sin(pose.yaw)+y*Math.cos(pose.yaw),(pose.z??0)+(port.z+port.retractedHeightM)/2);
@@ -1022,6 +1211,19 @@ export class YardView {
       this.azimuth=pose.yaw+(mode==='side' ? 1.93 : .78);
       this.target.z=(pose.z||0)+this.config.vehicle.height*.59;
       if(this.armGeometry && this.armMode!=='stowed') this.fitWorkingHead(mode,aspect);
+    } else if(mode==='traffic') {
+      // Look down the lane and leave space at the right for the radar card.
+      // Aim from the local track, never a hidden actor's world coordinates.
+      const track=this.trafficTrack;
+      const forward=(track?.x??11)*.5;
+      const span=Math.abs(forward)*2+this.config.vehicle.length;
+      const aspect=this.camera.aspect;
+      const across=(track?.y??0)*.5-Math.min(span*.095,3);
+      this.target.set(pose.x+forward*Math.cos(pose.yaw)-across*Math.sin(pose.yaw),
+        pose.y+forward*Math.sin(pose.yaw)+across*Math.cos(pose.yaw),(pose.z??0)+1.4);
+      this.azimuth=pose.yaw+Math.PI+.17;
+      this.elevation=.88;
+      this.distance=Math.max(span*1.55,16/Math.max(.33,aspect));
     } else if(mode==='wash') {
       const section=this.config.road.workSections?.findLast(row=>row.fromM<=(this.workMeters??0));
       const side=section?.mirrorSide==='right'?-1:1;
@@ -1338,9 +1540,17 @@ export class YardView {
     this.lastWheelPose={...next};
     this.vehicle.position.set(next.x,next.y,next.z||0);
     this.vehicle.rotation.set(next.roll??0,-(next.pitch??0),next.yaw,'ZYX');
+    const service=options.cleaning?.service,wasSwapping=!!this.swapFocus;
+    this.swapFocus=options.swap??service?.swap;
+    this.vehicle.userData.syncPacks?.(this.swapFocus,service?.storage);
+    for(const station of this.swapStations) {
+      const swap=this.swapFocus?.stationId===station.id?this.swapFocus:null;
+      this.stationViews.get(station.id).update({swap,storage:swap?.storage??service?.storage});
+    }
     this.ring.position.set(next.x,next.y,next.z||0);
     this.ring.visible=options.showRadius!==false;
     this.frustums.visible=options.showFrustums!==false;
+    this.syncTraffic(options.cleaning,this.frustums.visible);
     const enabled=options.sensorMask ?? ((1 << this.config.sensors.length)-1);
     this.frustums.children.forEach((coverage,i)=>{coverage.visible=Boolean(enabled & (1 << i));});
     this.mirrorGroup.visible=options.showMirrors!==false;
@@ -1357,10 +1567,13 @@ export class YardView {
     this.workMeters=options.cleaning?.meters;
     // Auto-frame the inlet during docking only in the follow cameras.
     // Manual orbit, overhead and station overview keep their chosen framing.
-    const service=options.cleaning?.service,previousFocus=this.inletFocus;
+    const previousFocus=this.inletFocus;
     this.inletFocus=service?.kind==='water' && (service.phase==='align'||service.phase==='centering'||
       service.phase==='parking'||service.nozzleAlignment>0);
-    if(this.presetMode==='wash'||(this.presetMode==='vehicle'&&this.inletFocus!==previousFocus))this.preset(this.presetMode);
+    const traffic=options.cleaning?.traffic;
+    this.trafficTrack=traffic?.detections.find(t=>t.id===traffic.hazardId)??traffic?.detections[0];
+    if(['traffic','wash','swap'].includes(this.presetMode) || this.presetMode==='vehicle' &&
+      (this.swapFocus || wasSwapping || this.inletFocus!==previousFocus))this.preset(this.presetMode);
     else this.updateCamera();
   }
 
@@ -1433,6 +1646,7 @@ export class YardView {
     this.renderer.domElement.remove();
     this.mirrorLabels.remove();
     this.mirrors.clear();
+    this.syncTraffic=null;
     this.stationViews.clear(); this.focusedStation=null;
     this.scene.clear();
   }

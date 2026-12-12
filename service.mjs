@@ -1,5 +1,8 @@
 // A service journey follows the configured aisle and surveyed access points.
 // Navigation maps and the simulator's physical collision check are independent.
+import {relativeBayPose,swapAligned,SwapVisit} from './swap-station.mjs';
+import {SwapStorage} from './storage.mjs';
+export {relativeBayPose} from './swap-station.mjs';
 import {resolveLighting} from './models.mjs';
 import {routePose,routeLength} from './scene.mjs';
 import {DockingTrial,parkingAlignment,shelterEnvelope} from './docking.mjs';
@@ -33,6 +36,7 @@ export function departureScene(scene,mode) {
 class BodyClearance {
   constructor(scene) {
     this.cells=new Map();
+    this.swapBay=!!scene.service?.swap;
     this.vehicleBounds=shelterEnvelope(scene.vehicle,scene.sensors);
     for(const m of [...(scene.mirrors??[]),...(scene.service?.obstacleMirrors??[])]) {
       const n={x:Math.cos(m.azimuth),y:Math.sin(m.azimuth)};
@@ -58,6 +62,7 @@ class BodyClearance {
     const dims=this.vehicleBounds;
     if(station.kind==='battery') {
       for(const side of [-1,1]) {
+        if(this.swapBay)add(0,side*3.65,3.5,.45);
         add(0,side*(dims.clearWidth/2+.10),dims.length/2+.10,.10);
         for(const end of [-1,1])add(end*dims.length/2,side*(dims.doorWidth/2+.09),.09,.098);
       }
@@ -160,7 +165,7 @@ export class RoutePlanner extends BodyClearance {
       ![bay.x,bay.y,bay.yaw].every(Number.isFinite))return null;
     const start=this.road(at),goal={...bay,z:bay.z??start.z};
     const path=this.corridor(access,start,goal);
-    if(!path || station.kind!=='battery')return path;
+    if(!path || station.kind!=='battery' || this.scene.service?.swap)return path;
     const docking=this.scene.docking;
     if(!docking||!this.scene.vehicle.chargePort||!this.scene.vehicle.battery)return null;
     const dock=new DockingTrial(this.scene.vehicle,bay,{...docking,bayPose:{x:0,y:0,z:0,yaw:0}});
@@ -354,18 +359,7 @@ function navigationPlanner({road,route,fieldContext,vehicle,sensors,docking,serv
   // Neither task mirrors nor background mirrors are navigation constraints.
   // Even an evidence field on a simulated panel does not grant map access.
   return new RoutePlanner({road,route,vehicle,sensors,docking,fieldContext:{roads:fieldContext?.roads},
-    service:{stations:service?.stations,navigationObstacles:service?.navigationObstacles}});
-}
-
-// Simulated short-range receiver in the bay frame. The 5 m range, 1 mm and
-// 0.01 degree quantization are comparison settings, not site measurements.
-export function relativeBayPose(pose,bay) {
-  const dx=pose.x-bay.x,dy=pose.y-bay.y,dz=(pose.z??0)-(bay.z??0);
-  if(Math.hypot(dx,dy,dz)>5)return null;
-  const c=Math.cos(bay.yaw),s=Math.sin(bay.yaw);
-  const mm=n=>Math.round(n*1000)/1000,angle=n=>Math.round(rad(n)*18000/Math.PI)*Math.PI/18000;
-  return {x:mm(c*dx+s*dy),y:mm(c*dy-s*dx),z:mm(dz),yaw:angle(pose.yaw-bay.yaw),
-    pitch:angle(pose.pitch??0),roll:angle(pose.roll??0)};
+    service:{stations:service?.stations,swap:!!service?.swap,navigationObstacles:service?.navigationObstacles}});
 }
 
 // The BMS and tank transmitter are sampled independently from their physical
@@ -404,6 +398,8 @@ export class ServiceController {
     const c=this.config,vehicle=scene.vehicle;
     this.waterCapacityL=vehicle.tank?.capacityL??0;
     this.energyCapacityKWh=vehicle.battery?.capacityKWh??0;
+    this.storage=c.swap?new SwapStorage(c.swap.storage,this.energyCapacityKWh):null;
+    this.swapVisit=null;
     this.waterL=c.initialWaterL??this.waterCapacityL;
     this.energyKWh=c.initialEnergyKWh??this.energyCapacityKWh*(vehicle.battery?.initialSoc??0);
     this.waterReserveL=c.waterReserveL??this.waterCapacityL*.05;
@@ -558,7 +554,7 @@ export class ServiceController {
     // Compare complete journeys when different return entrances are available.
     const cost=r=>r.distance+(this.checkpoint.entry?r.home.distance:0);
     for(const station of this.config.stations??[]) {
-      if(station.kind!==kind || kind==='battery' && (!this.scene.vehicle.chargePort || !this.scene.docking))continue;
+      if(station.kind!==kind || kind==='battery' && !this.storage && (!this.scene.vehicle.chargePort || !this.scene.docking))continue;
       const route=this.planner.plan(this.checkpoint,station,origin);
       if(!route)continue;
       if(best && cost(route)>=cost(best))continue;
@@ -605,7 +601,7 @@ export class ServiceController {
     if(!route) {
       this.kind=need;this.station=null;
       this.block(this.energyCapacityKWh && this.energyKWh<=1e-12?'动力电量耗尽，车辆原地等待救援':
-        '没有可向前进出且电量足够往返的'+(need==='water'?'补水位':'充电位'));
+        '没有可向前进出且电量足够往返的'+(need==='water'?'补水位':this.storage?'换电位':'充电位'));
       return;
     }
     this.kind=route.station.kind;this.station=route.station;this.home=route.home;
@@ -664,7 +660,7 @@ export class ServiceController {
         this.phase='work';this.checkpoint=null;this.station=null;this.kind=null;
       } else {
         this.phase='align';this.settled=0;
-        if(this.kind==='battery') {
+        if(this.kind==='battery' && !this.storage) {
           this.dock=new DockingTrial(this.scene.vehicle,this.station.bay,{...this.scene.docking,bayPose:{x:0,y:0,z:0,yaw:0}});
         }
       }
@@ -679,7 +675,7 @@ export class ServiceController {
       Math.max(manoeuvreMps,cruiseTarget(vehicle,{remainingM:clearM,dt}));
     const stop=cruiseTarget(vehicle,{remainingM:this.remainingM,dt});
     const target=Math.min(cap,Math.max(.15,stop),vehicle.drive.cruiseMps)*scaleLimit;
-    const move=driveStep(vehicle,Math.max(0,frame.speedMps),target,dt);
+    const move=driveStep(vehicle,Math.max(0,frame.speedMps),Math.min(target,trial.traffic?.speedLimitMps??Infinity),dt);
     let budget=move.distanceM;
     if(budget<=0)return halt('补给行驶无驱动力，车辆停车');
     if(this.energyCapacityKWh) {
@@ -726,6 +722,8 @@ export class ServiceController {
   aligned(trial,pose,measuredSpeed) {
     const bay=this.station.bay;
     const c=this.scene.docking;
+    if(this.kind==='battery' && this.storage)
+      return trial.armMode==='stowed' && swapAligned(relativeBayPose(pose,bay),measuredSpeed);
     if(this.kind==='battery')return parkingAlignment(this.scene.vehicle,pose,bay,c,measuredSpeed).aligned;
     if(!this.inlet || trial.armMode!=='stowed')return false;
     // Compare the tank mouth, not just the body origin. A small heading error
@@ -770,7 +768,7 @@ export class ServiceController {
   finishStop() {
     const from=this.station;
     this.lastStop={id:from.id,kind:from.kind};
-    this.completedStops++;this.dock=null;
+    this.completedStops++;this.dock=null;this.swapVisit=null;
     if(this.cellDemand===from.kind)this.cellDemand=null;
     if(this.demand()===from.kind) {
       this.block('补给后余量反馈仍无法满足作业预算，停车检查');
@@ -823,6 +821,16 @@ export class ServiceController {
     this.dock.disconnect();
     this.finishStop();
   }
+  exchange(trial,dt) {
+    trial.speed=0;
+    const pose=this.alignedPose(trial);
+    if(!pose) {this.block('换电中车辆对位丢失，叉车与车辆保持停止');return;}
+    const state=this.swapVisit.step(dt,relativeBayPose(pose,this.station.bay),trial.sensors.speedMps);
+    if(state.fault) {this.block(state.fault);return;}
+    if(!state.done || state.newKWh===null)return;
+    this.energyKWh=state.newKWh;
+    if(this.requireStock())this.finishStop();
+  }
   tick(trial,dt) {
     if(this.phase!=='blocked' && !this.requireStock())trial.speed=0;
     if(this.phase==='work') {
@@ -838,7 +846,10 @@ export class ServiceController {
       trial.speed=0;
       const pose=this.alignedPose(trial);
       if(!pose)this.block('补给位对位观测缺失或超出容差，车辆保持停车');
-      else if(this.kind==='battery') {
+      else if(this.kind==='battery' && this.storage) {
+        this.swapVisit=new SwapVisit(this.scene.vehicle,this.station,this.storage,this.energyKWh);
+        this.phase='swap';
+      } else if(this.kind==='battery') {
         if(this.dock.phase==='idle')this.dock.start({pose,storedKWh:this.energyKWh});
         const s=this.dock.step(dt,{pose,speedMps:trial.sensors.speedMps});
         if(s.phase==='awaiting-connection')this.phase='awaiting';
@@ -847,19 +858,22 @@ export class ServiceController {
         this.settled+=dt;
         if(this.settled>=(this.scene.docking?.settleSeconds??.75))this.phase='centering';
       }
-    } else if(this.phase==='awaiting' && !this.alignedPose(trial))this.block('停车对位失效，请重新对接');
+    } else if(this.phase==='swap')this.exchange(trial,dt);
+    else if(this.phase==='awaiting' && !this.alignedPose(trial))this.block('停车对位失效，请重新对接');
     else if(this.phase==='charging')this.charge(dt,trial);
     else if(this.phase==='filling')this.fill(dt,trial);
     else if(this.kind==='water' && ['centering','inserting','lifting','parking'].includes(this.phase))this.moveNozzle(trial,dt);
     if(this.phase==='awaiting' && this.autoConfirm)this.confirm(trial);
-    trial.phase=labels[this.phase];trial.waiting=this.reason?[this.reason]:[];
+    trial.phase=this.phase==='swap'?this.swapVisit.snapshot().label:labels[this.phase];trial.waiting=this.reason?[this.reason]:[];
     trial.gap=null;trial.angle=null;trial.contactHeldS=0;trial.contactReady=false;
     return true;
   }
   snapshot() {
     const legLabel=this.phase==='outbound'||this.phase==='returning'?
       this.legs.find(leg=>leg.end>=this.cursor)?.label:null;
-    return {phase:this.phase,label:labels[this.phase],legLabel,reason:this.reason,kind:this.kind,
+    const swap=this.swapVisit?.snapshot()??null;
+    return {phase:this.phase,label:this.phase==='swap'?swap.label:labels[this.phase],
+      swap,storage:swap?.storage??this.storage?.snapshot()??null,legLabel,reason:this.reason,kind:this.kind,
       resumeM:this.station?this.home?.resumeM??null:null,
       resumeLabel:this.station?this.home?.resumeLabel??null:null,
       returnPath:this.station && this.home?.resumeM!=null?this.home.path:null,

@@ -61,20 +61,45 @@ main {max-width: 1850px; margin: auto; padding: 16px clamp(12px,2.15vw,38px) 24p
 #confirmDelete:hover {background:#842b1d}
 .filebutton {position: relative; display: inline-flex}
 .filebutton input {position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0}
-.setup summary {padding: 13px 18px; font-size: 15px; font-weight: 650}
-.setup summary span {margin-left: 8px; color: var(--muted); font-size: 12px; font-weight: 400}
-.setup-body {padding: 0 18px 18px}
-#scene,#strokeMode,#mirrorFacing,#period,#departureMode,#missionMode {max-width:100%}
-#strokeRow,#facingRow,#periodRow,#departureRow,#missionRow {display:flex; align-items:center; flex-wrap:wrap; gap:7px 12px; margin-top:10px}
-#strokeRow label,#facingRow label,#periodRow label,#departureRow label,#missionRow>label,#washedLabel {font-size:13px; font-weight:600}
-#strokeNote,#facingNote,#periodNote,#departureNote,#missionNote {flex:1 1 320px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-#facingNote[data-blocked="true"],#missionNote[data-blocked="true"] {color:#864818}
-#washedRow {display:flex;flex:1 0 100%;align-items:baseline;gap:12px;min-width:0}
-#washedLabel {flex:none}
-#washedLanes {display:flex;flex-wrap:wrap;gap:6px;max-height:108px;overflow:auto}
-#washedLanes label {display:flex;align-items:center;gap:7px;padding:6px 10px;background:white;border:1px solid var(--line);border-radius:5px;cursor:pointer;font-size:12px;overflow-wrap:anywhere}
-#washedLanes label:has(:checked) {background:#e9f3ec;border-color:#aac7b4;color:var(--accent)}
-.setup fieldset {margin: 14px 0; border: 0; padding: 0}
+main:has(#setupControls:not([hidden])) {max-width:1186px}
+#setupControls,.setup {display:flex;flex-direction:column;min-height:0}
+#setupControls .sources {flex:none;max-height:35dvh;overflow:auto}
+#sceneOrigin {font-size:12px;color:var(--muted)}
+#sceneOrigin[open] {flex-basis:100%}
+#sceneOrigin summary {color:var(--accent);width:fit-content}
+#mirrorFit {overflow-wrap:anywhere;margin-top:6px}
+.setup-body {padding:0 18px;overflow:auto;overscroll-behavior:contain;scroll-padding-block:10px}
+.setup h2 {display:flex;align-items:center;gap:8px}
+.setup h2 svg {width:19px;height:19px;stroke:var(--accent);stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round}
+#setupSummary {padding:2px 8px;border-radius:12px;background:#e1eee4;color:var(--accent);font-size:12px;font-weight:500}
+.setup-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:14px 0;border-bottom:1px solid var(--line)}
+.setup-grid:has(#taskSetup[hidden]) {grid-template-columns:1fr}
+#environmentSetup {padding-right:18px}
+#taskSetup {padding-left:18px;border-left:1px solid var(--line)}
+#scene,.setup-grid select {min-width:0;max-width:100%}
+.setup-grid section>div {display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;margin-top:9px;font-size:13px}
+.setup-grid section>div>label {font-weight:600}
+.setup-grid select {flex:1 1 180px}
+.setup-grid p,#strokeNote {flex:1 0 100%;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.setup-grid p[data-blocked="true"] {color:#864818}
+#storageRow {border-top:1px dashed var(--line);padding-top:9px;gap:6px 10px}
+#storageRow button {font-size:12px;padding:5px 9px}
+#swapDemo {background:var(--accent);border-color:var(--accent);color:white}
+#swapInfo {margin:9px 0;padding:9px 11px;border-radius:6px;background:#eaf3ee;font-size:12px;line-height:1.55;overflow-wrap:anywhere}
+#swapFeedback {color:var(--accent);font-weight:600}
+#swapStock {margin-top:4px;font-variant-numeric:tabular-nums}
+#dockPhase {text-align:right}
+#dockPhase[data-phase="fault"] {color:#a2361d}
+#trafficRow {border-top:1px dashed var(--line);padding-top:9px;gap:5px 12px}
+#trafficRow label {display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer}
+#trafficSeed {max-width:87px;padding:5px 6px;background:#fff;border:1px solid #b9c9be;border-radius:5px;color:var(--ink);font-weight:400;font-size:13px}
+#trafficSeed:invalid {border-color:#a64622}
+#trafficSeed:disabled {color:var(--muted);background:var(--bg)}
+.setup-head {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin:12px 0 7px}
+.setup-head #feedbackRow {margin:0}
+.setup-head #feedbackSummary {flex-basis:auto}
+#strokeNote {margin-bottom:8px}
+.setup fieldset {min-width:0;margin:0;padding:0 0 14px;border:0}
 .setup legend {font-size: 13px; font-weight: 600; padding: 0; margin-bottom: 7px}
 #interactionOptions {display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 6px}
 .model-hint {font-size: 12px; font-weight: 400; color: var(--muted); display: inline-block; margin-left: 8px}
@@ -86,7 +111,10 @@ main {max-width: 1850px; margin: auto; padding: 16px clamp(12px,2.15vw,38px) 24p
 .model-option:has(:checked) small {color: var(--accent)}
 button.model-more {flex: 0 0 auto; display: grid; place-items: center; color: #365b4a; min-width: 31px; min-height: 32px; padding: 0; border: 0; background: transparent}
 button.model-more:not(:disabled):hover {background: #dceade; color: #113e2a}
-.setup-actions {flex-wrap: wrap; gap: 7px 14px}
+#interactionOptions .model-option:has(:disabled) label {cursor:default;color:var(--muted)}
+.setup-actions {flex:none;gap:7px 14px;padding:11px 18px;border-top:1px solid var(--line)}
+.setup-actions button {flex:none}
+#setupNote {min-width:0;max-height:4.75em;overflow:auto}
 /* The canvas owns the whole working area. Panels share a single slot on
    its right, so switching tools does not resize or reframe the camera. */
 html,body {height:100%;overflow:hidden}
@@ -213,6 +241,8 @@ main:has(#workbench:not([hidden])) {max-width:none;flex:1;padding:0}
 #trialLive b {font-weight:600;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
 #trialLive #trialEfficiency {color:var(--accent)}
 #trialArea {flex-basis:100%}
+#trafficStatus {margin-top:8px;color:var(--accent);font-size:12px;line-height:1.5}
+#trafficStatus:not([data-hold=""]) {background:#fff1de;color:#813d0c;border-left:3px solid #ce6716;padding:6px 9px}
 #trialWaiting {margin:8px 0 0}
 #missedMirrors {margin:8px 0 0;font-size:13px;color:var(--muted);overflow-wrap:anywhere}
 #missedMirrors ul {padding-left:16px;margin:6px 0}
@@ -245,7 +275,7 @@ main:has(#workbench:not([hidden])) {max-width:none;flex:1;padding:0}
 .controller-card>footer {border-top:1px solid var(--line);padding-top:9px}
 .metrics,.properties,.trial,.dock-readouts {font-variant-numeric:tabular-nums}
 @media(max-width:960px) {
-  #interactionOptions {grid-template-columns:1fr 1fr}
+  #interactionOptions {grid-template-columns:repeat(3,minmax(0,1fr))}
   .stagebar {gap:12px;padding:7px 12px}
   .views button {padding:5px 10px}
   #viewport {--edge:12px;--rail:136px;--gap:8px}
@@ -253,6 +283,7 @@ main:has(#workbench:not([hidden])) {max-width:none;flex:1;padding:0}
   .trial-status {max-width:min(322px,var(--available))}
 }
 @media(max-width:820px) {
+  #interactionOptions {grid-template-columns:repeat(2,minmax(0,1fr))}
   #viewport {--rail:98px;--step:clamp(42px,6dvh,52px)}
   .scene-tools .viewport-tool {gap:5px;justify-content:center;padding:0;font-size:12px}
   .viewport-tool svg {width:16px;height:16px}
@@ -263,6 +294,9 @@ main:has(#workbench:not([hidden])) {max-width:none;flex:1;padding:0}
   .views button {padding:5px 8px}
 }
 @media(max-width:680px) {
+  .setup-grid {grid-template-columns:1fr;gap:13px}
+  #environmentSetup {padding-right:0}
+  #taskSetup {padding:13px 0 0;border-top:1px solid var(--line);border-left:0}
   .stagebar {padding:6px 10px;gap:5px 10px;display:grid;grid-template-columns:auto 1fr auto}
   .stagebar .mark {height:27px;width:30px;padding:4px;border-radius:5px}
   #sceneInfo {padding-left:8px}
@@ -301,8 +335,9 @@ main:has(#workbench:not([hidden])) {max-width:none;flex:1;padding:0}
   .wordmark {width:66px;height:36px}
   .heading {margin:0 3px 9px;gap:2px}
   #source {font-size:11px;overflow-wrap:anywhere}
-  .sources,.setup summary {padding: 11px}
-  .setup-body {padding: 0 11px 12px}
+  .sources,.setup-actions {padding:10px 11px}
+  .setup-body {padding:0 11px}
+  #scene {flex:1 1 200px}
   #interactionOptions {gap: 5px}
   #interactionOptions label {font-size: 12px; padding: 7px 6px}
 }

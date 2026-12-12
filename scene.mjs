@@ -1,3 +1,4 @@
+import {normalizeStorage} from './storage.mjs';
 import {resolveFeedback} from './feedback.mjs';
 import {resolveModels,resolveLighting} from './models.mjs';
 import {alignFieldMirrors,interpolateRing} from './ring-geometry.mjs';
@@ -95,6 +96,16 @@ function actorOptions(actors) {
   return {actors:actors.map(({id,kind,label})=>({id,kind,label:label??id}))};
 }
 
+function trafficOptions(input) {
+  if(input===undefined)return {};
+  if(!isRecord(input) || Object.keys(input).some(k=>!['workers','manualTruck','seed'].includes(k)))
+    throw Error('人员与车辆场景配置无效');
+  const {workers=false,manualTruck=false,seed=42}=input;
+  if(typeof workers!=='boolean'||typeof manualTruck!=='boolean'||!Number.isInteger(seed)||seed<1||seed>999999)
+    throw Error('人员和人工车应使用开关，随机种子应为 1 至 999999 的整数');
+  return {traffic:Object.freeze({workers,manualTruck,seed})};
+}
+
 function modelOptions(input) {
   return input===undefined?{}:{models:resolveModels(input)};
 }
@@ -146,13 +157,23 @@ export function routePose(route, meters = 0) {
 const resourceFields = ['initialWaterL','initialEnergyKWh','waterReserveL','energyReserveKWh',
   'waterLPerM2','driveKWhPerKm','washKWhPerM2','auxKW'];
 
-function serviceOptions(service, route, mirrors=[]) {
+// Frozen DT slices identify an electrical bay as "battery". Preserve that
+// navigation ID, approach and exit while replacing the bay equipment.
+export function withSwapStations(scene,storage=scene.service?.swap?.storage) {
+  if(!scene.service?.stations.some(s=>s.kind==='battery'))return scene;
+  if(!scene.vehicle.battery)throw Error('换电站需要配置车载电池');
+  return {...scene,service:{...scene.service,swap:{storage:normalizeStorage(storage,scene.vehicle.battery.capacityKWh)},
+    stations:scene.service.stations.map(s=>s.kind!=='battery'?s:{...s,
+      label:s.label.replace(/充电(车巢|仓|站|位)?/g,'换电站')})}};
+}
+
+function serviceOptions(service, route, mirrors=[],vehicle) {
   if (service === undefined) return {};
   if (!isRecord(service) || !Array.isArray(service.stations)) throw Error('补给配置需提供站点数组');
   const ids = new Set(), extent = routeLength(route);
   const stations = service.stations.map(station => {
     if (!isRecord(station) || typeof station.id !== 'string' || !station.id || ids.has(station.id) ||
-        !['water','battery'].includes(station.kind) || !Number.isFinite(station.roadStationM) ||
+        !['water','battery','swap'].includes(station.kind) || !Number.isFinite(station.roadStationM) ||
         station.roadStationM < 0 || station.roadStationM > extent) throw Error('补给点需提供唯一编号、类型和有效主路径里程');
     ids.add(station.id);
     const links = {};
@@ -185,11 +206,18 @@ function serviceOptions(service, route, mirrors=[]) {
       }
       Object.assign(links,{exit,returnStationM:at});
     }
-    return {id:station.id,label:String(station.label??station.id),kind:station.kind,roadStationM,access,...links,
+    return {id:station.id,label:String(station.label??station.id),kind:station.kind==='swap'?'battery':station.kind,roadStationM,access,...links,
       bay:{x:bay.x,y:bay.y,...(bay.z===undefined?{}:{z:bay.z}),yaw:bay.yaw},
       ...(typeof station.evidence==='string'?{evidence:station.evidence}:{})};
   });
   const config = {stations};
+  const swapStation=service.stations.find(s=>s.kind==='swap');
+  if(service.swap!==undefined || swapStation) {
+    if(service.swap!==undefined && !isRecord(service.swap))throw Error('换电站配置应为对象');
+    if(!vehicle?.battery || !stations.some(s=>s.kind==='battery'))throw Error('换电需配置车载电池和停车位');
+    const {pack_kwh,ports,rate}=swapStation??{};
+    config.swap={storage:normalizeStorage(service.swap?.storage??swapStation?.storage??{pack_kwh,ports,rate},vehicle.battery.capacityKWh)};
+  }
   if (service.autoConfirm!==undefined) {
     if(typeof service.autoConfirm!=='boolean')throw Error('自动补给确认需为布尔值');
     config.autoConfirm=service.autoConfirm;
@@ -469,7 +497,7 @@ export function importScene(doc, options = {}) {
   if (!isRecord(doc)) throw new Error('请选择场景 JSON 对象');
   if(doc.template==='factory' && !doc.route && !doc.geometry && !doc.snapshot) {
     const demo=createDemo(doc.mirrorFormat,doc.workSections,{serviceDemo:doc.serviceDemo===true});
-    return importScene({...demo,feedback:doc.feedback,mission:doc.mission,lighting:doc.lighting,service:doc.service??demo.service,heliohelix:doc.heliohelix,models:doc.models,interactions:doc.interactions,actors:doc.actors},options);
+    return importScene({...demo,feedback:doc.feedback,mission:doc.mission,lighting:doc.lighting,service:doc.service??demo.service,heliohelix:doc.heliohelix,models:doc.models,interactions:doc.interactions,actors:doc.actors,traffic:doc.traffic},options);
   }
   const snapshot = doc.snapshot ?? doc;
   const geometry = snapshot.geometry ?? snapshot;
@@ -519,11 +547,11 @@ export function importScene(doc, options = {}) {
     return {schema: 'heliohelix.scene.v1', name: String(doc.name || '自定义试验场景'),
       source: String(doc.source || '本地场景文件'), provenance: doc.provenance ?? {kind: 'native'},
       vehicle, docking:dockingFor(vehicle,config.docking === undefined ? doc.docking : config.docking),
-      ...actorOptions(config.actors ?? doc.actors),
+      ...actorOptions(config.actors ?? doc.actors),...trafficOptions(config.traffic??doc.traffic),
       feedback:resolveFeedback(config.feedback??doc.feedback),mission:config.mission??doc.mission,
       ...modelOptions(config.models ?? doc.models),lighting:resolveLighting(config.lighting??doc.lighting),
       ...interactionOptions(config.interactions ?? doc.interactions ?? vehicle.interactions),
-      ...serviceOptions(config.service ?? doc.service,route,mirrors),
+      ...serviceOptions(config.service ?? doc.service,route,mirrors,vehicle),
       ...(config.terrain??doc.terrain ? {terrain:checkedTerrain(config.terrain??doc.terrain)} : {}),sensors,mirrors,
       road,route,...(fieldContext?{fieldContext}:{})};
   }
@@ -585,7 +613,7 @@ export function importScene(doc, options = {}) {
     service={stations:[],...service,obstacleMirrors:[...mirrors,...(service?.obstacleMirrors??[])]};
     mirrors=[];
   }
-  const supply=serviceOptions(service,route,mirrors);
+  const supply=serviceOptions(service,route,mirrors,vehicle);
   if(pose) {
     if(!active||!Number.isFinite(pose.tilt)||pose.tilt<=0||pose.tilt>Math.PI/2)throw Error('清洗姿态需提供作业环道与有效倾角');
     const aligned=alignFieldMirrors(mirrors,supply.service?.obstacleMirrors??[],fieldContext,active,pose.tilt,config.mirrorOverrides,pose.facing);
@@ -618,7 +646,7 @@ export function importScene(doc, options = {}) {
   return {schema: 'heliohelix.scene.v1', name: String(snapshot.project?.name || 'SOSSIM 镜场'),
     source: ['SOSSIM', snapshot.geometry_revision == null ? '' : 'DT V' + snapshot.geometry_revision,
       slice?.displayName ?? (road.key || road.id),slice?.source ?? '三维姿态为模板'].filter(Boolean).join(' · '),
-    ...actorOptions(config.actors),
+    ...actorOptions(config.actors),...trafficOptions(config.traffic??doc.traffic??snapshot.traffic),
     feedback:resolveFeedback(config.feedback??snapshot.feedback),mission:config.mission??snapshot.mission,
     ...modelOptions(config.models ?? snapshot.models),lighting:resolveLighting(config.lighting??snapshot.lighting),
     ...interactionOptions(config.interactions ?? snapshot.interactions ?? vehicle.interactions),...(config.terrain ? {terrain:checkedTerrain(config.terrain)} : {}),

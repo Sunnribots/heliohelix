@@ -26,6 +26,10 @@
       <label class="filebutton">导入场景<input id="file" type="file" accept=".json,application/json"></label>
       <button id="deleteScene" aria-haspopup="dialog" disabled>删除场景</button>
       <button id="restoreScenes" hidden>恢复内置场景</button>
+      <details id="sceneOrigin">
+        <summary>场景与数据来源</summary>
+        <p id="mirrorFit" class="minor"></p>
+      </details>
       <a id="fieldEntry" hidden href="https://8.141.17.78/heliohelix/?scene=delingha-multi" target="_blank" rel="noopener">德令哈 50 MW 镜道（厂内登录）↗</a>
       <p class="minor" id="emptyScenes" role="status" hidden>场景列表为空。请导入场景或恢复内置场景。</p>
       <p class="minor" id="sceneNotice" role="status" hidden></p>
@@ -37,65 +41,89 @@
         <div><button value="cancel" autofocus>取消</button><button value="delete" id="confirmDelete">确认删除</button></div>
       </form>
     </dialog>
-    <details id="vehicleSetup" class="setup" open>
-      <summary>车辆与交互配置 <span id="setupSummary"></span></summary>
-      <div class="setup-body"><p id="mirrorFit"></p>
-        <div id="facingRow" hidden>
-          <label for="mirrorFacing">镜面朝向</label>
-          <select id="mirrorFacing" aria-describedby="facingNote">
-            <option value="mixed">混合 · 作业镜朝路，周边镜朝塔</option>
-            <option value="tower">全部朝向集热塔</option>
-            <option value="road">按各自镜道朝路</option>
-          </select>
-          <p id="facingNote" role="status"></p>
+    <div id="vehicleSetup" class="setup">
+      <div class="setup-body">
+        <div class="setup-grid">
+          <section id="environmentSetup" aria-labelledby="environmentTitle">
+            <h2 id="environmentTitle">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+              环境配置
+            </h2>
+            <div id="facingRow" hidden>
+              <label for="mirrorFacing">镜面朝向</label>
+              <select id="mirrorFacing" aria-describedby="facingNote">
+                <option value="mixed">混合 · 作业镜朝路，周边镜朝塔</option>
+                <option value="tower">全部朝向集热塔</option>
+                <option value="road">按各自镜道朝路</option>
+              </select>
+              <p id="facingNote" role="status"></p>
+            </div>
+            <div id="periodRow">
+              <label for="period">作业时段</label>
+              <select id="period" aria-describedby="periodNote" disabled>
+                <option value="day">白昼</option>
+                <option value="night">夜间</option>
+              </select>
+              <p id="periodNote" role="status"></p>
+            </div>
+            <div id="trafficRow" hidden>
+              <label><input type="checkbox" id="workers">随机工作人员</label>
+              <label><input type="checkbox" id="manualTruck">人工清洗车</label>
+              <label>随机种子<input id="trafficSeed" type="number" inputmode="numeric" min="1" max="999999" step="1" required value="42" aria-describedby="trafficNote"></label>
+              <p id="trafficNote" role="status"></p>
+            </div>
+          </section>
+          <section id="taskSetup" aria-labelledby="taskTitle">
+            <h2 id="taskTitle">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M9 5h11M9 12h11M9 19h11M3 5l1 1 2-3M3 12l1 1 2-3M3 19l1 1 2-3"/></svg>
+              任务配置
+            </h2>
+            <div id="missionRow">
+              <label for="missionMode">清洗任务</label>
+              <select id="missionMode" aria-describedby="missionNote" disabled>
+                <option value="find">自动寻找一条待洗镜道</option>
+                <option value="continuous">沿原路线连续推演</option>
+              </select>
+              <p id="missionNote" role="status"></p>
+            </div>
+            <div id="departureRow" hidden>
+              <label for="departureMode">出车工况</label>
+              <select id="departureMode" aria-describedby="departureNote" disabled>
+                <option value="normal">常规出车</option>
+                <option value="exercise">补给演练 · 低水低电</option>
+              </select>
+              <p id="departureNote" role="status"></p>
+            </div>
+            <div id="storageRow" hidden>
+              <strong>双侧换电站</strong>
+              <button id="swapDemo" type="button" disabled>换电演示</button>
+              <button id="storageImport" type="button" title="选择多镜场配电时序 JSON">导入配电</button>
+              <input id="storageFile" type="file" accept=".json,application/json" hidden>
+              <button id="storageReset" type="button" hidden>恢复场景数据</button>
+              <p id="storageNote" role="status"></p>
+            </div>
+          </section>
         </div>
-        <div id="strokeRow" hidden>
-          <label for="strokeMode">清洗车方案</label>
-          <select id="strokeMode" aria-describedby="strokeNote">
-            <option value="standard">原车模型 · 1.20 m</option>
-            <option value="long">长行程试验 · 1.80 m</option>
-            <option value="tuned">伺服调优 · 1.80 m</option>
-            <option value="compact">双弓内移对照 · 1.80 m</option>
-            <option value="efficient">连续换镜 · 1.90 m</option>
-          </select>
-          <p id="strokeNote" role="status"></p>
-        </div>
-        <div id="periodRow">
-          <label for="period">作业时段</label>
-          <select id="period" aria-describedby="periodNote" disabled>
-            <option value="day">白昼</option>
-            <option value="night">夜间</option>
-          </select>
-          <p id="periodNote" role="status"></p>
-        </div>
-        <div id="departureRow" hidden>
-          <label for="departureMode">出车工况</label>
-          <select id="departureMode" aria-describedby="departureNote" disabled>
-            <option value="normal">常规出车</option>
-            <option value="exercise">补给演练 · 低水低电</option>
-          </select>
-          <p id="departureNote" role="status"></p>
-        </div>
-        <div id="missionRow" hidden>
-          <label for="missionMode">清洗任务</label>
-          <select id="missionMode" aria-describedby="missionNote" disabled>
-            <option value="find">自动寻找一条待洗镜道</option>
-            <option value="continuous">沿原路线连续推演</option>
-          </select>
-          <p id="missionNote" role="status"></p>
-          <div id="washedRow" hidden>
-            <span id="washedLabel">已洗镜道</span>
-            <div id="washedLanes" role="group" aria-labelledby="washedLabel"></div>
+        <section id="interactionSetup" aria-labelledby="interactionTitle">
+          <div class="setup-head">
+            <h2 id="interactionTitle">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M2 17V6h12v11H8m-5 0H2m12-8h4l4 5v3h-1m-5 0h-2"/><circle cx="5.5" cy="17" r="2.5"/><circle cx="18.5" cy="17" r="2.5"/></svg>
+              车辆与交互配置 <span id="setupSummary"></span>
+            </h2>
+            <div id="feedbackRow">
+              <button id="openFeedback" type="button" aria-describedby="feedbackSummary" disabled>传感器与反馈</button>
+              <p id="feedbackSummary" role="status"></p>
+            </div>
           </div>
-        </div>
-        <div id="feedbackRow">
-          <button id="openFeedback" type="button" aria-describedby="feedbackSummary" disabled>传感器与反馈</button>
-          <p id="feedbackSummary" role="status"></p>
-        </div>
-        <fieldset><legend>参与每步推演的交互 <span class="model-hint">点击右侧三点配置模型，加载后锁定勾选项</span></legend><div id="interactionOptions"></div></fieldset>
-        <div class="setup-actions"><button id="loadVehicle" class="primary" disabled>加载车辆配置</button><span id="setupNote">正在读取仿真内核…</span></div>
+          <p id="strokeNote" role="status" hidden></p>
+          <fieldset>
+            <legend>参与每步推演的交互 <span class="model-hint">点击「⋮」配置模型</span></legend>
+            <div id="interactionOptions"></div>
+          </fieldset>
+        </section>
       </div>
-    </details>
+      <div class="setup-actions"><button id="loadVehicle" class="primary" disabled>加载车辆配置</button><span id="setupNote" role="status">正在读取仿真内核…</span></div>
+    </div>
   </section>
   <div id="workbench" hidden>
     <section class="stage" aria-label="三维场景">
@@ -105,7 +133,7 @@
           <summary aria-label="当前场景与数据来源"><span id="sceneLabel"></span><span id="periodLabel"></span><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></summary>
           <div><p id="sceneDescription"></p><p>拖动旋转 · 滚轮缩放 · 右键平移</p></div>
         </details>
-        <div class="views" aria-label="视角"><button id="washView" data-preset="wash" aria-pressed="false" hidden>清洗</button><button data-preset="overview" aria-pressed="false">全景</button><button data-preset="vehicle" aria-pressed="true">车辆</button><button data-preset="side" aria-pressed="false">车侧</button><button data-preset="top" aria-pressed="false">俯视</button></div>
+        <div class="views" aria-label="视角"><button id="washView" data-preset="wash" aria-pressed="false" hidden>清洗</button><button id="swapView" data-preset="swap" aria-pressed="false" hidden>换电</button><button id="trafficView" data-preset="traffic" aria-pressed="false" hidden>人车</button><button data-preset="overview" aria-pressed="false">全景</button><button data-preset="vehicle" aria-pressed="true">车辆</button><button data-preset="side" aria-pressed="false">车侧</button><button data-preset="top" aria-pressed="false">俯视</button></div>
         <button id="exitScene">结束场景</button>
       </header>
       <div class="scene-area" id="sceneArea">
@@ -151,10 +179,15 @@
               <details class="event-log"><summary>镜面加载记录</summary><ul id="events"></ul></details>
             </div>
             <div id="dockDetails" hidden>
-              <div class="dock-head"><span>对接状态</span><output id="dockPhase" data-phase="idle" aria-live="polite">待命</output></div><p id="dockEnergy"></p>
+              <div class="dock-head"><span id="dockHeading">对接状态</span><output id="dockPhase" data-phase="idle" aria-live="polite">待命</output></div><p id="dockEnergy"></p>
+              <div id="swapInfo" hidden>
+                <p id="swapFeedback"></p>
+                <p id="swapStock"></p>
+                <details><summary id="feedSource"></summary><ul id="feedList"></ul></details>
+              </div>
               <div id="dockLive" hidden><dl class="dock-readouts"><div><dt>端口偏差</dt><dd id="dockError">—</dd></div><div><dt>方向偏差</dt><dd id="dockAngle">—</dd></div><div><dt>站侧功率</dt><dd id="dockPower">—</dd></div><div><dt>本次入包</dt><dd id="dockAdded">—</dd></div></dl>
               <label class="row" for="dockRate">仿真速度<select id="dockRate"><option value="1">1×</option><option value="5">5×</option><option value="60">60×</option></select></label></div>
-              <div class="dock-actions"><button id="dockStart" disabled>开始对接试验</button><button id="dockCamera" data-preset="dock" aria-pressed="false" hidden>查看电口</button><button id="dockConnect" class="primary" hidden>人工接电</button><button id="dockBoost" hidden>充电 10 仿真分钟</button><button id="dockExit" hidden>退出试验</button></div>
+              <div class="dock-actions"><button id="dockStart" disabled>开始对接试验</button><button id="dockPause" hidden>暂停</button><button id="dockCamera" data-preset="dock" aria-pressed="false" hidden>查看电口</button><button id="dockConnect" class="primary" hidden>人工接电</button><button id="dockBoost" hidden>充电 10 仿真分钟</button><button id="dockExit" hidden>退出试验</button></div>
             </div>
           </section>
           <section class="trial" aria-labelledby="trialTitle">
@@ -170,6 +203,7 @@
                 <span title="本次推演累计实际清洗面积除以仿真总时长，含行驶、等待和补给">平均效率 <b id="trialEfficiency">待计时</b></span>
                 <span>实测车速 <b id="trialSpeed">待采样</b></span>
               </div>
+              <div id="trafficStatus" role="status" hidden></div>
               <p id="trialWaiting" role="status" hidden></p>
               <details id="missedMirrors" hidden><summary></summary><ul></ul></details>
               <div id="serviceActions" class="service-actions" hidden><span id="servicePrompt" role="status"></span><button id="serviceConfirm" class="primary" hidden></button><button id="serviceAdvance" hidden>充电 10 仿真分钟</button><button id="serviceDisconnect" hidden>人工断电，恢复任务</button></div>

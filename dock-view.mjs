@@ -1,6 +1,7 @@
 import * as THREE from './vendor/three.module.min.js';
 import {stationSocket,shelterEnvelope} from './docking.mjs';
 import {waterInlet} from './truck.mjs';
+import {buildSwapStation} from './swap-view.mjs';
 export {shelterEnvelope} from './docking.mjs';
 
 const finish=(color,metalness=.25)=>new THREE.MeshStandardMaterial({color,metalness,roughness:.64});
@@ -201,6 +202,12 @@ export function buildServiceStations(scene,config,ground) {
     accessRoad(scene,station.access,'接入道路 · '+station.label,width,ground);
     accessRoad(scene,station.exit,'出站道路 · '+station.label,width,ground);
     if(station.kind==='water')views.set(station.id,waterPoint(scene,station,config.vehicle,config.sensors));
+    else if(station.kind==='battery' && config.service.swap) {
+      const group=worldGroup(scene,station.bay);
+      group.name='换电站 · '+station.label;
+      const view=buildSwapStation(group,config,label);
+      views.set(station.id,{...view,dispose:()=>{disposeGroup(group);group.clear();}});
+    }
     else if(station.kind==='battery' && config.vehicle.chargePort) {
       const port=stationSocket(config.vehicle,station.bay,config.docking);
       views.set(station.id,new DockView(scene,{...station,port,vehicle:config.vehicle},config.sensors));
