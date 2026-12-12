@@ -1,4 +1,7 @@
+import {routePose} from './scene.mjs';
+
 const ink='#214336',primary='#137150',trunk='#b26a32',glass='#2d659c';
+const accessColor='#885788',exitColor='#007f95';
 const font='12px HelioCJK, system-ui, sans-serif';
 
 function path(points) {
@@ -23,6 +26,7 @@ function network(roads,route,roadId,tower,samples,stations) {
   for(const p of route)include(p);
   for(const s of stations) {
     for(const p of s.access)include(p);
+    for(const p of s.exit??[])include(p);
     include(s.bay);
   }
   // A route overview should show the full supply journey but not zoom out
@@ -117,10 +121,11 @@ function numbers(ctx,rings,selected,project,w,h,reserved) {
   }
 }
 
-function arrow(ctx,x,y,angle,color) {
+function arrow(ctx,x,y,angle,color,size=1) {
   ctx.save();
   ctx.translate(x,y);
   ctx.rotate(angle);
+  ctx.scale(size,size);
   ctx.beginPath();
   ctx.moveTo(10,0);ctx.lineTo(-7,-6);ctx.lineTo(-4,0);ctx.lineTo(-7,6);ctx.closePath();
   ctx.lineWidth=3;ctx.strokeStyle='white';ctx.stroke();
@@ -148,28 +153,63 @@ function towerPin(ctx,position,vehicle,w,h) {
   return {...position,width:57,height:18};
 }
 
+// Walk along the directed exit, spacing arrows in screen pixels independently
+// of the number of DT vertices. Short segments carry over to the next bend.
+function returnArrows(ctx,points,project,w,h,reserved) {
+  if(!points?.length)return;
+  let a=project(points[0]),next=34;
+  for(let i=1;i<points.length;i++) {
+    const b=project(points[i]),dx=b.x-a.x,dy=b.y-a.y,span=Math.hypot(dx,dy);
+    if(!span)continue;
+    for(;next<=span;next+=88) {
+      const x=a.x+dx*next/span,y=a.y+dy*next/span;
+      if(x<8||y<8||x>w-8||y>h-8||reserved.some(r=>Math.abs(x-r.x)<r.width && Math.abs(y-r.y)<r.height))continue;
+      arrow(ctx,x,y,Math.atan2(dy,dx),exitColor,.7);
+      reserved.push({x,y,width:24,height:17});
+    }
+    next-=span;
+    a=b;
+  }
+}
+
 function stationPins(ctx,stations,activeId,project,w,h,reserved) {
-  // Do not hide the vehicle when it pulls into a bay. If a badge is moved,
-  // attach a leader to the actual bay coordinate.
+  // Give the selected berth first choice, keeping the car and tower readable.
+  const candidates=[[0,0],[0,-26],[0,26],[30,0],[-30,0],[30,-26],[-30,26],[-30,-26],[30,26],[0,-50],[0,50]];
   for(const station of stations) {
     const p=project(station.bay);
     if(p.x<0 || p.x>w || p.y<0 || p.y>h)continue;
-    const water=station.kind==='water',color=water?'#116795':'#935318';
-    const candidates=[[0,0],[0,-24],[0,24],[30,0],[-30,0],[30,-24],[-30,24],[-30,-24],[30,24]];
+    const active=station.id===activeId,water=station.kind==='water',color=water?'#116795':'#935318';
     const pin=candidates.map(([dx,dy])=>({x:p.x+dx,y:p.y+dy})).find(({x,y})=>
-      x>=12 && x<=w-12 && y>=12 && y<=h-12 &&
-      !reserved.some(r=>Math.abs(x-r.x)<r.width && Math.abs(y-r.y)<r.height))??p;
+      x>=15 && x<=w-15 && y>=15 && y<=h-15 &&
+      !reserved.some(r=>Math.abs(x-r.x)<r.width && Math.abs(y-r.y)<r.height));
+    if(!pin)continue;
     ctx.beginPath();
     ctx.moveTo(p.x,p.y);
     ctx.lineTo(pin.x,pin.y);
     ctx.strokeStyle=color;ctx.lineWidth=1.5;ctx.stroke();
+    if(active) {
+      ctx.beginPath();
+      ctx.arc(pin.x,pin.y,13,0,2*Math.PI);
+      ctx.strokeStyle=ink;ctx.lineWidth=2;ctx.stroke();
+    }
     ctx.beginPath();
-    ctx.arc(pin.x,pin.y,station.id===activeId?11:9,0,2*Math.PI);
+    ctx.arc(pin.x,pin.y,active?11:9,0,2*Math.PI);
     ctx.fillStyle=color;ctx.fill();
     ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.stroke();
     ctx.fillStyle='#fff';ctx.fillText(water?'水':'电',pin.x,pin.y);
-    reserved.push({...pin,width:23,height:20});
+    reserved.push({...pin,width:26,height:24});
   }
+}
+
+function checkpointPin(ctx,{x,y},w,h,reserved) {
+  if(x<15 || x>w-15 || y<10 || y>h-10)return;
+  const ty=[y-18,y+18].find(py=>py>=9 && py<=h-9 &&
+    !reserved.some(r=>Math.abs(x-r.x)<r.width && Math.abs(py-r.y)<r.height));
+  if(ty===undefined)return;
+  ctx.beginPath();ctx.arc(x,y,4,0,2*Math.PI);
+  ctx.fillStyle=primary;ctx.fill();ctx.strokeStyle='white';ctx.lineWidth=1.5;ctx.stroke();
+  label(ctx,'断点',x,ty,primary);
+  reserved.push({x,y:ty,width:28,height:17},{x,y,width:16,height:12});
 }
 
 function serviceTitle(service) {
@@ -243,13 +283,15 @@ export class FieldMap {
         this.continuation.addPath(path(road.points));
     }
     this.stations=(config.service?.stations??[]).filter(s=>s.enabled!==false && s.reachable!==false);
-    this.spurs=new Path2D();
-    for(const station of this.stations)this.spurs.addPath(path(station.access));
+    this.spurs=this.stations.map(station=>({station,access:path(station.access),exit:station.exit?.length?path(station.exit):null}));
+    const hasReturn=this.spurs.some(s=>s.exit);
+    this.route=config.route;
     this.ringId=roads.find(r=>r.id===config.road.id)?.ringId??config.road.ringId;
     this.network=network(roads,config.route,this.multi?null:config.road.id,tower,this.samples,this.stations);
     const panel=this.panel=document.createElement('section');
     panel.id='fieldMap';
     panel.classList.toggle('multi',this.multi);
+    panel.classList.toggle('has-return',hasReturn);
     panel.setAttribute('aria-label','镜场路网');
     panel.innerHTML=`<header>
       <strong></strong>
@@ -264,7 +306,8 @@ export class FieldMap {
       ${gps?'<span class="map-gps">实车 GPS</span>':''}
       ${this.multi && this.stations.some(s=>s.kind==='water')?'<span class="map-water">补水位</span>':''}
       ${this.multi && this.stations.some(s=>s.kind==='battery')?'<span class="map-charge">充电位</span>':''}
-      ${this.stations.length?'<span class="map-spur map-detail">规划补给线</span>':''}
+      ${hasReturn?'<span class="map-spur">进站</span><span class="map-exit">返程</span>':
+        this.stations.length?'<span class="map-spur map-detail">规划补给线</span>':''}
       <span>主干道</span><span class="map-planned">推算路段</span>
       <span class="map-mirror map-detail">作业镜</span><output></output></footer>`;
     parent.append(panel);
@@ -273,7 +316,8 @@ export class FieldMap {
     this.canvas=panel.querySelector('canvas');
     const lineLabel=this.multi?'绿色线为仿真作业路径，蓝紫色虚线为转场。':
       gps?'绿色线为 DT 设计中心线。':'绿色线为清洗插值线。';
-    this.canvas.setAttribute('aria-label',this.canvas.getAttribute('aria-label')+lineLabel);
+    const serviceLabel=hasReturn?'紫色虚线进站，青色箭头指向出站返程方向。':'';
+    this.canvas.setAttribute('aria-label',this.canvas.getAttribute('aria-label')+lineLabel+serviceLabel);
     if(gps) {
       const details=gps.date+' 实车 GPS · '+this.samples.length+' 个采样点';
       panel.querySelector('.map-gps').title=details;
@@ -308,6 +352,16 @@ export class FieldMap {
     this.observer.observe(this.canvas);
     document.fonts?.ready.then(()=>this.render());
   }
+  focusStation(id) {
+    if(!this.panel || !this.multi || (!id && !this.focusId))return;
+    if(id) {
+      // Show the selected station even when it is far outside the vehicle's local window.
+      if(!this.focusId)this.previousRange=this.range.value;
+      this.range.value='route';
+    } else if(this.focusId && this.range.value==='route')this.range.value=this.previousRange;
+    this.focusId=id;
+    this.render();
+  }
   update(pose,active,meters=0,service=null) {
     if(!this.panel)return;
     this.pose=pose;
@@ -315,15 +369,24 @@ export class FieldMap {
     if(this.multi) {
       const section=this.sections.findLast(s=>s.fromM<=meters);
       this.stationId=service?.stationId;
+      this.checkpoint=this.stationId?routePose(this.route,meters):null;
+      this.detail=service?.legLabel || service?.stationLabel || '';
       this.ringId=section?.kind==='wash' && section.ringId!=null?String(section.ringId):null;
       const phase=serviceTitle(service);
-      const title=phase || (this.ringId?'第 '+this.ringId+' 环':section?.kind==='transit'?'转场':'作业道');
-      if(title!==this.heading.textContent)this.heading.textContent=title;
+      this.title=phase || (this.ringId?'第 '+this.ringId+' 环':section?.kind==='transit'?'转场':'作业道');
     }
     this.render();
   }
   render() {
     if(!this.panel || !this.pose)return;
+    const stationId=this.focusId??this.stationId;
+    const selected=this.spurs.find(s=>s.station.id===stationId);
+    if(this.multi) {
+      const name=this.focusId && selected?.station.label;
+      const title=name || this.title,detail=name || this.detail;
+      if(title!==this.heading.textContent)this.heading.textContent=title;
+      if(detail!==this.heading.title)this.heading.title=detail;
+    }
     const canvas=this.canvas,w=canvas.clientWidth,h=canvas.clientHeight;
     if(w<80 || h<60)return;
     const dpr=Math.min(devicePixelRatio || 1,2),width=Math.round(w*dpr),height=Math.round(h*dpr);
@@ -343,11 +406,18 @@ export class FieldMap {
     stroke(ctx,layers[2],trunk,2.4/scale,dash);
     stroke(ctx,layers[3],trunk,2.6/scale);
     stroke(ctx,this.continuation,'#417062',2.1/scale,dash);
-    stroke(ctx,this.spurs,'#885788',2/scale,dash);
+    ctx.globalAlpha=selected ? .34 : .9;
+    for(const spur of this.spurs)if(spur!==selected && spur.exit)stroke(ctx,spur.exit,exitColor,2.5/scale);
+    for(const spur of this.spurs)if(spur!==selected)stroke(ctx,spur.access,accessColor,2/scale,dash);
+    ctx.globalAlpha=1;
     if(this.multi) {
       stroke(ctx,this.paths.wash,primary,3.2/scale);
       stroke(ctx,this.paths.transit,'#5752af',3.2/scale,[7/scale,3/scale]);
     } else stroke(ctx,layers[4],primary,3.2/scale);
+    if(selected) {
+      if(selected.exit)stroke(ctx,selected.exit,exitColor,3.6/scale);
+      stroke(ctx,selected.access,accessColor,3/scale,[6/scale,4/scale]);
+    }
     ctx.restore();
     // The design vertices lie on the green line. Suppress their white
     // circles when measured points are available at the same scale.
@@ -370,7 +440,13 @@ export class FieldMap {
       const text='距塔约 '+distance+' m';
       if(text!==this.readout.textContent)this.readout.textContent=text;
     }
-    if(this.multi)stationPins(ctx,this.stations,this.stationId,project,w,h,reserved);
+    if(this.multi) {
+      const ordered=selected?[selected.station,...this.stations.filter(s=>s!==selected.station)]:this.stations;
+      stationPins(ctx,ordered,stationId,project,w,h,reserved);
+      if(this.checkpoint)checkpointPin(ctx,project(this.checkpoint),w,h,reserved);
+      if(selected)returnArrows(ctx,selected.station.exit,project,w,h,reserved);
+      else for(const station of ordered)returnArrows(ctx,station.exit,project,w,h,reserved);
+    }
     if(this.panel.classList.contains('expanded') && this.endpoints.length) {
       for(const [fix,name] of [[this.endpoints[0],'起点'],[this.endpoints.at(-1),'终点']]) {
         const p=project(fix);

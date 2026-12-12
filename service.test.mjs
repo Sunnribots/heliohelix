@@ -3,6 +3,7 @@ import test from 'node:test';
 import {CleaningTrial,INTERACTIONS} from './interactions.mjs';
 import {createDemo,importScene,routePose} from './scene.mjs';
 import {Engine} from './engine.mjs';
+import {RoutePlanner} from './service.mjs';
 
 const all=INTERACTIONS.map(s=>s.id);
 const distance=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
@@ -12,6 +13,14 @@ function simulate(trial,until,observe=()=>{},limit=5000) {
   for(let n=0;n<limit&&!until(state);n++) {
     const previous=state;
     state=trial.step(.1,engine.near(trial.pose.x,trial.pose.y).values());
+    if(['returning','outbound'].includes(previous.service.phase)) {
+      const a=previous.pose,b=state.pose;
+      assert.ok(previous.service.legLabel);
+      assert.equal(state.meters,previous.meters,'离开作业线时保持清洗进度');
+      assert.ok(distance(a,b)<=.141,'不得跨步跳转');
+      assert.ok((b.x-a.x)*Math.cos(a.yaw)+(b.y-a.y)*Math.sin(a.yaw)>=-1e-8,'补给通道全程前行');
+      assert.ok(Math.cos(b.yaw-a.yaw)>.999,'不得在转弯和接缝处翻转车头');
+    }
     observe(state,previous);
     assert.notEqual(state.service?.phase,'blocked',state.service?.reason);
     if(state.done)break;
@@ -160,9 +169,14 @@ test('不可达水位不参与最近站选择；无回路、无站和无电时�
   closed.service.stations=closed.service.stations.map(st=>st.id===close.id?{...st,enabled:false}:st);
   const imported=new CleaningTrial(importScene(closed),['navigation','service']);
   assert.equal(imported.step(.1,[]).service.stationId,'yard-water-2','关闭近水位的配置须经导入后依然生效');
-  for(const variant of ['one-way','no-stations','empty-battery']) {
+  const oneway=trialScene();
+  oneway.road={...oneway.road,oneWay:true};
+  assert.equal(new CleaningTrial(oneway,['navigation','service']).step(.1,[]).service.phase,'outbound');
+  for(const variant of ['missing-exits','reverse-exit','reverse-entry','no-stations','empty-battery']) {
     const scene=trialScene();
-    if(variant==='one-way')scene.road={...scene.road,oneWay:true};
+    if(variant==='missing-exits')scene.service.stations=scene.service.stations.map(({exit,returnStationM,...st})=>st);
+    if(variant==='reverse-exit')scene.service.stations=scene.service.stations.map(st=>({...st,exit:[...st.access].reverse()}));
+    if(variant==='reverse-entry')scene.service.stations=scene.service.stations.map(st=>({...st,entryReverse:true}));
     if(variant==='no-stations')scene.service.stations=[];
     if(variant==='empty-battery')scene.service.initialEnergyKWh=0;
     const trial=new CleaningTrial(scene,['navigation','service']);
@@ -189,7 +203,7 @@ test('充电中丢失停车反馈后保持已计电量，复位前不得继续�
   assert.equal(trial.confirmService().service.completedStops,0);
 });
 
-test('偏置充电桩按真实车电口终点驶入和原路驶出，人工确认前按配置位置门限验证',()=>{
+test('偏置充电桩按真实车电口终点驶入和向前驶出，人工确认前按配置位置门限验证',()=>{
   const scene=createDemo(),socket=scene.vehicle.chargePort;
   scene.service={...scene.service,initialEnergyKWh:28,energyReserveKWh:28.8};
   scene.docking={...scene.docking,positionToleranceM:.015,
@@ -213,4 +227,72 @@ test('偏置充电桩按真实车电口终点驶入和原路驶出，人工确�
   assert.equal(released.service.energyKWh,charged.energyKWh,'拔枪后保留当前实际电量');
   const resumed=simulate(trial,atWork,check);
   assert.ok(distance(resumed.pose,initial)<1e-6);
+});
+
+
+test('第二面镜清洗中断后沿主干道重新驶入作业环道，恢复断点并续洗',()=>{
+  const scene=createDemo();
+  scene.mirrors=scene.mirrors.slice(0,2);
+  scene.service={...scene.service,initialWaterL:24,waterReserveL:2,waterLPerM2:1,autoConfirm:true,fillLPerS:100};
+  const trial=new CleaningTrial(scene,all);
+  const cut=simulate(trial,s=>!!s.service.kind);
+  assert.deepEqual(cut.completedIds,[scene.mirrors[0].id]);
+  const legs=new Set();
+  const resumed=simulate(trial,atWork,(s,p)=>{
+    if(s.service.phase==='returning')legs.add(s.service.legLabel);
+    assert.equal(s.cleanedAreaM2,cut.cleanedAreaM2);
+    assert.equal(s.meters,cut.meters);
+  });
+  assert.deepEqual([...legs],['前进驶出补给位','沿主干道行驶','重新驶入作业环道','回到清洗断点']);
+  assert.ok(distance(resumed.pose,cut.pose)<1e-6);
+  assert.ok(Math.cos(resumed.pose.yaw-cut.pose.yaw)>1-1e-8);
+  assert.equal(resumed.service.completedStops,1);
+  assert.deepEqual(simulate(trial,s=>s.done).completedIds,scene.mirrors.map(m=>m.id));
+});
+
+test('补给规划拒绝倒退去已过入口，拒绝被阻断的回路，支持无共享路段时绕行转站',()=>{
+  const scene=createDemo(),[first,charger,last]=scene.service.stations;
+  const checkpoint={pose:routePose(scene.route,32),meters:32};
+  const planner=new RoutePlanner(scene);
+  assert.equal(planner.plan(checkpoint,first),null);
+  assert.ok(planner.plan(checkpoint,last));
+  const next=planner.plan(checkpoint,last,charger),alternative=planner.plan(checkpoint,first,charger);
+  assert.ok(Math.abs(next.distance-distance(charger.bay,last.bay))<1e-6);
+  assert.ok(alternative.distance>next.distance);
+  assert.ok(alternative.path.some(p=>distance(p,scene.route[0])<1e-6));
+  const origin={pose:routePose(scene.route,0),meters:0};
+  const obstruction={...scene.mirrors[0],...first.exit[1]};
+  const blocked=new RoutePlanner({...scene,mirrors:[obstruction]});
+  assert.ok(blocked.spur(first).every(p=>blocked.clear(p)));
+  assert.equal(blocked.plan(origin,first),null,'出站路径被挡，不得发车');
+  assert.ok(blocked.plan(origin,last));
+});
+
+test('无可达水位时保持停车，恢复通行后可从原断点或充电泊位重新调度',()=>{
+  for(const batteryFirst of [false,true]) {
+    const scene=createDemo();
+    scene.service={...scene.service,initialWaterL:0,initialEnergyKWh:batteryFirst?20:180};
+    const water=scene.service.stations.filter(st=>st.kind==='water');
+    for(const st of water)st.enabled=false;
+    const trial=new CleaningTrial(scene,['navigation','service']);
+    if(batteryFirst) {
+      simulate(trial,awaiting);
+      trial.confirmService();
+      trial.advanceService(1e6);
+    } else trial.step(.1,[]);
+    const stopped=trial.snapshot();
+    assert.equal(stopped.service.phase,'blocked');
+    assert.equal(stopped.service.canRetry,true);
+    assert.equal(trial.service.retry(trial),false);
+    assert.match(trial.service.reason,/补水位/);
+    assert.deepEqual(trial.pose,stopped.pose);
+    for(const st of water)st.enabled=true;
+    trial.pose={...stopped.pose,x:stopped.pose.x+.25};
+    assert.equal(trial.service.retry(trial),false,'离开断点后不能瞬移或重新派车');
+    trial.pose={...stopped.pose};
+    assert.equal(trial.service.retry(trial),true);
+    assert.equal(trial.service.snapshot().canRetry,false);
+    const parked=simulate(trial,awaiting);
+    assert.equal(parked.service.stationId,batteryFirst?'yard-water-2':'yard-water-1');
+  }
 });

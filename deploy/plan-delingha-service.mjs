@@ -1,6 +1,6 @@
 // Run inside the access-controlled HelioHelix ECS against the output of export-delingha-aisle.cjs.
 import {readFileSync} from 'node:fs';
-import {importScene} from '../scene.mjs';
+import {importScene,routeLength} from '../scene.mjs';
 import {RoutePlanner} from '../service.mjs';
 
 const input=JSON.parse(readFileSync(process.argv[2]??0,'utf8'));
@@ -9,17 +9,22 @@ if(input.project?.id!=='project-01'||input.scene_slice?.kind!=='reviewed-single-
   throw Error('需要指定德令哈已复核镜道切片');
 }
 // Only this explicit planning step may add a demonstration charging bay.
-if(input.heliohelix.docking===null)delete input.heliohelix.docking;
+const dockingDisabled=input.heliohelix.docking===null;
+if(dockingDisabled)delete input.heliohelix.docking;
 const scene=importScene(input), planner=new RoutePlanner(scene);
-const checkpoint={meters:0,pose:planner.road(0)};
+// A reviewed single aisle does not document a loop via the trunk road.
+// Check approach clearance for display, never infer an exit by reversing it.
+function approachClear(planner,station) {
+  return planner.spur(station)?.every(p=>planner.clear(p)) ?? false;
+}
 const candidates=[];
 // The 50 MW export includes extra obstacle coverage at the aisle entrance only.
 const limit=input.site_id==='project-01-site-1'?Math.min(20,planner.end):planner.end;
 for(let roadStationM=0;roadStationM<=limit;roadStationM+=2) {
   const entry=planner.road(roadStationM);
-  if(!planner.clear(entry))break;
-  for (const entryReverse of [false,true]) for(const side of [-1,1]) for(const radius of [7,9,12,15]) for(const lead of [0,3]) {
-    const yaw=entry.yaw+(entryReverse?Math.PI:0);
+  if(!planner.aisle(Math.max(0,roadStationM-2),roadStationM).every(p=>planner.clear(p)))break;
+  for(const side of [-1,1]) for(const radius of [7,9,12,15]) for(const lead of [0,3]) {
+    const yaw=entry.yaw;
     const local=(forward,lateral)=>({x:entry.x+Math.cos(yaw)*forward-side*Math.sin(yaw)*lateral,
       y:entry.y+Math.sin(yaw)*forward+side*Math.cos(yaw)*lateral});
     const access=[local(0,0)];
@@ -29,53 +34,60 @@ for(let roadStationM=0;roadStationM<=limit;roadStationM+=2) {
       access.push(local(lead+radius*Math.sin(turn),radius*(1-Math.cos(turn))));
     }
     access.push(local(lead+radius,radius+14));
-    const station={roadStationM,access,...(entryReverse?{entryReverse}:{}),
-      bay:{...access.at(-1),yaw:yaw+side*Math.PI/2+(entryReverse?Math.PI:0)}};
-    const route=planner.plan(checkpoint,station);
-    if(route)candidates.push({...station,travelM:route.distance});
+    const station={roadStationM,access,bay:{...access.at(-1),yaw:yaw+side*Math.PI/2}};
+    if(approachClear(planner,station))candidates.push({...station,travelM:roadStationM+routeLength(access)});
   }
 }
 
 function separated(a,b) {
   return Math.hypot(a.bay.x-b.bay.x,a.bay.y-b.bay.y)>=16;
 }
-const labels=[['field-battery','规划充电车巢','battery'],['field-water-1','规划补水位 1','water'],
-  ['field-water-2','规划补水位 2','water']];
+const labels=[['field-battery','候选充电车巢','battery'],['field-water-1','候选补水位 1','water'],
+  ['field-water-2','候选补水位 2','water']];
 function stationsFor(...options) {
   return options.map(({travelM,...station},i)=>{
     const [id,label,kind]=labels[i];
     return {...station,id,label,kind,siteId:scene.road.siteId,roadId:scene.road.id,
-      evidence:'规划接入及泊位；按冻结镜心及模拟镜型校核，净宽、地形及通行均待现场核验'};
+      reachable:false,evidence:'候选泊位，仅校核进站扫掠。缺少前进出站及回环路线，暂不调度'};
   });
 }
 function choose() {
   const options=candidates.sort((a,b)=>a.travelM-b.travelM);
-  function reachable(stations) {
+  function clearApproaches(stations) {
     const routePlanner=new RoutePlanner({...scene,service:{...scene.service,stations}});
-    return stations.every(s=>routePlanner.plan(checkpoint,s)) &&
-      (stations.length===1 || stations.slice(1).some(water=>routePlanner.plan(checkpoint,water,stations[0])));
+    return stations.every(s=>approachClear(routePlanner,s) &&
+      routePlanner.aisle(0,s.roadStationM).every(p=>routePlanner.clear(p)));
   }
-  const powerOptions=options.filter(power=>reachable(stationsFor(power)));
-  const waterOptions=options.filter(water=>reachable([{...stationsFor(water)[0],kind:'water'}]));
+  const powerOptions=options.filter(power=>clearApproaches(stationsFor(power)));
+  const waterOptions=options.filter(water=>clearApproaches([{...stationsFor(water)[0],kind:'water'}]));
   let pair;
   for(const power of powerOptions) {
     const waters=waterOptions.filter(candidate=>separated(power,candidate));
     for(const [i,a] of waters.entries()) {
       const two=stationsFor(power,a);
-      if(!reachable(two))continue;
+      if(!clearApproaches(two))continue;
       pair??=two;
       for(const b of waters.slice(i+1)) {
         if(!separated(a,b))continue;
         const three=stationsFor(power,a,b);
-        if(reachable(three))return three;
+        if(clearApproaches(three))return three;
       }
     }
   }
   if(pair)return pair;
-  throw Error('当前镜面模型和车辆扫掠下未发现同时可往返的规划充电及补水泊位（候选 '+options.length+'，单独可用充电 '+powerOptions.length+'、补水 '+waterOptions.length+'）');
+  if(input.site_id==='project-01-site-1')return [];
+  throw Error('当前镜面模型和车辆扫掠下未发现可同时进站的候选充电及补水泊位（候选 '+options.length+'，单独可用充电 '+powerOptions.length+'、补水 '+waterOptions.length+'）');
 }
 
-input.heliohelix.service.stations=choose();
+const service=input.heliohelix.service;
+if(service.stations.some(s=>s.exit))throw Error('已有出站路线，不应用候选泊位覆盖');
+service.stations=choose();
+if(dockingDisabled && !service.stations.length)input.heliohelix.docking=null;
+// A candidate-only scene cannot support the exporter's low-resource drill.
+if(service.initialWaterL===520 && service.initialEnergyKWh===29.2) {
+  delete service.initialWaterL;
+  delete service.initialEnergyKWh;
+}
 // Persist the resolved working poses for raw consumers as well as the
 // configurable runtime. Source coordinates and DT fixes stay intact.
 for(const [index,m] of scene.mirrors.entries()) {
@@ -87,5 +99,5 @@ for(const [index,m] of scene.service.obstacleMirrors.entries()) {
   });
 }
 importScene(input);
-process.stderr.write('通过车辆扫掠校核的规划补给位：'+input.heliohelix.service.stations.map(s=>s.kind+' '+s.roadStationM+' m').join('、')+'\n');
+process.stderr.write('仅进站扫掠通过的候选泊位（不参与调度） '+(service.stations.map(s=>s.kind+' '+s.roadStationM+' m').join('、')||'无')+'\n');
 process.stdout.write(JSON.stringify(input)+'\n');

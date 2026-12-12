@@ -585,3 +585,35 @@ test('全伸仍不可达的镜面保留零覆盖和量化差额',()=>{
   assert.deepEqual(end.completedIds,[]);
   assert.ok(end.unreachable.some(r=>r.id===scene.mirrors[0].id && /全伸压刷上限.*尚差/.test(r.reason)),JSON.stringify(end.unreachable));
 });
+
+test('朝塔密排环道提前调整横距，连续正向刷洗且不越出通道',()=>{
+  const demo=createDemo(),radius=500;
+  const position=(station,r=radius)=>({x:r*Math.sin(station/radius),y:radius-r*Math.cos(station/radius)});
+  const mirrors=[4.68,5.20,4.75,5.28].map((distance,i)=>{
+    const stationM=16+7*i;
+    return {...demo.mirrors[i],...position(stationM,radius+distance),stationM,workSection:'ring',
+      facingSource:'tower',azimuth:Math.PI/2+stationM/radius,z:2.5,tilt:80*Math.PI/180};
+  });
+  const scene=importScene({...demo,provenance:{kind:'native'},mirrors,
+    route:Array.from({length:16},(_,i)=>position(4*i)),terrain:{...demo.terrain,amplitudeM:0},
+    road:{id:'arc',width:4,workSections:[{id:'ring',fromM:0,kind:'wash',mirrorSide:'right'}]},
+    fieldContext:{tower:{x:0,y:radius},roads:[]},service:{stations:[]}});
+  const engine=new Engine(scene),trial=new CleaningTrial(scene,all.filter(id=>id!=='service'));
+  let state=trial.snapshot(),bending=false;
+  for(let i=0;i<2400 && !state.done;i++) {
+    const {x,y,yaw}=state.pose;
+    state=advance(trial,engine,1);
+    const dx=state.pose.x-x,dy=state.pose.y-y;
+    assert.ok(dx*Math.cos(yaw)+dy*Math.sin(yaw)>=-1e-8,'车身纵向位移不可为负');
+    assert.ok(Math.hypot(dx,dy)<=.181,'不可跳变车位');
+    if(trial.plan?.stage!=='wash')continue;
+    bending ||= trial.plan.washBend>0;
+    for(const d of [-scene.vehicle.length/2,0,scene.vehicle.length/2]) {
+      const r=Math.hypot(state.pose.x+d*Math.cos(state.pose.yaw),state.pose.y-radius+d*Math.sin(state.pose.yaw));
+      assert.ok(Math.abs(r-radius)<=(scene.road.width-scene.vehicle.transportWidth)/2);
+    }
+  }
+  assert.ok(state.done && bending);
+  assert.deepEqual(state.completedIds,mirrors.map(m=>m.id),JSON.stringify(state.missed));
+  assert.ok(Math.abs(state.cleanedAreaM2-mirrors.reduce((area,m)=>area+m.width*m.height,0))<1e-8);
+});

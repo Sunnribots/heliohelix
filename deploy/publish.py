@@ -76,7 +76,9 @@ def validate_dataset(name, doc):
                 or not any(s.get('kind') == 'transit' for s in sections)
                 or lanes != {m.get('workSection') for m in mirrors}
                 or any(not s.get('sourceIds') or not set(s['sourceIds']) <= sources for s in sections)
-                or sorted(s.get('kind') for s in stations) != ['battery', 'water']):
+                or sum(s.get('kind') == 'battery' for s in stations) != 1
+                or sum(s.get('kind') == 'water' for s in stations) < 2
+                or any(len(s.get('exit', [])) < 2 or s.get('returnStationM') != 0 for s in stations)):
             raise ValueError('Incomplete multi-aisle trial or service facilities')
     if (doc.get('scene_slice', {}).get('kind') != ('multi-aisle' if multi else 'reviewed-single-aisle')
             or not road_id or len(roads) != 1 or roads[0].get('id') != road_id or not mirrors):

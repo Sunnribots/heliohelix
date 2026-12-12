@@ -165,6 +165,20 @@ function serviceOptions(service, route, mirrors=[]) {
         distance(last,before) < 3 || Math.cos(heading-bay.yaw+(station.entryReverse?Math.PI:0)) < Math.cos(radians(3))) {
       throw Error('补给点 '+station.id+' 的接入线需由主路径接出，直线驶入泊位并与泊位姿态对齐');
     }
+    if (station.exit!==undefined || station.returnStationM!==undefined) {
+      const exit=checkedRoute(station.exit),at=station.returnStationM;
+      const start=exit[0], finish=exit.at(-1);
+      const first=exit.find(p=>distance(start,p)>.001), prior=exit.findLast(p=>distance(finish,p)>.001);
+      const entry=routePose(route,at);
+      if (!Number.isFinite(at)||at<0||at>extent||!first||!prior||
+          distance(start,bay)>.001||Math.abs(heightOf(start)-heightOf(bay))>.001||
+          distance(finish,entry)>.001||Math.abs(heightOf(finish)-heightOf(entry))>.001||
+          Math.cos(Math.atan2(first.y-start.y,first.x-start.x)-bay.yaw)<Math.cos(radians(3))||
+          Math.cos(Math.atan2(finish.y-prior.y,finish.x-prior.x)-entry.yaw)<Math.cos(radians(3))) {
+        throw Error('补给点 '+station.id+' 的出站线需从泊位向前驶出，并同向接回主路径');
+      }
+      Object.assign(links,{exit,returnStationM:at});
+    }
     return {id:station.id,label:String(station.label??station.id),kind:station.kind,roadStationM,access,...links,
       bay:{x:bay.x,y:bay.y,...(bay.z===undefined?{}:{z:bay.z}),yaw:bay.yaw},
       ...(typeof station.evidence==='string'?{evidence:station.evidence}:{})};
@@ -182,7 +196,7 @@ function serviceOptions(service, route, mirrors=[]) {
   }
   if (service.obstacleMirrors !== undefined) {
     const mirrorIds = new Set(mirrors.map(m=>m.id));
-    if (!Array.isArray(service.obstacleMirrors) || service.obstacleMirrors.length>1000 ||
+    if (!Array.isArray(service.obstacleMirrors) || service.obstacleMirrors.length>8000 ||
         service.obstacleMirrors.some(m=>{
           if (!validPoint(m)||!safeWorldPoint(m)||![m.azimuth,m.tilt,m.width,m.height].every(Number.isFinite)||
               m.width<=0||m.height<=0||m.width>100||m.height>100||
@@ -205,16 +219,36 @@ function serviceOptions(service, route, mirrors=[]) {
 }
 
 function factoryService(route, workSections, serviceDemo) {
-  const stations = [['yard-water-1','厂内补水位 1','water',4],
-    ['yard-battery','厂内规划充电车巢','battery',34], ['yard-water-2','厂内补水位 2','water',63]]
-    .map(([id,label,kind,roadStationM])=>{
-      const {x,y,yaw} = routePose(route,roadStationM);
-      const side = workSections.findLast(row=>row.fromM<=roadStationM).mirrorSide==='right'?1:-1;
-      const local = (forward,lateral)=>({x:x+forward*Math.cos(yaw)-side*lateral*Math.sin(yaw),
-        y:y+forward*Math.sin(yaw)+side*lateral*Math.cos(yaw)});
-      const access = [[0,0],[5,0.2],[9,2],[12,6],[13,11],[13,25]].map(([f,l])=>local(f,l));
-      return {id,label,kind,roadStationM,access,bay:{...access.at(-1),yaw:yaw+side*Math.PI/2},evidence:'模板规划位'};
-    });
+  // Both spurs leave the first straight on the side opposite the mirrors.
+  // Through bays feed a perimeter road that rejoins the aisle from upstream.
+  const origin=routePose(route,0), side=workSections[0].mirrorSide==='right'?1:-1;
+  const c=Math.cos(origin.yaw), s=Math.sin(origin.yaw);
+  const point=(f,l)=>({x:origin.x+c*f-s*side*l,y:origin.y+s*f+c*side*l});
+  const radius=10;
+  const turn=(cx,cy,startDeg)=>Array.from({length:19},(_,i)=>{
+    const a=radians(startDeg+5*i);
+    return point(cx+radius*Math.cos(a),cy+radius*Math.sin(a));
+  });
+  const outer=62; // 13 m of straight travel beyond the last bay before turning.
+  const reentry=[...turn(-8,outer,90),...turn(-8,radius,180),point(0,0)];
+  const lane=(roadStationM,bays)=>{
+    const x=roadStationM+3+radius;
+    const entry=[point(roadStationM,0),...turn(x-radius,radius,-90)];
+    const stops=bays.map(([,,,offset])=>point(x,offset));
+    const departure=[...turn(x-radius,outer,0),...reentry];
+    // The charger and second water bay share a straight through lane.
+    // Reuse its points so a truck can continue directly to the next stop.
+    return bays.map(([id,label,kind],i)=>({
+      id,label,kind,roadStationM,access:[...entry,...stops.slice(0,i+1)],
+      bay:{...stops[i],yaw:origin.yaw+side*Math.PI/2},
+      exit:[...stops.slice(i),...departure],returnStationM:0,evidence:'模板规划位'
+    }));
+  };
+  const stations=[
+    ...lane(28,[['yard-water-1','厂内补水位 1','water',25]]),
+    ...lane(48,[['yard-battery','厂内规划充电车巢','battery',25],
+      ['yard-water-2','厂内补水位 2','water',49]])
+  ];
   return serviceOptions({stations,...(serviceDemo?{
     initialWaterL:503,initialEnergyKWh:29,waterReserveL:500,energyReserveKWh:28.8
   }:{})},route);
@@ -312,6 +346,14 @@ function checkedMirrors(rows, defaults, overrides, origin) {
     }
     return mirror;
   });
+}
+
+function validateContinueAt(gate,finishAtExit,route,mirrors) {
+  if(gate===undefined)return;
+  const end=routeLength(route);
+  if(finishAtExit!==true||!Number.isFinite(gate)||gate<=0||gate>=end ||
+      mirrors.some(m=>!Number.isFinite(m.stationM)||m.stationM<0||m.stationM>end))
+    throw Error('分段停车需在连续作业路线内部，并为所有任务镜指定有效里程');
 }
 
 function checkedRoute(rows, relative = true) {
@@ -455,6 +497,7 @@ export function importScene(doc, options = {}) {
     const sensors=checkedSensors(config.sensors ?? savedSensors ?? standard);
     vehicle.transportWidth=transportWidth(vehicle,sensors);
     const route=checkedRoute(doc.route), road=doc.road??{id:'local-route',oneWay:false};
+    validateContinueAt(road.continueAtM,road.finishAtExit,route,mirrors);
     if(road.workSections!==undefined) {
       const ids=validateWorkSections(road.workSections,route);
       const missing=mirrors.find(m=>m.workSection && !ids.has(m.workSection));
@@ -537,6 +580,8 @@ export function importScene(doc, options = {}) {
   const version = snapshot.baseline_id ?? snapshot.version?.version_id ?? snapshot.layout?.id ?? snapshot.geometry_revision ?? null;
   const section = slice?.mirrorSide && {id:'selected-field-aisle',fromM:0,mirrorSide:slice.mirrorSide};
   const workSections=config.workSections ?? (section?[section]:null);
+  const gate=config.continueAtM;
+  validateContinueAt(gate,config.finishAtExit,route,mirrors);
   if(config.finishAtExit===true && (!Array.isArray(workSections) || !workSections.some(p=>p?.kind==='wash')))
     throw Error('连续作业需要清洗通道');
   if(workSections) {
@@ -560,7 +605,7 @@ export function importScene(doc, options = {}) {
     ...(pose?{cleaningPose:pose}:{}),
     road: {id: road.id, key: road.key, width: road.width_m, oneWay: road.one_way === true, role: road.role,
       siteId: field, editorLink:road.editor_link===true, ...(road.ring_id!=null?{ringId:String(road.ring_id)}:{}), surface: road.surface, evidence: road.evidence ?? null, from: road.from, to: road.to,
-      ...(preview?{previewOnly:true}:{}),...(workSections?{workSections:workSections.map(s=>({...s}))}:{}),...(config.finishAtExit===true?{finishAtExit:true}:{})},
+      ...(preview?{previewOnly:true}:{}),...(workSections?{workSections:workSections.map(s=>({...s}))}:{}),...(config.finishAtExit===true?{finishAtExit:true,...(gate===undefined?{}:{continueAtM:gate})}:{})},
     provenance: {kind: 'sossim', baselineId: snapshot.baseline_id ?? null, snapshotId: snapshot.snapshot_id ?? null, slice: snapshot.scene_slice ?? null, geometryRevision: snapshot.geometry_revision ?? null,
       projectId: snapshot.project?.id ?? null, version, siteId: field, anchor: snapshot.anchor ?? null, origin,
       unpositioned: fieldRows.length - placed.length, positioned: placed.length, defaults: '未提供的三维参数采用双弓演示模板'}};

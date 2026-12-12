@@ -76,9 +76,9 @@ async function main() {
     const args = chromium.args.filter(a => !['--single-process','--in-process-gpu','--disable-webgl','--disable-gpu'].includes(a));
     if (!args.some(a => a.startsWith('--use-angle='))) args.push('--use-gl=angle','--use-angle=swiftshader');
     args.push('--enable-webgl','--enable-unsafe-swiftshader');
-    browser = await puppeteer.launch({executablePath,args,headless:true,userDataDir:temp,protocolTimeout:90000});
+    browser = await puppeteer.launch({executablePath,args,headless:true,userDataDir:temp,protocolTimeout:960000});
     const page = await browser.newPage();
-    page.setDefaultTimeout(30000);
+    page.setDefaultTimeout(60000);
     const faults = [], failed = [];
     page.on('pageerror',err => faults.push(String(err)));
     const responses = new Map();
@@ -116,6 +116,8 @@ async function choose(page,ids) {
 async function load(page,ids) {
   await page.waitForFunction(()=>document.querySelector('#loadVehicle')?.disabled===false);
   await page.click('#loadVehicle');
+  await page.waitForFunction(()=>document.querySelector('#canvas canvas') || !document.querySelector('#message').hidden);
+  if(!await page.$('#canvas canvas'))throw Error('Scene activation failed: '+await page.$eval('#message',el=>el.textContent));
   await page.waitForSelector('#canvas canvas',{visible:true});
   await page.waitForFunction(()=>!document.querySelector('#workbench').hidden &&
     !document.querySelector('#setupControls').getClientRects().length);
@@ -286,7 +288,17 @@ async function runWash(page,ids,goal) {
     const counts=await page.$$eval(cardSelector,nodes=>nodes.map(node=>node.querySelector('[data-count]').textContent));
     assert.ok(counts.every(value=>Number((value.match(/[\d,，]+/)?.[0]??'0').replace(/[,，]/g,''))>0),JSON.stringify(counts));
     await verifyLocked(page,ids);
+    assert.equal(await visible(page,'#trialRun'),false);
+    assert.equal(await page.$eval('#trialResume',el=>el.textContent),'继续推演');
+    await page.click('#trialResume');
+    await page.waitForFunction(time=>parseFloat(document.querySelector('#trialTime').textContent)>time,{},parseFloat(paused));
+    assert.equal(await visible(page,'#trialResume'),false);
+    assert.equal(await page.$eval('#trialRun',el=>el.textContent),'暂停推演');
+    assert.ok(await page.$eval('#trialCompleted',(el,ids)=>ids.every(id=>el.title.split('、').includes(id)),completed));
+    await page.click('#trialRun');
     await page.click('#trialReset');
+    assert.equal(await visible(page,'#trialRun'),true);
+    assert.equal(await visible(page,'#trialResume'),false);
     await verifyLocked(page,ids);
     return {paused,completed,carryDistanceM:trace.carryDistanceM,carrySamples:trace.carrySamples,heldJoints:trace.heldJoints,telescopeStates:[trace.commands.length,trace.positions.length,trace.deployments.length]};
   } finally {
@@ -354,7 +366,8 @@ async function checkSceneList(page,fixture) {
 }
 
 async function exerciseConsole(page,temp,responses) {
-  await page.waitForFunction(()=>document.querySelectorAll('#interactionOptions input:checked').length===8);
+  await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled &&
+    document.querySelectorAll('#interactionOptions input:checked').length===8);
   assert.equal(await page.$('#canvas canvas'),null);
   assert.deepEqual(await cardIds(page),[]);
   if(publicDemo){
@@ -456,7 +469,7 @@ async function exerciseConsole(page,temp,responses) {
   await unload(page);
 
   const fixture=path.join(temp,'sossim.json');
-  fs.writeFileSync(fixture,JSON.stringify({heliohelix:{interactions:['ground'],actors:[{id:'crew-01',kind:'person',label:'镜场作业员'},{id:'truck-02',kind:'vehicle',label:'清洗车 02'}]},project:{id:'demo-test',name:'导入测试'},baseline_id:'test',
+  fs.writeFileSync(fixture,JSON.stringify({heliohelix:{interactions:['ground'],service:{stations:[],initialWaterL:0},actors:[{id:'crew-01',kind:'person',label:'镜场作业员'},{id:'truck-02',kind:'vehicle',label:'清洗车 02'}]},project:{id:'demo-test',name:'导入测试'},baseline_id:'test',
     geometry:{roads:[{id:'r',key:'r',points:[{x:12,y:8},{x:100,y:8}],width_m:8}],
       mirrors:[{id:'m-one',x:20,y:9,road:'r'},{id:'m-far',x:112,y:12,road:'r'}]}}));
   await (await page.$('#file')).uploadFile(fixture);
@@ -477,6 +490,8 @@ async function exerciseConsole(page,temp,responses) {
   assert.equal(await page.$eval('#inspectorTitle',el=>el.textContent),'清洗车 02');
   await page.click('#inspectorClose');
   await unload(page);
+  await checkStoppedTrial(page,['navigation','service'],/补水位|补给通道/);
+  await checkStoppedTrial(page,['navigation'],/可通行终点/);
   const badFixture=path.join(temp,'invalid.json');
   fs.writeFileSync(badFixture,'{');
   await (await page.$('#file')).uploadFile(badFixture);
@@ -521,6 +536,8 @@ async function exerciseConsole(page,temp,responses) {
     assert.equal(responses.get(base.pathname+'delingha-aisle.json'),200);
     assert.equal(await page.$eval('#trialTitle',el=>el.textContent),'镜间清洗推演');
     assert.equal(await page.$eval('#trialCompleted',el=>el.textContent),'0 / 12 面');
+    assert.ok(await page.$eval('[data-metric="water"]',el=>parseFloat(el.textContent)>520));
+    assert.ok(await page.$eval('[data-metric="battery"]',el=>parseFloat(el.textContent)>29.2));
     assert.equal(await page.$eval('[data-metric="surface"]',el=>el.textContent),'默认平地');
     assert.equal(await page.$eval('#washView',e=>e.getAttribute('aria-pressed')),'true');
     if(!await visible(page,'#fieldMapCanvas'))await page.click('#fieldMapToggle');
@@ -551,20 +568,158 @@ async function exerciseConsole(page,temp,responses) {
   if(process.env.MOBILE_SCREENSHOT) await page.screenshot({path:process.env.MOBILE_SCREENSHOT});
   return {desktop,mobile,rendered,registration,washing,subset};
 }
+async function checkStoppedTrial(page,ids,reason) {
+  await choose(page,ids);
+  await load(page,ids);
+  await page.select('#trialRate','10');
+  await page.click('#trialRun');
+  await page.waitForSelector('#trialResume',{visible:true,timeout:60000});
+  assert.equal(await visible(page,'#trialRun'),false);
+  const snapshot=()=>page.evaluate(()=>['#trialTime','[data-metric="meters"]','[data-metric="position"]']
+    .map(sel=>document.querySelector(sel).textContent));
+  const before=await snapshot();
+  if(ids.includes('service')) {
+    assert.equal(await page.$eval('#trialPhase',e=>e.dataset.servicePhase),'blocked');
+    assert.match(await page.$eval('#trialWaiting',e=>e.textContent),reason);
+  } else assert.equal(await page.$eval('#trialPhase',e=>e.textContent),'已到路段终点');
+  await page.click('#trialResume');
+  await new Promise(resolve=>setTimeout(resolve,250));
+  assert.equal(await visible(page,'#trialResume'),true);
+  assert.match(await page.$eval('#trialWaiting',e=>e.textContent),reason);
+  assert.deepEqual(await snapshot(),before);
+  await unload(page);
+}
+async function checkSupplyMap(page) {
+  const stations=await page.$$eval('[data-node^="station:"]',nodes=>nodes.map(n=>[n.dataset.node,n.textContent]));
+  assert.equal(stations.length,4);
+  if(!await visible(page,'#fieldMapCanvas'))await page.click('#fieldMapToggle');
+  const original=await page.$eval('#fieldMapRange',el=>el.value);
+  let water=0,power=0,candidates=0;
+  for(const [key,label] of stations) {
+    await openNode(page,key);
+    const details=await page.$eval('#nodeDetails',el=>Object.fromEntries(
+      [...el.querySelectorAll('dt')].map(dt=>[dt.textContent,dt.nextElementSibling.textContent])));
+    if(details['用途']==='补水停车位')water++;
+    if(details['用途']==='车巢充电位')power++;
+    if(details['位置依据'].includes('候选'))candidates++;
+    assert.ok(parseFloat(details['进站距离'])>0 && parseFloat(details['出站至汇入口'])>0);
+    assert.ok(parseFloat(details['汇入作业线'])>=0);
+    assert.match(details['返程路线'],/向前驶出.*清洗断点/);
+    await page.click('#stationFocus');
+    assert.equal(await page.$eval('#fieldMapRange',el=>el.value),'route');
+    assert.equal(await page.$eval('#fieldMap strong',el=>el.textContent),label);
+    await page.click('#washView');
+    assert.equal(await page.$eval('#fieldMapRange',el=>el.value),original);
+  }
+  assert.deepEqual({power,water,candidates},{power:1,water:3,candidates:2});
+  await page.select('#fieldMapRange','route');
+  await page.waitForSelector('#fieldMap.has-return.expanded .map-exit',{visible:true});
+  assert.equal(await page.$eval('#fieldMap .map-spur',el=>el.textContent),'进站');
+  assert.equal(await page.$eval('#fieldMap .map-exit',el=>el.textContent),'返程');
+  if(process.env.MULTI_SCREENSHOT)await page.screenshot({path:process.env.MULTI_SCREENSHOT});
+  await page.click('#fieldMapExpand');
+  await page.select('#fieldMapRange',original);
+}
+
+// Observe the actual rendered controller values through one complete detour.
+// Only state changes and relative motion are reported, never field positions.
+async function checkSupplyReturn(page) {
+  const monitor=await page.evaluateHandle(()=>{
+    const text=id=>document.getElementById(id).textContent;
+    const metric=key=>document.querySelector('[data-metric="'+key+'"]').textContent;
+    const trace={stages:[],legs:[],forwardM:0,resumed:false,error:null};
+    let checkpoint,origin,prev;
+    const position=()=>metric('position').split(',').map(parseFloat);
+    const capture=()=>{
+      if(trace.error||trace.resumed)return;
+      const stage=document.querySelector('#trialPhase').dataset.servicePhase;
+      if(!stage)return;
+      if(stage!==trace.stages.at(-1))trace.stages.push(stage);
+      if(stage==='blocked'||text('message')){trace.error='Service interrupted';return;}
+      if(stage==='work') {
+        if(trace.legs.length) {
+          const [x,y]=position();
+          if(Math.hypot(x-origin[0],y-origin[1])>.2 || checkpoint!==metric('meters') ||
+              text('routeProgress').includes('清洗断点'))trace.error='Failed to resume at checkpoint';
+          trace.resumed=true;
+        }
+        return;
+      }
+      checkpoint??=metric('meters');
+      origin??=position();
+      if(metric('meters')!==checkpoint || !text('routeProgress').includes('清洗断点 '+checkpoint))
+        trace.error='Task chainage drifted during supply';
+      if(stage!=='outbound' && stage!=='returning')return;
+      const leg=metric('serviceLeg');
+      if(leg==='—' || leg!==text('trialPhase') || leg!==metric('section') ||
+          !text('servicePrompt').includes('剩余 '+metric('distance')))trace.error='Missing service telemetry';
+      if(stage!=='returning')return;
+      if(trace.legs.at(-1)!==leg)trace.legs.push(leg);
+      if(leg==='前进驶出补给位') {
+        const [x,y]=position(),yaw=parseFloat(metric('heading'))*Math.PI/180;
+        if(prev) {
+          const forward=(x-prev.x)*Math.cos(prev.yaw)+(y-prev.y)*Math.sin(prev.yaw);
+          if(forward<-.2)trace.error='Vehicle reversed out of the bay';
+          trace.forwardM+=forward;
+        }
+        prev={x,y,yaw};
+      }
+    };
+    const observer=new MutationObserver(capture);
+    observer.observe(document.querySelector('#trialLive'),{subtree:true,childList:true});
+    return {observer,trace};
+  });
+  try {
+    await page.click('#trialRun');
+    try {
+      await page.waitForFunction(({trace})=>trace.resumed || trace.error,{polling:200,timeout:900000},monitor);
+    } catch(error) {
+      const trace=await monitor.evaluate(({trace})=>trace);
+      const time=await page.$eval('#trialTime',el=>el.textContent);
+      throw new Error(error.message+' at '+time+' '+JSON.stringify(trace));
+    }
+    const trace=await monitor.evaluate(({trace})=>trace);
+    assert.equal(trace.error,null,JSON.stringify(trace));
+    assert.ok(trace.stages.includes('outbound') && trace.stages.includes('returning') &&
+      trace.stages.includes('filling') && trace.stages.includes('charging'),JSON.stringify(trace));
+    assert.ok(trace.forwardM>8,JSON.stringify(trace));
+    assert.deepEqual(trace.legs.slice(0,3),['前进驶出补给位','沿主干道行驶','重新驶入作业环道']);
+    await page.waitForSelector('#trialResume',{visible:true,timeout:480000});
+    assert.equal(await visible(page,'#trialRun'),false);
+    assert.equal(await visible(page,'#serviceActions'),false);
+    assert.equal(await page.$eval('#trialCompleted',el=>el.textContent),'16 / 16 面');
+    assert.match(await page.$eval('#routeProgress',el=>el.textContent),/继续推演.*接续清洗 [1-9]/);
+    if(process.env.RESUME_SCREENSHOT)await page.screenshot({path:process.env.RESUME_SCREENSHOT});
+    const stoppedTime=await page.$eval('#trialTime',el=>parseFloat(el.textContent));
+    await page.click('#trialResume');
+    await page.waitForFunction(time=>parseFloat(document.querySelector('#trialTime').textContent)>time,{},stoppedTime);
+    assert.equal(await page.$eval('#trialCompleted',el=>el.textContent),'16 / 23 面');
+    await page.waitForSelector('#trialResume',{visible:true,timeout:150000});
+    assert.equal(await page.$eval('#trialCompleted',el=>el.textContent),'23 / 23 面');
+    assert.equal(await visible(page,'#missedMirrors'),false);
+    await page.click('#trialReset');
+    assert.equal(await page.$eval('#trialCompleted',el=>el.textContent),'0 / 16 面');
+  } finally {
+    await monitor.evaluate(({observer})=>observer.disconnect());
+    await monitor.dispose();
+  }
+}
 async function checkField50(page,responses) {
   await page.goto(base.href,{waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled);
   assert.equal(await page.$eval('#scene',el=>el.value),'delingha-multi');
   assert.equal(responses.get(base.pathname+'delingha-multi.json'),200);
-  assert.match(await page.$eval('#mirrorFit',el=>el.textContent),/第 58 环.*第 59 环/);
+  const fit=await page.$eval('#mirrorFit',el=>el.textContent);
+  assert.match(fit,/第 58 环.*第 59 环.*DT.*通行线.*推算/);
+  assert.match(fit,/充电仓 1 处.*补水点 3 处.*新增 2 处为仿真候选/);
+  assert.match(fit,/首段 16 面作业镜.*继续推演.*第 59 环再洗 [1-9]/);
   if(process.env.MULTI_SETUP)await page.screenshot({path:process.env.MULTI_SETUP});
   await load(page,[...modules,'service']);
   assert.equal(await page.$eval('#trialRate',el=>el.value),'tour');
-  assert.equal(await page.$$eval('[data-node^="station:"]',els=>els.length),2);
+  assert.match(await page.$eval('#source',e=>e.textContent),/通行线.*推算.*新增 2 处为仿真候选/);
   assert.match(await page.$eval('#routeProgress',e=>e.textContent),/第 58 环.*第 59 环/);
-  if(!await visible(page,'#fieldMapCanvas'))await page.click('#fieldMapToggle');
-  await page.select('#fieldMapRange','route');
-  if(process.env.MULTI_SCREENSHOT)await page.screenshot({path:process.env.MULTI_SCREENSHOT});
+  await checkSupplyMap(page);
+  await checkSupplyReturn(page);
   await unload(page);
   await selectModel(page,'delingha-50mw');
   assert.equal(responses.get(base.pathname+'delingha-50mw.json'),200);

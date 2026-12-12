@@ -98,11 +98,14 @@
     </section>
     <section class="trial" aria-labelledby="trialTitle">
       <div class="trial-bar"><div class="trial-heading"><h2 id="trialTitle" tabindex="-1">镜间清洗推演</h2><output id="trialPhase" aria-live="polite">待命</output></div>
-        <div class="trial-actions"><button id="trialRun" class="primary">运行镜道推演</button><button id="trialReset" disabled>复位</button><label>仿真速度 <select id="trialRate"><option value="tour" hidden id="tourRate">连续演示</option><option value="1">1×</option><option value="5">5×</option><option value="10">10×</option></select></label></div></div>
+        <div class="trial-actions">
+          <button id="trialRun" class="primary">运行镜道推演</button>
+          <button id="trialResume" class="primary" aria-describedby="trialWaiting" hidden>继续推演</button>
+          <button id="trialReset" disabled>复位</button><label>仿真速度 <select id="trialRate"><option value="tour" hidden id="tourRate">连续演示</option><option value="1">1×</option><option value="5">5×</option><option value="10">10×</option></select></label></div></div>
       <div id="serviceActions" class="service-actions" hidden><span id="servicePrompt" role="status"></span><button id="serviceConfirm" class="primary" hidden></button><button id="serviceAdvance" hidden>充电 10 仿真分钟</button><button id="serviceDisconnect" hidden>人工断电，恢复任务</button></div>
       <output id="routeProgress" hidden></output>
       <div id="trialLive" hidden><span>仿真时间 <b id="trialTime">0.0 s</b></span><span>已洗镜面 <b id="trialCompleted">0 面</b></span><span id="trialArea"></span></div>
-      <p id="trialWaiting" hidden></p>
+      <p id="trialWaiting" role="status" hidden></p>
       <details id="missedMirrors" hidden><summary></summary><ul></ul></details>
       <div id="controllerCards" aria-label="已加载控制器"></div>
     </section>

@@ -182,7 +182,7 @@ export class SceneTree {
     if(config.fieldContext) {
       const {roads,tower}=config.fieldContext;
       this.node(environment,'network','周边路网与集热塔',()=>[
-        ['当前环道',config.road.finishAtExit?()=>{
+        ['作业环道',config.road.finishAtExit?()=>{
           const s=config.road.workSections.findLast(p=>p.fromM<=this.telemetry.meters);
           return s?.ringId?'第 '+s.ringId+' 环':'转场';
         }:config.road.ringId?'第 '+config.road.ringId+' 环':'—'],
@@ -191,6 +191,10 @@ export class SceneTree {
         ['线型',design?'绿色为 DT 设计中心线，虚线为推算线':'实线为复核或影像线，虚线为推算线'],
         ...(gps?[['实车 GPS',gps.date+' · '+gps.points.length+' 个紫红实点']]:[]),
         ['主干道','橙色 · '+roads.filter(r=>r.kind==='main').length+' 段'],
+        ...(config.service?.stations.some(s=>s.exit?.length)?[
+          ['补给路线','紫色虚线进站，青色箭头指向出站返程方向'],
+          ['当前补给路段',()=>this.telemetry.service?.legLabel||'—']
+        ]:[]),
         ...(tower?[
           ['集热塔坐标',coordinates(tower)],
           ['塔位依据',tower.evidence==='image_interpreted'?'本场影像判读':tower.evidence],
@@ -211,8 +215,13 @@ export class SceneTree {
       for(const station of config.service.stations) {
         this.node(facilities,'station:'+station.id,station.label??station.id,()=>[
           ['用途',station.kind==='battery'?'车巢充电位':'补水停车位'],
-          ['接入通道里程',metres(station.roadStationM)],['停车中心',coordinates(station.bay)],
-          ['停车朝向',degrees(station.bay.yaw)],['进出通道',station.access.length+' 个连接点'],
+          ['驶离作业线',metres(station.roadStationM)],['进站距离',metres(routeLength(station.access))],
+          ['停车中心',coordinates(station.bay)],['停车朝向',degrees(station.bay.yaw)],
+          ...(station.exit?.length?[
+            ['出站至汇入口',metres(routeLength(station.exit))],
+            ['汇入作业线',metres(station.returnStationM)],
+            ['返程路线','从泊位向前驶出，经规划路线汇入作业线，沿线回到清洗断点']
+          ]:[]),
           ...(station.kind==='battery'?[
             ['车巢净长 × 净宽',metres(nest.length)+' × '+metres(nest.clearWidth)],
             ['门净宽 × 净高',metres(nest.doorWidth)+' × '+metres(nest.clearHeight)]
@@ -221,7 +230,7 @@ export class SceneTree {
             [['充电功率',(config.docking?.powerKW??0)+' kW']]),
           ['位置依据',station.evidence??'场景配置'],
           ['作业状态',()=>this.telemetry.service?.stationId===station.id?
-            (this.telemetry.service.label??'已调度'):'空闲']
+            (this.telemetry.service.legLabel || this.telemetry.service.label || '已调度'):'空闲']
         ]);
       }
     }
@@ -230,7 +239,7 @@ export class SceneTree {
       ['长 × 宽 × 高',dimensions(v)],['车轮 / 驱动轮',v.wheels.length+' / '+v.wheels.filter(w=>w.driven).length],
       ['最小转弯半径',metres(v.drive?.minTurnRadiusM)],
       ['车辆坐标',()=>coordinates(this.telemetry.pose)],['航向',()=>degrees(this.telemetry.pose?.yaw)],
-      ['路段里程',()=>metres(this.telemetry.meters)]
+      ['作业里程',()=>metres(this.telemetry.meters)]
     ]);
     if(v.arm)this.node(truck,'arm','清洗臂与刷头',()=>[
       ['有效刷长',metres(v.arm.brushLength)],['最大伸缩行程',metres(v.arm.strokeM)],

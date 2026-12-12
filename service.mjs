@@ -79,9 +79,6 @@ export class RoutePlanner {
     const n=Math.max(1,Math.ceil(Math.abs(to-from)/.25));
     return Array.from({length:n+1},(_,i)=>this.road(lerp(from,to,i/n)));
   }
-  join(pose,meters,at) {
-    return this.blend(pose,this.road(at),at>=meters?1:-1);
-  }
   blend(pose,q,sign) {
     const d=span(pose,q);
     if(d<.05 && Math.abs(rad(q.yaw-pose.yaw))<.05)return [pose,q];
@@ -96,100 +93,177 @@ export class RoutePlanner {
           (6*t2-6*t)*pose[k]+(3*t2-4*t+1)*a+(-6*t2+6*t)*q[k]+(3*t2-2*t)*b];
       };
       const [x,dx]=position('x'),[y,dy]=position('y');
-      const p={x,y,z:lerp(pose.z??0,q.z??0,t),yaw:Math.atan2(sign*dy,sign*dx)};
+      const p={x,y,z:lerp(pose.z??0,q.z??0,t),yaw:Math.atan2(sign*dy,sign*dx),
+        pitch:lerp(pose.pitch??0,q.pitch??0,t),roll:lerp(pose.roll??0,q.roll??0,t)};
       const last=path.at(-1), radius=this.scene.vehicle.drive.minTurnRadiusM??5;
       if(last && Math.abs(rad(p.yaw-last.yaw))>span(p,last)/radius+.001)return null;
       path.push(p);
     }
     return path;
   }
-  spur(station) {
-    const {roadStationM:at,access,bay}=station;
-    if(!Number.isFinite(at)||at<0||at>this.end || !Array.isArray(access)||!access.length||!bay||
-      ![bay.x,bay.y,bay.yaw].every(Number.isFinite))return null;
-    const start=this.road(at),last=access.at(-1);
-    if(span(start,access[0])>.05||span(last,bay)>.05)return null;
+  // Site polylines are directed. Never "repair" a reversal by flipping the cab.
+  corridor(rows,start,goal) {
+    if(!Array.isArray(rows)||rows.length<2||rows.some(p=>!p||!Number.isFinite(p.x)||!Number.isFinite(p.y))||
+       span(start,rows[0])>.05 || span(goal,rows.at(-1))>.05)return null;
     const points=[start];
-    for(const p of access) {
-      if(!Number.isFinite(p.x)||!Number.isFinite(p.y))return null;
+    for(const p of rows.slice(1,-1)) {
       if(span(points.at(-1),p)>.001)points.push({...p,z:p.z??start.z});
     }
-    if(points.length===1)return Math.abs(rad(start.yaw-bay.yaw))<.05?[{...bay,z:bay.z??start.z}]:null;
-    // Work backwards from the parking heading. The access supports forward
-    // or reversing entry. Each vertex has a continuous chassis heading.
-    const headings=[];
-    for(let i=points.length-2;i>=0;i--) {
-      const a=points[i],b=points[i+1],travel=Math.atan2(b.y-a.y,b.x-a.x),reference=headings[i+1]??bay.yaw;
-      headings[i]=Math.abs(rad(travel-reference))<Math.PI/2?travel:rad(travel+Math.PI);
-    }
-    if(Math.abs(rad(headings.at(-1)-bay.yaw))>.12 || Math.abs(rad(headings[0]-start.yaw))>.7)return null;
-    const vertices=points.map((p,i)=>({...p,yaw:i===0?start.yaw:i===points.length-1?bay.yaw:rad(headings[i-1]+rad(headings[i]-headings[i-1])/2)}));
-    vertices[vertices.length-1]={...bay,z:bay.z??points.at(-1).z};
-    const path=[vertices[0]], radius=this.scene.vehicle.drive.minTurnRadiusM??5;
-    for(let i=1;i<vertices.length;i++) {
-      const a=vertices[i-1],b=vertices[i],d=span(a,b),n=Math.max(1,Math.ceil(d/.24));
-      if(Math.abs(rad(b.yaw-a.yaw))>d/radius+.05)return null;
-      for(let j=1;j<=n;j++)path.push(poseAt(a,b,j/n));
-    }
-    if(station.kind==='battery') {
-      const docking=this.scene.docking;
-      if(!docking||!this.scene.vehicle.chargePort||!this.scene.vehicle.battery)return null;
-      const dock=new DockingTrial(this.scene.vehicle,bay,{...docking,bayPose:{x:0,y:0,z:0,yaw:0}});
-      const target=dock.target,goal=path.at(-1);
-      if(span(goal,target)>1e-6 || Math.abs(rad(goal.yaw-target.yaw))>1e-6) {
-        // Use the surveyed final straight as the entry corridor. The terminal
-        // path joins the body pose that truly mates the two configured sockets.
-        if(span(goal,target)>docking.alignDistanceM || Math.abs(rad(goal.yaw-target.yaw))>.7)return null;
-        const runway=Math.min(docking.entryDistanceM,span(vertices.at(-2),goal));
-        let start=path.length-1;
-        while(start>0 && span(path[start],goal)<runway-1e-6)start--;
-        const corrected=this.blend(path[start],target,1);
-        if(!corrected)return null;
-        return [...path.slice(0,start),...corrected];
-      }
+    if(span(points.at(-1),goal)<.001)points.pop();
+    if(!points.length)return null;
+    points.push(goal);
+    const headings=points.slice(1).map((p,i)=>Math.atan2(p.y-points[i].y,p.x-points[i].x));
+    const radius=this.scene.vehicle.drive.minTurnRadiusM??6;
+    if(Math.abs(rad(headings[0]-start.yaw))>.15 || Math.abs(rad(headings.at(-1)-goal.yaw))>.15)return null;
+    const path=[start];
+    for(let i=1;i<points.length;i++) {
+      const a=path.at(-1),p=points[i],d=span(a,p),n=Math.max(1,Math.ceil(d/.24));
+      const angle=i===points.length-1?0:rad(headings[i]-headings[i-1]);
+      if(Math.abs(angle)>=Math.PI/2)return null;
+      const b=i===points.length-1?goal:{...p,yaw:rad(headings[i-1]+angle/2)};
+      if(Math.abs(rad(b.yaw-a.yaw))>d/radius+.01)return null;
+      for(let j=1;j<n;j++)path.push(poseAt(a,b,j/n));
+      path.push(b);
     }
     return path;
+  }
+  spur(station) {
+    const {roadStationM:at,access,bay}=station;
+    if(station.entryReverse || !Number.isFinite(at)||at<0||at>this.end || !bay||
+      ![bay.x,bay.y,bay.yaw].every(Number.isFinite))return null;
+    const start=this.road(at),goal={...bay,z:bay.z??start.z};
+    const path=this.corridor(access,start,goal);
+    if(!path || station.kind!=='battery')return path;
+    const docking=this.scene.docking;
+    if(!docking||!this.scene.vehicle.chargePort||!this.scene.vehicle.battery)return null;
+    const dock=new DockingTrial(this.scene.vehicle,bay,{...docking,bayPose:{x:0,y:0,z:0,yaw:0}});
+    const target=dock.target;
+    if(span(goal,target)<1e-6 && Math.abs(rad(goal.yaw-target.yaw))<1e-6)return path;
+    // The same actual socket-aligned pose is the origin of the departure.
+    if(span(goal,target)>docking.alignDistanceM || Math.abs(rad(goal.yaw-target.yaw))>.7)return null;
+    const runway=Math.min(docking.entryDistanceM,span(access.at(-2),goal));
+    let i=path.length-1;
+    while(i>0 && span(path[i],goal)<runway-1e-6)i--;
+    const corrected=this.blend(path[i],target,1);
+    return corrected?[...path.slice(0,i),...corrected]:null;
+  }
+  exit(station,parked=this.spur(station)?.at(-1)) {
+    const {returnStationM:at,exit,bay}=station;
+    if(!parked || !Number.isFinite(at) || at<0 || at>this.end)return null;
+    const path=this.corridor(exit,{...bay,z:bay.z??parked.z},this.road(at));
+    if(!path)return null;
+    // Keep the body straight until the rear has passed the shelter doors.
+    const runway=path.findIndex(p=>span(p,bay)>=12-1e-6);
+    if(runway<0 || path.slice(1,runway).some(p=>Math.abs(rad(Math.atan2(p.y-bay.y,p.x-bay.x)-bay.yaw))>.05))return null;
+    if(span(parked,bay)<1e-6 && Math.abs(rad(parked.yaw-bay.yaw))<1e-6)return path;
+    const corrected=this.blend(parked,path[runway],1);
+    return corrected?[...corrected,...path.slice(runway+1)]:null;
+  }
+  // Build one continuous, collision-checked itinerary with labels indexed by
+  // the next sample. Each seam must describe the same pose in both legs.
+  itinerary(parts) {
+    const path=[],legs=[];
+    for(const [label,row] of parts) {
+      if(!row?.length)return null;
+      const last=path.at(-1);
+      if(last && (span(last,row[0])>1e-5 || Math.abs(rad(last.yaw-row[0].yaw))>1e-4 ||
+         Math.abs((last.z??0)-(row[0].z??0))>.001))return null;
+      for(let i=last?1:0;i<row.length;i++) {
+        const p=row[i],q=path.at(-1);
+        if(q) {
+          const d=span(p,q);
+          if(d<1e-8)continue;
+          const travel=Math.atan2(p.y-q.y,p.x-q.x);
+          if(Math.cos(q.yaw-travel)<=0 || Math.cos(p.yaw-travel)<=0 ||
+             Math.abs(rad(p.yaw-q.yaw))>d/(this.scene.vehicle.drive.minTurnRadiusM??6)+.01)return null;
+        }
+        if(!this.clear(p))return null;
+        path.push(p);
+      }
+      legs.push({label,end:path.length-1});
+    }
+    return {path,legs,distance:routeMeters(path)};
+  }
+  departure(path) {
+    const i=path.findIndex(p=>span(p,path[0])>=12-1e-6);
+    if(i<0)return [['前进驶出补给位',path]];
+    return [['前进驶出补给位',path.slice(0,i+1)],['沿主干道行驶',path.slice(i)]];
+  }
+  // Short-circuit a station-to-station trip only at a common directed
+  // sample. A crossing, opposite lane or unconnected nearby road cannot join.
+  transfer(exit,access) {
+    const key=p=>p.x.toFixed(5)+','+p.y.toFixed(5);
+    const suffix=new Map();
+    let d=0;
+    for(let j=access.length-1;j>=0;j--) {
+      const p=access[j];
+      if(!this.clear(p))break;
+      if(j<access.length-1)d+=span(p,access[j+1]);
+      const k=key(p);
+      if(!suffix.has(k))suffix.set(k,[]);
+      suffix.get(k).push({j,d});
+    }
+    let best=null;
+    d=0;
+    for(let i=0;i<exit.length;i++) {
+      const p=exit[i];
+      if(!this.clear(p))break;
+      if(i)d+=span(p,exit[i-1]);
+      if(d<12-1e-6)continue;
+      for(const candidate of suffix.get(key(p))??[]) {
+        const {j}=candidate,q=access[j],distance=d+candidate.d;
+        if(best && best.distance<=distance || span(p,q)>1e-6 || Math.abs(rad(p.yaw-q.yaw))>1e-4 ||
+           Math.abs((p.z??0)-(q.z??0))>.001)continue;
+        best={i,j,distance};
+      }
+    }
+    if(!best)return null;
+    return this.itinerary([...this.departure(exit.slice(0,best.i+1)),['前往下一补给位',access.slice(best.j)]]);
+  }
+  // Match an off-centre washing pose to the aisle ahead when leaving and
+  // behind when resuming. No blend or aisle segment may run backwards.
+  reconnect(checkpoint,at,corridor,returning) {
+    const {meters,pose}=checkpoint;
+    const available=returning?meters-at:at-meters;
+    if(available<0)return null;
+    for(const offset of new Set([0,7,12,18].map(d=>Math.min(d,available)))) {
+      const join=meters+(returning?-offset:offset),road=this.road(join);
+      if(!offset && (span(pose,road)>1e-6 || Math.abs(rad(pose.yaw-road.yaw))>1e-4))continue;
+      const blend=returning?this.blend(road,pose,1):this.blend(pose,road,1);
+      if(!blend)continue;
+      const result=this.itinerary(returning?
+        [...this.departure(corridor),['重新驶入作业环道',this.aisle(at,join)],['回到清洗断点',blend]]:
+        [['驶离清洗断点',blend],['沿作业环道前往出口',this.aisle(join,at)],['沿补给通道进站',corridor]]);
+      if(result)return result;
+    }
+    return null;
   }
   plan(checkpoint,station,origin=null) {
     const road=this.scene.road;
     if(!road || station.enabled===false || station.reachable===false ||
       station.roadId!=null && station.roadId!==road.id && station.roadId!==road.key ||
       station.siteId!=null && road.siteId!=null && station.siteId!==road.siteId)return null;
-    // The configured single aisle has no alternative return leg on a
-    // one-way road. Never assume driving against it is an admissible return.
-    const to=station.roadStationM,spur=this.spur(station);
-    if(!spur || road.oneWay && Math.abs(to-checkpoint.meters)>.05)return null;
     const {pose,meters}=checkpoint;
-    const onRoad=this.road(meters);
-    const maxOffset=(road.width??0)/2;
-    if(span(onRoad,pose)>maxOffset+.05 || !Number.isFinite(road.width) || road.width<this.scene.vehicle.transportWidth)return null;
-    let shortest=null;
-    const from=origin?.roadStationM;
-    const anchor=origin?this.spur(origin):null;
-    if(origin&&!anchor)return null;
-    // Both bays may share a feeder. Reverse only to the actual split,
-    // then follow the other spur without revisiting the working aisle.
-    if(anchor && from===to) {
-      let common=0;
-      while(common<Math.min(anchor.length,spur.length) && span(anchor[common],spur[common])<1e-6 &&
-          Math.abs(rad(anchor[common].yaw-spur[common].yaw))<1e-6)common++;
-      if(common>1) {
-        const path=[...anchor.slice(common-1).reverse(),...spur.slice(common)];
-        if(path.every(p=>this.clear(p)))return {path,distance:routeMeters(path),station};
-        return null;
+    if(span(this.road(meters),pose)>(road.width??0)/2+.05 || !Number.isFinite(road.width) ||
+      road.width<this.scene.vehicle.transportWidth)return null;
+    const spur=this.spur(station);
+    if(!spur)return null;
+    const exit=this.exit(station,spur.at(-1));
+    if(!exit)return null;
+    const home=this.reconnect(checkpoint,station.returnStationM,exit,true);
+    if(!home)return null;
+    let route;
+    if(!origin)route=this.reconnect(checkpoint,station.roadStationM,spur,false);
+    else {
+      const from=this.exit(origin);
+      if(!from)return null;
+      route=this.transfer(from,spur);
+      if(!route && origin.returnStationM<=station.roadStationM) {
+        route=this.itinerary([...this.departure(from),
+          ['沿作业环道前往出口',this.aisle(origin.returnStationM,station.roadStationM)],['沿补给通道进站',spur]]);
       }
     }
-    const offsets=origin?[0]:span(onRoad,pose)<.05?[0]:[-7,7,-12,12,-18,18];
-    for(const offset of offsets) {
-      const at=origin?from:clamp(meters+offset,0,this.end);
-      const connection=origin?[...anchor].reverse():this.join(pose,meters,at);
-      if(!connection)continue;
-      const path=[...connection,...this.aisle(at,to).slice(1),...spur.slice(1)];
-      const distance=routeMeters(path);
-      if(shortest&&distance>=shortest.distance)continue;
-      if(path.every(p=>this.clear(p)))shortest={path,distance,station};
-    }
-    return shortest;
+    return route?{...route,station,home}:null;
   }
 }
 
@@ -241,47 +315,72 @@ export class ServiceController {
   estimate(distance) {
     return distance*(this.driveRate+this.auxRate/speedMps);
   }
-  choose(kind,origin=null) {
+  choose(kind,origin=null,available=this.energyKWh) {
     let best=null;
     for(const station of this.config.stations??[]) {
       if(station.kind!==kind || kind==='battery' && (!this.scene.vehicle.chargePort || !this.scene.docking))continue;
       const route=this.planner.plan(this.checkpoint,station,origin);
       if(!route || best&&route.distance>=best.distance)continue;
-      const home=this.planner.plan(this.checkpoint,station);
-      if(!home)continue;
-      if(kind==='battery' && this.estimate(home.distance)>this.energyCapacityKWh)continue;
-      if(this.energyCapacityKWh && this.estimate(route.distance)>this.energyKWh+1e-9)continue;
-      best={...route,home};
+      if(this.energyCapacityKWh) {
+        // The charger can restore energy at the bay. Water stops must cover
+        // both the run to the station and the independently planned return.
+        const needed=route.distance+(kind==='battery'?0:route.home.distance);
+        if(this.estimate(needed)>available+1e-9 ||
+           this.estimate(route.home.distance)>this.energyCapacityKWh)continue;
+      }
+      best=route;
     }
     return best;
   }
-  follow(path,phase) {
-    this.path=path;this.cursor=1;this.remainingM=routeMeters(path);
+  follow(route,phase) {
+    this.path=route.path;this.legs=route.legs;this.cursor=1;this.remainingM=route.distance;
     this.phase=phase;this.settled=0;this.reason=null;
   }
   dispatch(origin=null) {
     this.planner??=new RoutePlanner(this.scene);
+    // Only dispatch failures leave the truck at a known, disconnected origin.
+    // An interrupted fill, charge or drive cannot use this recovery path.
+    this.retryContext={originId:origin?.id,pose:{...(origin?this.path.at(-1):this.checkpoint.pose)}};
     const need=this.demand();
     if(need==='water' && !this.inlet?.clear) {
       this.block('水箱注水口上方缺少收臂净空，无法下探注水管');
       return;
     }
-    let route=this.choose(need,origin);
-    if(need==='water' && this.energyCapacityKWh && route &&
-      this.energyKWh < this.energyReserveKWh+this.estimate(route.distance+route.home.distance)) {
-      const battery=this.choose('battery',origin);
-      if(battery && this.energyKWh<this.energyCapacityKWh-1e-8)route=battery;
+    let route=this.choose(need,origin,this.energyKWh-(need==='water'?this.energyReserveKWh:0));
+    if(!route && need==='water' && this.energyCapacityKWh) {
+      const water=this.choose('water',origin);
+      if(origin?.kind!=='battery' && this.energyKWh<this.energyCapacityKWh-1e-8 &&
+          (water || this.choose('water',origin,this.energyCapacityKWh)))route=this.choose('battery',origin);
+      route??=water;
     }
-    // A full battery still needs enough energy to return after taking water.
-    if(need==='water' && route?.station.kind==='water' &&
-      this.energyCapacityKWh && this.estimate(route.distance+route.home.distance)>this.energyKWh)route=null;
     if(!route) {
       this.kind=need;this.station=null;
-      this.block('没有具备往返通道和所需余量的'+(need==='water'?'补水位':'充电位'));
+      this.block(this.energyCapacityKWh && this.energyKWh<=1e-12?'动力电量耗尽，车辆原地等待救援':
+        '没有可向前进出且电量足够往返的'+(need==='water'?'补水位':'充电位'));
       return;
     }
-    this.kind=route.station.kind;this.station=route.station;this.home=route.home.path;
-    this.follow(route.path,'outbound');
+    this.kind=route.station.kind;this.station=route.station;this.home=route.home;
+    this.retryContext=null;
+    this.follow(route,'outbound');
+  }
+  retry(trial) {
+    if(this.phase!=='blocked' || !this.retryContext || !this.checkpoint)return false;
+    const {originId,pose}=this.retryContext;
+    const match=p=>p && span(p,pose)<1e-6 && Math.abs(rad(p.yaw-pose.yaw))<1e-6 &&
+      Math.abs((p.z??0)-(pose.z??0))<1e-6;
+    if(!match(trial.pose) || Math.abs(trial.speed)>1e-8 || trial.armMode!=='stowed' ||
+       this.nozzleProgress || this.nozzleAlignment || this.dock) {
+      this.block('车辆未在原调度位置停稳、收臂并解除补给连接，无法重新调度');
+      return false;
+    }
+    this.planner=new RoutePlanner(this.scene);
+    const origin=originId?this.config.stations.find(st=>st.id===originId):null;
+    if(originId && (!origin || !match(this.planner.spur(origin)?.at(-1)))) {
+      this.block('补给泊位已变化，无法确认车辆出站起点');
+      return false;
+    }
+    this.dispatch(origin);
+    return this.phase==='outbound';
   }
   move(trial,dt) {
     let budget=speedMps*dt,travel=0;
@@ -303,7 +402,7 @@ export class ServiceController {
     this.use(travel,0,travel/speedMps);trial.speed=dt>0?travel/dt:0;
     // A remote water point can project onto a future wash lane. Keep task
     // progress at the break while the service odometer tracks the detour.
-    trial.meters=this.scene.road?.finishAtExit?this.checkpoint.meters:trial.station(trial.pose,trial.meters);
+    trial.meters=this.checkpoint.meters;
     if(this.cursor>=this.path.length) {
       trial.speed=0;this.remainingM=0;
       if(this.phase==='returning') {
@@ -371,7 +470,7 @@ export class ServiceController {
     this.completedStops++;this.dock=null;
     if(this.cellDemand===from.kind)this.cellDemand=null;
     if(this.demand())this.dispatch(from);
-    else this.follow([...this.home].reverse(),'returning');
+    else this.follow(this.home,'returning');
   }
   charge(seconds,trial) {
     if(this.phase!=='charging'||!this.dock)return;
@@ -398,14 +497,10 @@ export class ServiceController {
     const connected=this.dock.confirmConnection();
     if(connected.phase==='fault'){this.block('充电连接未建立');return;}
     this.chargeStartKWh=this.energyKWh;
-    let remaining=routeMeters(this.home);
-    if(this.waterL<=this.waterReserveL) {
-      const trips=[];
-      for(const water of (this.config.stations??[]).filter(s=>s.kind==='water')) {
-        const route=this.planner.plan(this.checkpoint,water,this.station),home=this.planner.plan(this.checkpoint,water);
-        if(route && home)trips.push(route.distance+home.distance);
-      }
-      if(trips.length)remaining=Math.min(...trips);
+    let remaining=this.home.distance;
+    if(this.waterL<=this.waterReserveL || this.cellDemand==='water') {
+      const water=this.choose('water',this.station,this.energyCapacityKWh-this.energyReserveKWh);
+      if(water)remaining=water.distance+water.home.distance;
     }
     this.disconnectReserve=this.energyReserveKWh+this.estimate(remaining);
     this.phase='charging';
@@ -453,7 +548,10 @@ export class ServiceController {
     return true;
   }
   snapshot() {
-    return {phase:this.phase,label:labels[this.phase],reason:this.reason,kind:this.kind,
+    const legLabel=this.phase==='outbound'||this.phase==='returning'?
+      this.legs.find(leg=>leg.end>=this.cursor)?.label:null;
+    return {phase:this.phase,label:labels[this.phase],legLabel,reason:this.reason,kind:this.kind,
+      canRetry:this.phase==='blocked' && !!this.retryContext,
       stationId:this.station?.id??null,stationLabel:this.station?.label??this.station?.id??null,
       waterL:this.waterL,waterCapacityL:this.waterCapacityL,energyKWh:this.energyKWh,energyCapacityKWh:this.energyCapacityKWh,
       waterReserveL:this.waterReserveL,energyReserveKWh:this.energyReserveKWh,

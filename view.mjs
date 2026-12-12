@@ -975,14 +975,18 @@ export class YardView {
     const extent=new THREE.Box3();
     for(const x of [-halfX,halfX])for(const y of [-halfY,halfY])for(const z of [0,dim.clearHeight+1])
       extent.expandByPoint(V(bay.x+x*cs-y*sn,bay.y+x*sn+y*cs,(bay.z??0)+z));
-    // Frame the last 14 m of the actual access line, including bends, together with the facility.
-    let remaining=14; const roadHalf=(this.config.road?.width??6)/2;
-    const access=station.access??[];
-    for(let i=access.length-1;i>0 && remaining>0;i--) {
-      const b=access[i],a=access[i-1], span=Math.hypot(a.x-b.x,a.y-b.y);
-      if(!span)continue;
-      const t=Math.min(1,remaining/span), x=b.x+(a.x-b.x)*t, y=b.y+(a.y-b.y)*t, z=(b.z??0)+((a.z??0)-(b.z??0))*t;
-      extent.expandByPoint(V(x-roadHalf,y-roadHalf,z));extent.expandByPoint(V(x+roadHalf,y+roadHalf,z));remaining-=span*t;
+    // Keep the berth central even when both paths run for hundreds of metres.
+    const roadHalf=(this.config.road?.width??6)/2;
+    for(const [path,step] of [[station.access,-1],[station.exit,1]]) {
+      if(!path?.length)continue;
+      let remaining=station.exit?.length?10:14;
+      for(let i=step===1?0:path.length-1;path[i+step] && remaining>0;i+=step) {
+        const b=path[i],a=path[i+step],span=Math.hypot(a.x-b.x,a.y-b.y);
+        if(!span)continue;
+        const t=Math.min(1,remaining/span),x=b.x+(a.x-b.x)*t,y=b.y+(a.y-b.y)*t,z=(b.z??0)+((a.z??0)-(b.z??0))*t;
+        extent.expandByPoint(V(x-roadHalf,y-roadHalf,z));extent.expandByPoint(V(x+roadHalf,y+roadHalf,z));
+        remaining-=span*t;
+      }
     }
     extent.getCenter(this.target);this.azimuth=bay.yaw+2.36;this.elevation=.62;
     const right=V(-Math.sin(this.azimuth),Math.cos(this.azimuth),0);

@@ -173,9 +173,8 @@ function waterPoint(parent,station,vehicle,sensors) {
   return {group,update,reset};
 }
 
-function accessRoad(parent,station,width,ground) {
-  const p=station.access??[];
-  if(p.length<2)return;
+function accessRoad(parent,p,name,width,ground) {
+  if(!p || p.length<2)return;
   const mat=finish(0xb3b09c,.02);
   // Join the outside corners of adjacent segments, avoiding overlapping coplanar rectangles around bends.
   const vertices=[],indices=[];
@@ -192,13 +191,15 @@ function accessRoad(parent,station,width,ground) {
     if(i) {const n=2*i;indices.push(n-2,n,n-1,n-1,n,n+1);}
   }
   const geom=new THREE.BufferGeometry();geom.setAttribute('position',new THREE.Float32BufferAttribute(vertices,3));geom.setIndex(indices);geom.computeVertexNormals();
-  mesh(parent,geom,mat).name='接入道路 · '+station.label;
+  mesh(parent,geom,mat).name=name;
 }
 
 export function buildServiceStations(scene,config,ground) {
   const views=new Map();
   for(const station of config.service?.stations??[]) {
-    accessRoad(scene,station,config.road?.width??6,ground);
+    const width=config.road?.width??6;
+    accessRoad(scene,station.access,'接入道路 · '+station.label,width,ground);
+    accessRoad(scene,station.exit,'出站道路 · '+station.label,width,ground);
     if(station.kind==='water')views.set(station.id,waterPoint(scene,station,config.vehicle,config.sensors));
     else if(station.kind==='battery' && config.vehicle.chargePort) {
       const port=stationSocket(config.vehicle,station.bay,config.docking);

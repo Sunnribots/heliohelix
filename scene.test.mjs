@@ -100,7 +100,8 @@ test('厂内低储量想定独立保留补给位及设定，常规厂内开始�
   assert.throws(()=>importScene({...ordinary,service}),/接入线/);
   assert.throws(()=>importScene({...ordinary,service:{stations:[{...station,bay:{...station.bay,yaw:0}}]}}),/接入线/);
   const backing={...station,entryReverse:true,bay:{...station.bay,yaw:station.bay.yaw+Math.PI}};
-  assert.deepEqual(importScene({...ordinary,service:{stations:[backing]}}).service.stations,[backing]);
+  for (const invalid of [backing,{...station,returnStationM:7},{...station,exit:[...station.exit].reverse()}])
+    assert.throws(()=>importScene({...ordinary,service:{stations:[invalid]}}),/出站线/);
 });
 
 test('同侧路段切片保留源路证据和镜点，补给坐标采用导入后的局部坐标',()=>{

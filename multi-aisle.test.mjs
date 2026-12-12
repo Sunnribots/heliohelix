@@ -29,24 +29,64 @@ test('补给自动确认和流量校验，转场不分配任务镜',()=>{
   assert.throws(()=>importScene(doc),/作业镜/);
 });
 
+test('暂停续行保留当前状态，分段停车需显式放行，终点不能越界',()=>{
+  const doc={geometry:{roads:[{id:'r',width_m:4,points:[{x:0,y:0},{x:24,y:0}]}],
+    mirrors:[{id:'a',x:5,y:5,stationM:5},{id:'b',x:19,y:5,stationM:19}]},
+    heliohelix:{continueAtM:12,finishAtExit:true,workSections:[{id:'w',fromM:0,kind:'wash',mirrorSide:'left'}]}};
+  for(const gate of [0,24,-1,'9'])assert.throws(()=>importScene(doc,{continueAtM:gate}),/分段停车/);
+  const scene=importScene(doc), trial=new CleaningTrial(scene,['navigation']);
+  assert.equal(trial.scene.mirrors.length,1);
+  const paused=trial.step(1,[]);
+  assert.deepEqual(trial.resume(),paused);
+  const stop=trial.step(10,[]);
+  assert.ok(stop.done && stop.canContinue && Math.abs(stop.meters-12)<.03);
+  assert.deepEqual(trial.resume().pose,stop.pose);
+  assert.equal(trial.scene.mirrors.length,2);
+  const end=trial.step(10,[]);
+  assert.ok(end.done && !end.canContinue && Math.abs(end.meters-24)<.03);
+  assert.deepEqual(trial.resume(),end);
+});
+
 // Site coordinates remain on the protected ECS and never enter Git.
 test('50 MW 连续两道、恢复断点、收臂换环，驶到出口', {skip:!process.env.HELIO_MULTI_FIELD},()=>{
   const doc=JSON.parse(readFileSync(process.env.HELIO_MULTI_FIELD));
   const scene=importScene(doc),planner=new RoutePlanner(scene),engine=new Engine(scene);
   const {stations}=scene.service;
   assert.equal(stations.filter(s=>s.kind==='battery').length,1);
+  assert.equal(stations.filter(s=>s.kind==='water').length,3);
   assert.ok(planner.aisle(0,planner.end).every(p=>planner.clear(p)));
-  for(const s of stations)assert.ok(planner.spur(s).every(p=>planner.clear(p)));
+  const check={pose:planner.road(29),meters:29};
+  const charger=stations.find(s=>s.kind==='battery');
+  for(const st of stations) {
+    assert.ok(planner.spur(st)?.every(p=>planner.clear(p)),st.label+'进站');
+    assert.ok(planner.exit(st)?.every(p=>planner.clear(p)),st.label+'出站');
+    const plan=planner.plan(check,st);
+    assert.ok(plan && plan.home.distance>0,st.label+'往返');
+    assert.equal(planner.plan(check,{...st,exit:undefined}),null);
+    if(st.id.startsWith('planned-water-')) {
+      const link=planner.plan(check,st,charger);
+      assert.ok(link && link.distance<plan.distance,'充电后直行转补水');
+    }
+  }
   const trial=new CleaningTrial(scene,INTERACTIONS.map(i=>i.id),{observer:engine.observer});
   let s=trial.snapshot(),checkpoint,detourM=0,backs=0,ticks=0;
-  const stages=new Set(),sections=new Set();
-  for(;ticks<55000&&!s.done;ticks++) {
+  const stages=new Set(),sections=new Set(),stops=new Set();
+  const reverse={wash:0,service:0};
+  for(;ticks<80000&&!s.done;ticks++) {
     const prev=s;
     const {x,y}=s.pose;
     s=trial.step(.1,engine.near(x,y).values());
     const state=s.service,dist=Math.hypot(s.pose.x-x,s.pose.y-y);
     assert.ok(dist<=.2,'出现车辆位姿跳变');
-    assert.notEqual(state.phase,'blocked');
+    assert.notEqual(state.phase,'blocked',state.reason);
+    const projection=(s.pose.x-x)*Math.cos(prev.pose.yaw)+(s.pose.y-y)*Math.sin(prev.pose.yaw);
+    if(projection< -1e-7) {
+      reverse[state.phase==='work'?'wash':'service']-=projection;
+      backs++;
+    }
+    if(state.stationId)stops.add(state.stationId);
+    if(state.phase==='work'&&prev.service.phase==='work')assert.ok(s.meters>=prev.meters-1e-7);
+    if(dist>.001)assert.ok(Math.cos(s.pose.yaw-prev.pose.yaw)>.99,'车头方向跳变');
     if(state.phase!=='work') {
       checkpoint??=prev;
       stages.add(state.phase);
@@ -58,22 +98,57 @@ test('50 MW 连续两道、恢复断点、收臂换环，驶到出口', {skip:!p
     } else if(checkpoint) {
       assert.ok(Math.hypot(s.pose.x-checkpoint.pose.x,s.pose.y-checkpoint.pose.y)<.001);
       assert.equal(s.meters,checkpoint.meters);
+      assert.equal(s.cleanedAreaM2,checkpoint.cleanedAreaM2);
+      assert.deepEqual(s.completedIds,checkpoint.completedIds);
+      assert.ok(Math.cos(s.pose.yaw-checkpoint.pose.yaw)>.999999);
       detourM+=state.odometerM-checkpoint.service.odometerM;
       checkpoint=null;
     } else {
       sections.add(s.workSection);
       if(s.workSection==='south-crossing')assert.equal(s.armMode,'stowed');
-      if(s.phase.includes('收臂后退')){assert.equal(s.armMode,'stowed');backs++;}
     }
   }
-  assert.ok(s.done && Math.abs(s.meters-routeLength(scene.route))<.05);
+  assert.ok(s.done && Math.abs(s.meters-scene.road.continueAtM)<.05);
   assert.deepEqual([...sections],scene.road.workSections.map(w=>w.id));
   assert.equal(s.service.completedStops,2);
   for(const phase of ['charging','centering','inserting','filling','lifting','parking','returning'])assert.ok(stages.has(phase),phase);
-  assert.equal(s.completedIds.length,scene.mirrors.length);
+  assert.equal(s.completedIds.length,doc.scene_slice.mirrorsInSlice);
   assert.equal(new Set(s.completedIds).size,16);
   assert.equal(s.missed.length,0);
-  assert.ok(backs>0);
-  console.log({ticks,routeM:s.meters,totalM:s.service.odometerM,detourM,mirrors:s.completedIds.length,
+  assert.equal(backs,0,JSON.stringify(reverse));
+  assert.deepEqual([...stops],[charger.id,'planned-water-1']);
+  console.log({ticks,reverse,routeM:s.meters,totalM:s.service.odometerM,detourM,mirrors:s.completedIds.length,
     area:s.cleanedAreaM2,fillL:s.service.waterAddedL,chargingS:s.service.chargeSeconds,fillS:s.service.fillSeconds});
+  assert.ok(s.canContinue);
+  const stop=s;
+  s=trial.resume();
+  assert.equal(s.done,false);
+  for(const key of ['pose','meters','completedIds','cleanedAreaM2','service','counts'])assert.deepEqual(s[key],stop[key],key);
+  for(let i=0;i<9000&&!s.done;i++) {
+    const {x,y,yaw}=s.pose,meters=s.meters;
+    s=trial.step(.1,engine.near(x,y).values());
+    assert.ok(s.meters>=meters-1e-7);
+    assert.ok((s.pose.x-x)*Math.cos(yaw)+(s.pose.y-y)*Math.sin(yaw)>=-1e-7);
+    assert.ok(Math.hypot(s.pose.x-x,s.pose.y-y)<.2);
+  }
+  console.log({resumed:s.meters,completed:s.completedIds.length,missed:s.missed.map(m=>m.reason),area:s.cleanedAreaM2});
+  assert.ok(s.done && Math.abs(s.meters-routeLength(scene.route))<.05);
+  assert.ok(s.meters>stop.meters && !s.canContinue);
+  assert.equal(s.completedIds.length,scene.mirrors.length);
+  assert.equal(s.missed.length,0);
+  assert.deepEqual(trial.resume(),s);
+  // Remove the proposed western connection. Keep the same initial stocks,
+  // mirror assignments and inlet positions. No implicit reverse-path fallback.
+  const closed={...scene,service:{...scene.service,stations:stations.map(({exit,returnStationM,...rest})=>rest)}};
+  const engine2=new Engine(closed);
+  const blocked=new CleaningTrial(closed,INTERACTIONS.map(i=>i.id),{observer:engine2.observer});
+  let state=blocked.snapshot();
+  for(let i=0;i<2000&&state.service.phase!=='blocked';i++)
+    state=blocked.step(.1,engine2.near(state.pose.x,state.pose.y).values());
+  assert.equal(state.service.phase,'blocked');
+  assert.equal(state.completedIds.length,2);
+  const retry=blocked.resume();
+  assert.deepEqual(retry.pose,state.pose);
+  assert.equal(retry.service.phase,'blocked');
+  console.log({withoutReturnM:state.service.odometerM,withoutReturnCompleted:state.completedIds.length});
 });
