@@ -54,4 +54,5 @@
 }
 
 #fieldMap .map-fix::before {width:6px;height:6px;border:1.5px solid #137150;border-radius:50%}
+#fieldMap .map-gps::before {width:7px;height:7px;border:0;border-radius:50%;background:#b51466}
 #fieldMap .map-spur::before {border-top:2px dashed #885788}

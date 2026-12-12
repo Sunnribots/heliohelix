@@ -15,6 +15,11 @@ ROOT = Path('/opt/heliohelix')
 NGINX = Path('/etc/nginx/conf.d/mfososs.conf')
 INC = Path('/etc/nginx/heliohelix.inc')
 FILES = ('index.html', 'signin.html', *MODEL_ASSETS)
+PRIVATE_SITES = {
+    'delingha.json': 'project-01-site-3',
+    'delingha-aisle.json': 'project-01-site-3',
+    'delingha-50mw.json': 'project-01-site-1',
+}
 
 
 def replace(path, contents):
@@ -37,27 +42,51 @@ def point(path, target):
         temp.unlink(missing_ok=True)
 
 
-def publish(source, private, revision, aisle=None):
+def validate_dataset(name, doc):
+    # The destination determines the access gate. Never trust a supplied filename
+    # or the top-level site alone when packaging project-wide DT exports.
+    site = PRIVATE_SITES[name]
+    if doc.get('project', {}).get('id') != 'project-01' or doc.get('site_id') != site:
+        raise ValueError('Dataset outside configured project access gate: ' + name)
+    geometry = doc.get('geometry', {})
+    roads, mirrors = geometry.get('roads', []), geometry.get('mirrors', [])
+    if any(row.get('site_id') != site for row in [*roads, *mirrors]):
+        raise ValueError('Road or mirror outside the selected site: ' + name)
+    fields = doc.get('heliohelix', {})
+    context = fields.get('fieldContext', {})
+    service = fields.get('service', {})
+    stations = service.get('stations', [])
+    tower = context.get('tower')
+    # Older local-coordinate context records omit site attributes.
+    for row in [*context.get('roads', []), *service.get('obstacleMirrors', []), tower or {}]:
+        if row.get('site_id', site) != site or row.get('siteId', site) != site:
+            raise ValueError('Field context outside the selected site: ' + name)
+    road_id = fields.get('roadId')
+    if any(s.get('siteId') != site or s.get('roadId') != road_id for s in stations):
+        raise ValueError('Station outside the selected site or aisle: ' + name)
+    if name == 'delingha.json':
+        return
+    if (doc.get('scene_slice', {}).get('kind') != 'reviewed-single-aisle'
+            or not road_id or len(roads) != 1 or roads[0].get('id') != road_id or not mirrors):
+        raise ValueError('Expected one reviewed aisle and its mirrors: ' + name)
+    if (not fields.get('cleaningPose') or not tower
+            or not any(r.get('id') == road_id for r in context.get('roads', []))):
+        raise ValueError('Expected field context and cleaning pose for the reviewed aisle: ' + name)
+    if name == 'delingha-aisle.json' and not {'water', 'battery'}.issubset({s.get('kind') for s in stations}):
+        raise ValueError('Expected planned water and charge stops for the 10 MW aisle')
+
+
+def publish(source, private, revision, aisle=None, field50=None):
     if not re.fullmatch(r'[0-9a-f]{12,40}', revision):
         raise ValueError('Invalid Git revision')
-    aisle = aisle or private.with_name('delingha-aisle.json')
-    private_files = {'delingha.json': private, 'delingha-aisle.json': aisle}
-    for path in private_files.values():
-        doc = json.loads(path.read_text())
-        if doc.get('project', {}).get('id') != 'project-01' or doc.get('site_id') != 'project-01-site-3':
-            raise ValueError('Dataset outside configured project access gate: ' + path.name)
-        if path == aisle:
-            geometry = doc.get('geometry', {})
-            stations = doc.get('heliohelix', {}).get('service', {}).get('stations', [])
-            fields = doc.get('heliohelix', {})
-            context = fields.get('fieldContext', {})
-            if (not fields.get('cleaningPose') or not context.get('tower')
-                    or not any(r.get('id') == fields.get('roadId') for r in context.get('roads', []))):
-                raise ValueError('Expected field context and cleaning pose for the reviewed aisle')
-            if (doc.get('scene_slice', {}).get('kind') != 'reviewed-single-aisle'
-                    or len(geometry.get('roads', [])) != 1 or not geometry.get('mirrors')
-                    or not {'water', 'battery'}.issubset({s.get('kind') for s in stations})):
-                raise ValueError('Expected one reviewed aisle, its mirrors and planned water and charge stops')
+    private_files = {
+        'delingha.json': private,
+        'delingha-aisle.json': aisle or private.with_name('delingha-aisle.json'),
+        'delingha-50mw.json': field50 or private.with_name('delingha-50mw.json'),
+    }
+    datasets = {name: path.read_bytes() for name, path in private_files.items()}
+    for name, data in datasets.items():
+        validate_dataset(name, json.loads(data))
     includes = NGINX.read_bytes()
     inserted = b' include /etc/nginx/heliohelix.inc;\n'
     marker = b' server_name 8.141.17.78;\n'
@@ -82,8 +111,8 @@ def publish(source, private, revision, aisle=None):
                 shutil.copyfile(source/name, target)
                 target.chmod(0o644)
             (pkg/'private').mkdir()
-            for name, path in private_files.items():
-                shutil.copyfile(path, pkg/'private'/name)
+            for name, data in datasets.items():
+                (pkg/'private'/name).write_bytes(data)
             (pkg/'REVISION').write_text(revision+'\n')
             os.rename(pkg, release)
             created = True
@@ -117,8 +146,9 @@ if __name__ == '__main__':
     parser.add_argument('private_dataset', type=Path)
     parser.add_argument('revision')
     parser.add_argument('--aisle',type=Path,help='Private field aisle export; defaults to delingha-aisle.json beside the frozen segment')
+    parser.add_argument('--field50',type=Path,help='Private 50 MW aisle export; defaults to delingha-50mw.json beside the frozen segment')
     args = parser.parse_args()
     ROOT.mkdir(exist_ok=True)
     with (ROOT/'deploy.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        publish(args.source, args.private_dataset, args.revision, args.aisle)
+        publish(args.source, args.private_dataset, args.revision, args.aisle, args.field50)

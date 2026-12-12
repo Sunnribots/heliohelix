@@ -10,7 +10,7 @@ function path(points) {
 
 // Keep the source XY plane (east, north) for every road. Build each stroke
 // once so a vehicle update only moves the map underneath the cursor.
-function network(roads,route,roadId,tower) {
+function network(roads,route,roadId,tower,samples) {
   const layers=[new Path2D(),new Path2D(),new Path2D(),new Path2D()];
   const rings=new Map();
   const bounds={left:Infinity,right:-Infinity,top:-Infinity,bottom:Infinity};
@@ -22,6 +22,7 @@ function network(roads,route,roadId,tower) {
   }
   if(tower)include(tower);
   for(const p of route)include(p);
+  for(const p of samples)include(p);
   for(const road of roads) {
     for(const p of road.points)include(p);
     const layer=(road.kind==='main'?2:0)+(road.planned?0:1);
@@ -132,11 +133,37 @@ function mirrors(ctx,items,project,scale) {
   }
 }
 
+// Independent pixel-sized dots in the same local frame as the DT line.
+// Leave gaps unconnected, even when samples are far apart.
+function gpsDots(ctx,samples,project,w,h,scale,reserved) {
+  const radius=Math.max(1.7,Math.min(3,scale*1.3));
+  ctx.fillStyle='#b51466';
+  ctx.lineWidth=1;
+  ctx.strokeStyle='#fff';
+  const occupied=new Set();
+  for(const sample of samples) {
+    const {x,y}=project(sample);
+    if(x<-4 || y<-4 || x>w+4 || y>h+4)continue;
+    ctx.beginPath();
+    ctx.arc(x,y,radius,0,Math.PI*2);
+    ctx.fill();
+    ctx.stroke();
+    // Keep ring labels off the GPS dots without scanning every sample
+    // for every label candidate on high-frequency recordings.
+    const cell=Math.floor(x/10)+','+Math.floor(y/10);
+    if(!occupied.has(cell)) {
+      occupied.add(cell);
+      reserved.push({x,y,width:20,height:15});
+    }
+  }
+}
+
 export class FieldMap {
   constructor(parent,config) {
     if(!config.fieldContext)return;
-    const {roads,tower,radiusM}=config.fieldContext;
+    const {roads,tower,radiusM,gps}=config.fieldContext;
     this.tower=tower;
+    this.samples=gps?.points??[];
     this.fixes=config.fieldContext.sourcePoints??[];
     this.continuation=new Path2D();
     for(const road of roads) {
@@ -146,7 +173,7 @@ export class FieldMap {
     this.spurs=new Path2D();
     for(const station of config.service?.stations??[])this.spurs.addPath(path(station.access));
     this.ringId=roads.find(r=>r.id===config.road.id)?.ringId??config.road.ringId;
-    this.network=network(roads,config.route,config.road.id,tower);
+    this.network=network(roads,config.route,config.road.id,tower,this.samples);
     const panel=this.panel=document.createElement('section');
     panel.id='fieldMap';
     panel.setAttribute('aria-label','镜场路网');
@@ -157,12 +184,20 @@ export class FieldMap {
       <button type="button" id="fieldMapToggle" aria-controls="fieldMapCanvas">收起</button>
     </header>
     <canvas id="fieldMapCanvas" role="img" aria-label="北向上。镜道旁标注环号，箭头指示车头，蓝色短线表示作业镜和正面朝向。"></canvas>
-    <footer><span class="map-active map-detail">清洗插值线</span><span class="map-fix map-detail">DT 原始点</span><span class="map-spur map-detail">规划补给线</span><span>主干道</span><span class="map-planned">推算路段</span>
+    <footer>${gps?'<span class="map-active">DT 设计中心线</span><span class="map-gps">实车 GPS</span>':
+      '<span class="map-active map-detail">清洗插值线</span><span class="map-fix map-detail">DT 原始点</span>'}
+      ${config.service?.stations.length?'<span class="map-spur map-detail">规划补给线</span>':''}
+      <span>主干道</span><span class="map-planned">推算路段</span>
       <span class="map-mirror map-detail">作业镜</span><output></output></footer>`;
     parent.append(panel);
     const heading=panel.querySelector('strong');
     heading.textContent=this.ringId?'第 '+this.ringId+' 环':'周边路网';
     this.canvas=panel.querySelector('canvas');
+    if(gps) {
+      const details=gps.date+' 实车 GPS · '+this.samples.length+' 个采样点';
+      panel.querySelector('.map-gps').title=details;
+      this.canvas.setAttribute('aria-label',this.canvas.getAttribute('aria-label')+'绿色线为 DT 设计中心线，紫红实点为'+details+'。');
+    }
     this.readout=panel.querySelector('output');
     this.readout.title=tower?.evidence==='image_interpreted'?'塔位由本场影像判读':tower?.label??'';
     const range=this.range=panel.querySelector('select');
@@ -220,7 +255,9 @@ export class FieldMap {
     stroke(ctx,this.spurs,'#885788',2/scale,dash);
     stroke(ctx,layers[4],primary,3.2/scale);
     ctx.restore();
-    for(const fix of this.fixes) {
+    // The design vertices lie on the green line. Suppress their white
+    // circles when measured points are available at the same scale.
+    if(!this.samples.length)for(const fix of this.fixes) {
       const p=project(fix);
       ctx.beginPath();
       ctx.arc(p.x,p.y,3.4,0,Math.PI*2);
@@ -232,6 +269,7 @@ export class FieldMap {
     ctx.textAlign='center';ctx.textBaseline='middle';
     const car=project(this.pose);
     const reserved=[{...car,width:23,height:16},{x:14,y:14,width:20,height:20},{x:34,y:h-10,width:46,height:18}];
+    if(this.samples.length)gpsDots(ctx,this.samples,project,w,h,scale,reserved);
     if(this.tower) {
       reserved.push(towerPin(ctx,project(this.tower),car,w,h));
       const distance=Math.round(Math.hypot(this.tower.x-this.pose.x,this.tower.y-this.pose.y));

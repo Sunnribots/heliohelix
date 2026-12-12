@@ -2,6 +2,7 @@
 import {DEFAULT_COUNTERWEIGHT} from './arm-geometry.mjs';
 import {shelterEnvelope} from './docking.mjs';
 import {routeLength} from './scene.mjs';
+import {towerOffset} from './ring-geometry.mjs';
 import {vehicleMassProperties} from './truck.mjs';
 
 const byId = id => document.getElementById(id);
@@ -9,12 +10,20 @@ const metres = n => Number.isFinite(n) ? n.toFixed(2)+' m' : '—';
 const degrees = n => Number.isFinite(n) ? (n*180/Math.PI).toFixed(1)+'°' : '—';
 const coordinates = p => p && Number.isFinite(p.x) ? [p.x,p.y,p.z??0].map(v=>v.toFixed(2)).join(', ')+' m' : '—';
 const dimensions = p => [p.length,p.width,p.height].map(n=>n.toFixed(2)).join(' × ')+' m';
-function mirrorSectionRows(mirror,road) {
+const facingLabels={mixed:'作业镜朝路，周边镜朝塔',road:'按各自镜道朝路',tower:'全部朝塔'};
+const facingSources={road:'镜道切向与作业侧',tower:'镜心指向集热塔',override:'逐镜指定方位',original:'沿用原方位'};
+function meanTowerOffset(mirrors,tower) {
+  const angles=mirrors.map(m=>towerOffset(m,tower)).filter(Number.isFinite);
+  return angles.length?degrees(angles.reduce((a,b)=>a+b,0)/angles.length):'—';
+}
+function mirrorSectionRows(mirror,road,tower) {
   const sections=Array.isArray(road?.workSections)?road.workSections:[];
   const section=sections.find(row=>row?.id===mirror.workSection);
   const id=section?.id??mirror.workSection;
   const side=section?.mirrorSide??mirror.mirrorSide;
   const rows=[];
+  if(mirror.facingSource)rows.push(['朝向依据',facingSources[mirror.facingSource]]);
+  if(tower)rows.push(['相对塔偏角',degrees(towerOffset(mirror,tower))]);
   if(typeof id==='string' && id)rows.push(['所属作业段',id]);
   if(side==='right'||side==='left')rows.push(['作业侧（沿行车方向）',side==='right'?'右侧':'左侧']);
   if(Number.isFinite(mirror.stationM))rows.push(['作业里程',metres(mirror.stationM)]);
@@ -24,7 +33,7 @@ function mirrorSectionRows(mirror,road) {
     rows.push(['清洗通道',(ringId?'第 '+ringId+' 环':'镜道')+(planned?'（推算）':'')],
       ['镜心至中心线',metres(distance)],['镜面与道路夹角',degrees(error)],
       ['正面方向',Math.cos(mirror.azimuth-yaw+(mirror.alignment.side==='left'?1:-1)*Math.PI/2)>0?'朝向通道':'背向通道']);
-  } else if(mirror.radialEstimate)rows.push(['朝向依据','未匹配镜道，按塔位径向估计']);
+  }
   return rows;
 }
 
@@ -129,6 +138,7 @@ export class SceneTree {
     this.config=config;
     this.taskMirrorIds=new Set(config.mirrors.map(m=>m.id));
     const tree=byId('componentTree'), v=config.vehicle;
+    const gps=config.fieldContext?.gps,design=config.road?.evidence==='design_per_mirror';
     const environment=this.group(tree,'镜场环境',true).branches;
     this.node(environment,'field','注册场域');
     this.node(environment,'route',config.road?.previewOnly?'规划通道':'作业通道',()=>[
@@ -138,17 +148,26 @@ export class SceneTree {
         ['周边镜位',(config.service?.obstacleMirrors?.length??0)+' 面，未分配清洗任务']
       ]:[]),
       ...(config.fieldContext?.sourcePoints?[
-        ['数据来源','SOSSIM · DT V'+config.provenance.geometryRevision],
-        ['通道依据',config.road.editorLink&&config.road.evidence==='operator_confirmed'?'人工编辑并复核的环道段':config.road.evidence],
+        ['数据来源',config.provenance.geometryRevision==null?'SOSSIM · DT':'SOSSIM · DT V'+config.provenance.geometryRevision],
+        ...(config.road.ringId?[['环道编号','第 '+config.road.ringId+' 环']]:[]),
+        ['通道依据',design?'DT 按镜位设计的中心线':
+          config.road.editorLink&&config.road.evidence==='operator_confirmed'?'人工编辑并复核的环道段':config.road.evidence],
+        ...(gps?[
+          ['原 DT 路段里程',metres(gps.fromM)+' 至 '+metres(gps.toM)],
+          ['实车 GPS',gps.date+' · '+gps.points.length+' 点'],
+          ['横向偏差中位数',metres(gps.medianOffsetM)],
+          ['最大横向偏差',metres(gps.maxOffsetM)],
+          ['对照方式','紫红点为实车定位，偏差按点至原 DT 中心线的距离计算']
+        ]:[]),
         ['原始路径',config.fieldContext.sourcePoints.length+' 点 · '+metres(config.fieldContext.sourceLengthM)],
-        ['推演路径',(config.fieldContext.interpolated?'复核点间曲线插值 · ':'')+metres(routeLength(config.route))],
+        ['推演路径',(config.fieldContext.interpolated?'复核点间曲线插值 · ':design?'DT 设计中心线 · ':'')+metres(routeLength(config.route))],
         ...(config.provenance.slice?.connections?[
           ['起点接续',config.provenance.slice.connections.start],
           ['终点接续',config.provenance.slice.connections.end],
-          ['行驶依据','DT 人工补接线，缺少实车轨迹']
+          ...(!gps?[['行驶依据','DT 人工补接线，缺少实车轨迹']]:[])
         ]:[]),
-        ['补给支路','仿真规划，未现场核验'],
-        ['快照编号',config.provenance.snapshotId]
+        ...(config.service?.stations.length?[['补给支路','仿真规划，未现场核验']]:[]),
+        ...(config.provenance.snapshotId?[['快照编号',config.provenance.snapshotId]]:[])
       ]:[]),
       ['路段',config.road?.key||config.road?.id||'—'],
       ['路面',({unpaved:'未铺装',asphalt:'柏油',paved:'硬化'})[config.road?.surface]??(config.road?.surface||'未标注')],
@@ -158,12 +177,16 @@ export class SceneTree {
       const {roads,tower}=config.fieldContext;
       this.node(environment,'network','周边路网与集热塔',()=>[
         ['当前环道',config.road.ringId?'第 '+config.road.ringId+' 环':'—'],
+        ...(config.cleaningPose?[['朝向策略',facingLabels[config.cleaningPose.facing]]]:[]),
         ['切片路段',roads.length+' 段，含 '+roads.filter(r=>r.planned).length+' 段推算线'],
-        ['线型','实线为复核或影像线，虚线为推算线'],
+        ['线型',design?'绿色为 DT 设计中心线，虚线为推算线':'实线为复核或影像线，虚线为推算线'],
+        ...(gps?[['实车 GPS',gps.date+' · '+gps.points.length+' 个紫红实点']]:[]),
         ['主干道','橙色 · '+roads.filter(r=>r.kind==='main').length+' 段'],
         ...(tower?[
           ['集热塔坐标',coordinates(tower)],
           ['塔位依据',tower.evidence==='image_interpreted'?'本场影像判读':tower.evidence],
+          ['作业镜平均对塔偏角',meanTowerOffset(config.mirrors,tower)],
+          ['周边镜平均对塔偏角',meanTowerOffset(config.service?.obstacleMirrors??[],tower)],
           ['当前距塔',()=>metres(Math.hypot(tower.x-this.telemetry.pose.x,tower.y-this.telemetry.pose.y))]
         ]:[])
       ]);
@@ -281,7 +304,7 @@ export class SceneTree {
           ['本趟用途',this.taskMirrorIds.has(m.id)?'作业镜面':'周边感知与避障'],
           ['长 × 高',m.width.toFixed(2)+' × '+m.height.toFixed(2)+' m'],['镜心坐标',coordinates(m)],
           ['方位 / 倾角',degrees(m.azimuth)+' / '+degrees(m.tilt)],
-          ...mirrorSectionRows(m,this.config.road)
+          ...mirrorSectionRows(m,this.config.road,this.config.fieldContext?.tower)
         ]);
       }
       this.activeMirrors=mirrors;

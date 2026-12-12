@@ -10,10 +10,19 @@
   <div class="heading"><h1>镜道几何试验台</h1><p id="source">选择场景和交互后，加载清洗车辆。</p></div>
   <div id="message" class="message" role="status" hidden></div>
   <section id="setupControls" aria-label="场景配置">
-    <div class="sources"><label for="scene">试验场景</label><select id="scene"><option value="factory">厂内试验镜道 · 大镜</option><option value="factory-small">厂内试验镜道 · 小镜</option><option value="factory-service">厂内补给演练 · 缺水与低电</option><option value="factory-side-change">厂内非铺装试验道 · 分段换侧（大镜）</option></select><label class="filebutton">导入场景<input id="file" type="file" accept=".json,application/json"></label><a id="fieldEntry" hidden href="https://8.141.17.78/heliohelix/?scene=delingha-aisle" target="_blank" rel="noopener">德令哈第 39 环（厂内登录）↗</a></div>
+    <div class="sources"><label for="scene">试验场景</label><select id="scene"><option value="factory">厂内试验镜道 · 大镜</option><option value="factory-small">厂内试验镜道 · 小镜</option><option value="factory-service">厂内补给演练 · 缺水与低电</option><option value="factory-side-change">厂内非铺装试验道 · 分段换侧（大镜）</option></select><label class="filebutton">导入场景<input id="file" type="file" accept=".json,application/json"></label><a id="fieldEntry" hidden href="https://8.141.17.78/heliohelix/?scene=delingha-50mw" target="_blank" rel="noopener">德令哈 50 MW 镜道（厂内登录）↗</a></div>
     <details id="vehicleSetup" class="setup" open>
       <summary>车辆与交互配置 <span id="setupSummary"></span></summary>
       <div class="setup-body"><p id="mirrorFit"></p>
+        <div id="facingRow" hidden>
+          <label for="mirrorFacing">镜面朝向</label>
+          <select id="mirrorFacing" aria-describedby="facingNote">
+            <option value="mixed">混合 · 作业镜朝路，周边镜朝塔</option>
+            <option value="tower">全部朝向集热塔</option>
+            <option value="road">按各自镜道朝路</option>
+          </select>
+          <p id="facingNote" role="status"></p>
+        </div>
         <fieldset><legend>参与每步推演的交互</legend><div id="interactionOptions"></div></fieldset>
         <div class="setup-actions"><button id="loadVehicle" class="primary" disabled>加载车辆配置</button><span id="setupNote">正在读取仿真内核…</span></div>
       </div>

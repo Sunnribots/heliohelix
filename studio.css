@@ -55,6 +55,11 @@ main {max-width: 1850px; margin: auto; padding: 16px clamp(12px,2.15vw,38px) 24p
 .setup summary {padding: 13px 18px; font-size: 15px; font-weight: 650}
 .setup summary span {margin-left: 8px; color: var(--muted); font-size: 12px; font-weight: 400}
 .setup-body {padding: 0 18px 18px}
+#scene,#mirrorFacing {max-width:100%}
+#facingRow {display:flex; align-items:center; flex-wrap:wrap; gap:7px 12px; margin-top:12px}
+#facingRow label {font-size:13px; font-weight:600}
+#facingNote {flex:1 1 320px}
+#facingNote[data-blocked="true"] {color:#864818}
 .setup fieldset {margin: 14px 0; border: 0; padding: 0}
 .setup legend {font-size: 13px; font-weight: 600; padding: 0; margin-bottom: 7px}
 #interactionOptions {display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 6px}

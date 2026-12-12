@@ -328,7 +328,20 @@ function checkedContext(input) {
   if(tower!=null&&(!validPoint(tower)||!safeWorldPoint(tower)))throw Error('集热塔坐标无效');
   const radiusM=input.radiusM??150;
   if(!Number.isFinite(radiusM)||radiusM<1||radiusM>2000)throw Error('周边地图范围无效');
-  return {roads,tower:tower??null,radiusM};
+  const context={roads,tower:tower??null,radiusM};
+  if(input.gps!=null) {
+    const {date,points,medianOffsetM,maxOffsetM,fromM,toM}=input.gps;
+    if(typeof date!=='string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(Date.parse(date)) ||
+      new Date(date).toISOString().slice(0,10)!==date)throw Error('实车 GPS 日期需为有效的 YYYY-MM-DD');
+    if(!Array.isArray(points)||!points.length||points.length>100000 ||
+      !points.every(p=>validPoint(p)&&safeWorldPoint(p)))throw Error('实车 GPS 点需提供有效的本地米制坐标');
+    if(![medianOffsetM,maxOffsetM,fromM,toM].every(v=>Number.isFinite(v)&&v>=0) ||
+      medianOffsetM>maxOffsetM || fromM===toM)throw Error('实车 GPS 横向偏差或原 DT 路段里程范围无效');
+    // GPS evidence is an independent set of samples. Never append to or
+    // interpolate the driving route, and never bridge missing measurements.
+    context.gps={date,points:points.map(({x,y})=>({x,y})),medianOffsetM,maxOffsetM,fromM,toM};
+  }
+  return context;
 }
 
 function validateWorkSections(workSections,route) {
@@ -477,7 +490,12 @@ export function importScene(doc, options = {}) {
   const original = checkedRoute(road.points, false);
   const origin = {x: original[0].x, y: original[0].y};
   const fixes=checkedRoute(original.map(p=>({...p,x:p.x-origin.x,y:p.y-origin.y})));
-  const pose=config.cleaningPose;
+  const pose=config.cleaningPose && {...config.cleaningPose};
+  if(pose) {
+    if(pose.facing===undefined)pose.facing=fieldContext?.tower?'mixed':'road';
+    if(!['mixed','tower','road'].includes(pose.facing))throw Error('镜面朝向策略需为 mixed、tower 或 road');
+    if(pose.facing!=='road' && !fieldContext?.tower)throw Error('此镜面朝向策略需要集热塔坐标，请配置 fieldContext.tower 或选择按镜道朝向');
+  }
   const route=pose?.interpolateRing && road.role==='circumferential'?interpolateRing(fixes):fixes;
   const active=fieldContext?.roads.find(r=>r.id===road.id);
   if(active) {
@@ -502,7 +520,7 @@ export function importScene(doc, options = {}) {
   const supply=serviceOptions(service,route,mirrors);
   if(pose) {
     if(!active||!Number.isFinite(pose.tilt)||pose.tilt<=0||pose.tilt>Math.PI/2)throw Error('清洗姿态需提供作业环道与有效倾角');
-    const aligned=alignFieldMirrors(mirrors,supply.service?.obstacleMirrors??[],fieldContext,active,pose.tilt,config.mirrorOverrides);
+    const aligned=alignFieldMirrors(mirrors,supply.service?.obstacleMirrors??[],fieldContext,active,pose.tilt,config.mirrorOverrides,pose.facing);
     mirrors=aligned.tasks;
     if(supply.service?.obstacleMirrors)supply.service.obstacleMirrors=aligned.obstacles;
   }
@@ -515,6 +533,7 @@ export function importScene(doc, options = {}) {
     ...actorOptions(config.actors),
     ...interactionOptions(config.interactions ?? snapshot.interactions ?? vehicle.interactions),...(config.terrain ? {terrain:checkedTerrain(config.terrain)} : {}),
     vehicle, docking:dockingFor(vehicle,config.docking), sensors, route, mirrors,...supply,...(fieldContext?{fieldContext}:{}),
+    ...(pose?{cleaningPose:pose}:{}),
     road: {id: road.id, key: road.key, width: road.width_m, oneWay: road.one_way === true, role: road.role,
       siteId: field, editorLink:road.editor_link===true, ...(road.ring_id!=null?{ringId:String(road.ring_id)}:{}), surface: road.surface, evidence: road.evidence ?? null, from: road.from, to: road.to,
       ...(preview?{previewOnly:true}:{}),...(section?{workSections:[section]}:{})},

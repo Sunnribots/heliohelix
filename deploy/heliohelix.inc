@@ -18,6 +18,15 @@ location = /heliohelix/delingha-aisle.json {
     add_header X-Content-Type-Options nosniff always;
 }
 
+location = /heliohelix/delingha-50mw.json {
+    auth_request /_heliohelix_field50_access;
+    alias /opt/heliohelix/current/private/delingha-50mw.json;
+    default_type application/json;
+    add_header X-HelioHelix-Version "@REVISION@" always;
+    add_header Cache-Control "private, no-store" always;
+    add_header X-Content-Type-Options nosniff always;
+}
+
 location ^~ /heliohelix/ {
     auth_request /_heliohelix_workspace_session;
     error_page 401 =401 /_heliohelix_signin;
@@ -52,6 +61,16 @@ location = /_heliohelix_workspace_session {
 location = /_heliohelix_field_access {
     internal;
     proxy_pass http://127.0.0.1:3122/field-editor/api/project-roads?project_id=project-01&site=project-01-site-3;
+    proxy_method GET;
+    proxy_pass_request_body off;
+    proxy_set_header Content-Length "";
+    proxy_set_header Host 127.0.0.1:3122;
+    proxy_set_header Cookie $http_cookie;
+    proxy_read_timeout 185s;
+}
+location = /_heliohelix_field50_access {
+    internal;
+    proxy_pass http://127.0.0.1:3122/field-editor/api/project-roads?project_id=project-01&site=project-01-site-1;
     proxy_method GET;
     proxy_pass_request_body off;
     proxy_set_header Content-Length "";

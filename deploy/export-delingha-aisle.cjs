@@ -69,7 +69,7 @@ function segmentGap(a,b) {
     projection(b.a,a).distanceM,projection(b.b,a).distanceM);
 }
 
-function siteTower(snapshot,origin) {
+function siteTower(snapshot,origin,siteId='project-01-site-3') {
   const reference=snapshot.field_references?.find(r=>r.site_id===siteId&&point(r.tower));
   if(!reference)return null;
   const {frame,tower}=reference,anchor=snapshot.anchor;
@@ -84,7 +84,7 @@ function siteTower(snapshot,origin) {
   return {...localPoint(converted,origin),evidence:tower.evidence??'unknown',label:tower.label??'本场集热塔'};
 }
 
-function fieldRoads(snapshot,origin,workLegs) {
+function fieldRoads(snapshot,origin,workLegs,siteId='project-01-site-3',maxGap=200) {
   const all=snapshot.geometry.roads.flatMap(road=>{
     if(road.site_id!==siteId||road.enabled===false||!Array.isArray(road.points)||!road.points.every(point))return [];
     const legs=roadLegs(road.points);
@@ -103,7 +103,7 @@ function fieldRoads(snapshot,origin,workLegs) {
   const nearestMain=all.filter(({record})=>record.kind==='main'&&!record.planned).sort((a,b)=>a.gap-b.gap)[0];
   // Keep source vertices and identities intact. The additional 50 m includes
   // the planned spurs while the displayed field can crop to its live radius.
-  return all.filter(row=>row.gap<=200||row===nearestMain);
+  return all.filter(row=>row.gap<=maxGap||row===nearestMain);
 }
 
 function cleaningRoadFor(mirror,rows,tower) {
@@ -161,7 +161,8 @@ function makeSlice(snapshot) {
         initialWaterL:520,initialEnergyKWh:29.2,waterReserveL:500,energyReserveKWh:28.8}}};
 }
 
-loadSnapshot(process.argv[2]).then(snapshot=>{
+module.exports={point,distance,roadLegs,projection,localPoint,siteTower,fieldRoads,cleaningRoadFor};
+if(require.main===module)loadSnapshot(process.argv[2]).then(snapshot=>{
   const slice=makeSlice(snapshot);
   process.stderr.write(`DT V${slice.geometry_revision} / ${slice.scene_slice.lengthMeters.toFixed(1)} m / ${slice.geometry.mirrors.length} 面 / 周边干涉镜 ${slice.heliohelix.service.obstacleMirrors.length}\n`);
   process.stdout.write(JSON.stringify(slice)+'\n');

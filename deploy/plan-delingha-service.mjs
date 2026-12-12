@@ -4,13 +4,18 @@ import {importScene} from '../scene.mjs';
 import {RoutePlanner} from '../service.mjs';
 
 const input=JSON.parse(readFileSync(process.argv[2]??0,'utf8'));
-if(input.scene_slice?.kind!=='reviewed-single-aisle' || input.site_id!=='project-01-site-3') {
-  throw Error('需要指定德令哈二号镜场的已复核切片');
+if(input.project?.id!=='project-01'||input.scene_slice?.kind!=='reviewed-single-aisle' ||
+    !['project-01-site-1','project-01-site-3'].includes(input.site_id)) {
+  throw Error('需要指定德令哈已复核镜道切片');
 }
+// Only this explicit planning step may add a demonstration charging bay.
+if(input.heliohelix.docking===null)delete input.heliohelix.docking;
 const scene=importScene(input), planner=new RoutePlanner(scene);
 const checkpoint={meters:0,pose:planner.road(0)};
 const candidates=[];
-for(let roadStationM=0;roadStationM<=planner.end;roadStationM+=2) {
+// The 50 MW export includes extra obstacle coverage at the aisle entrance only.
+const limit=input.site_id==='project-01-site-1'?Math.min(20,planner.end):planner.end;
+for(let roadStationM=0;roadStationM<=limit;roadStationM+=2) {
   const entry=planner.road(roadStationM);
   if(!planner.clear(entry))break;
   for (const entryReverse of [false,true]) for(const side of [-1,1]) for(const radius of [7,9,12,15]) for(const lead of [0,3]) {
@@ -72,7 +77,7 @@ function choose() {
 
 input.heliohelix.service.stations=choose();
 // Persist the resolved working poses for raw consumers as well as the
-// configurable runtime. Source coordinates and the five DT fixes stay intact.
+// configurable runtime. Source coordinates and DT fixes stay intact.
 for(const [index,m] of scene.mirrors.entries()) {
   Object.assign(input.geometry.mirrors[index],{azimuth:m.azimuth,tilt:m.tilt,stationM:m.stationM});
 }

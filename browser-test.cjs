@@ -80,7 +80,7 @@ async function main() {
     page.on('requestfailed',r => {if (r.resourceType() !== 'image') failed.push(r.url()+': '+r.failure()?.errorText);});
     if (process.env.STAGE_DIR) await stageIntercept(page,process.env.STAGE_DIR);
     await page.setViewport({width:880,height:854,deviceScaleFactor:1});
-    const response=await page.goto(base.href,{waitUntil:'domcontentloaded'});
+    const response=await page.goto(publicDemo?base.href:base.href+'?scene=factory',{waitUntil:'domcontentloaded'});
     assert.equal(response.status(),200);
     const result=await exerciseConsole(page,temp,responses);
     assert.deepEqual(faults,[]);
@@ -160,8 +160,7 @@ async function selectModel(page,value) {
   await page.select('#scene',value);
   await page.waitForFunction(selected=>document.querySelector('#scene').value===selected &&
     !document.querySelector('#loadVehicle').disabled,{},value);
-  // The bare entry point is the default factory scene.
-  assert.equal(new URL(page.url()).searchParams.get('scene')??'factory',value);
+  assert.equal(new URL(page.url()).searchParams.get('scene')??(publicDemo?'factory':'delingha-50mw'),value);
 }
 
 async function openNode(page,id) {
@@ -297,6 +296,7 @@ async function exerciseConsole(page,temp,responses) {
   if(publicDemo){
     assert.deepEqual(await page.$$eval('#scene option',opts=>opts.map(el=>el.value)),['factory','factory-small','factory-service','factory-side-change']);
     assert.match(await page.title(),/系统建模/);
+    assert.match(await page.$eval('#fieldEntry',el=>el.href),/scene=delingha-50mw/);
   }
   await load(page,modules);
   await verifyLocked(page,modules,true);
@@ -420,19 +420,25 @@ async function exerciseConsole(page,temp,responses) {
   assert.equal(await visible(page,'#workbench'),false);
 
   if(process.env.STAGE_DIR && !publicDemo) {
+    await checkField50(page,responses);
     const linked=new URL(base.href);
     linked.search='?scene=delingha-aisle&embed=1';
     linked.hash='view';
     await page.goto(linked.href,{waitUntil:'domcontentloaded'});
     await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled);
     assert.equal(await page.$eval('#scene',el=>el.value),'delingha-aisle');
+    await page.select('#mirrorFacing','tower');
+    assert.match(await page.$eval('#facingNote',el=>el.textContent),/12 面作业镜背向通道/);
+    await page.select('#mirrorFacing','mixed');
     await selectModel(page,'delingha');
     assert.equal(new URL(page.url()).searchParams.get('embed'),'1');
     assert.equal(new URL(page.url()).hash,'#view');
     await page.waitForFunction(()=>/SOSSIM|中控/.test(document.querySelector('#mirrorFit').textContent));
     const configured=await page.$$eval('#interactionOptions input:checked',rows=>rows.map(el=>el.value));
     assert.deepEqual(configured,['navigation','bow','ground']);
-    assert.match(await page.$eval('#mirrorFit',el=>el.textContent),/周边 82 面镜.*第 39 环/);
+    assert.match(await page.$eval('#mirrorFit',el=>el.textContent),/周边 82 面镜.*50 MW/);
+    assert.equal(await visible(page,'#facingRow'),false);
+    assert.equal(new URL(page.url()).searchParams.has('facing'),false);
     await load(page,configured);
     assert.equal(responses.get(base.pathname+'delingha.json'),200);
     assert.equal(await page.$eval('#trialTitle',el=>el.textContent),'规划线几何回放');
@@ -463,7 +469,7 @@ async function exerciseConsole(page,temp,responses) {
     assert.ok(await page.$$eval('[data-node^="station:"]',nodes=>nodes.length)>=2);
     await unload(page);
   }
-  if(publicDemo)for(const name of ['delingha.json','delingha-aisle.json'])assert.ok(!responses.has(base.pathname+name));
+  if(publicDemo)for(const name of ['delingha.json','delingha-aisle.json','delingha-50mw.json'])assert.ok(!responses.has(base.pathname+name));
 
   await page.setViewport({width:390,height:854,deviceScaleFactor:1,isMobile:true,hasTouch:true});
   await page.waitForSelector('#loadVehicle');
@@ -479,5 +485,46 @@ async function exerciseConsole(page,temp,responses) {
   await page.click('#layersToggle');
   if(process.env.MOBILE_SCREENSHOT) await page.screenshot({path:process.env.MOBILE_SCREENSHOT});
   return {desktop,mobile,rendered,registration,washing,subset};
+}
+async function checkField50(page,responses) {
+  await page.goto(base.href,{waitUntil:'domcontentloaded'});
+  await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled);
+  assert.equal(responses.get(base.pathname+'delingha-50mw.json'),200);
+  assert.equal(await page.$eval('#scene',el=>el.value),'delingha-50mw');
+  assert.match(await page.$eval('#mirrorFit',el=>el.textContent),/18 面作业镜.*第 59 环.*实车 GPS 10 点/);
+  assert.ok(await visible(page,'#facingRow'));
+  assert.equal(await page.$eval('#mirrorFacing',el=>el.value),'tower');
+  await choose(page,['navigation','ground']);
+  for(const mode of ['road','mixed','tower']) {
+    await page.select('#mirrorFacing',mode);
+    assert.equal(new URL(page.url()).searchParams.get('facing'),mode);
+    assert.deepEqual(await page.$$eval('#interactionOptions input:checked',rows=>rows.map(el=>el.value)),['navigation','ground']);
+    assert.doesNotMatch(await page.$eval('#facingNote',el=>el.textContent),/背向通道/);
+  }
+  await choose(page,modules);
+  if(process.env.SETUP_SCREENSHOT)await page.screenshot({path:process.env.SETUP_SCREENSHOT});
+  await load(page,modules);
+  assert.ok(await page.$eval('#mirrorFacing',el=>el.disabled));
+  assert.equal(await page.$eval('#trialCompleted',el=>el.textContent),'0 / 18 面');
+  await layoutMetrics(page);
+  assert.match(await page.$eval('#fieldMap',el=>el.textContent),/第 59 环/);
+  assert.equal(await page.$eval('#fieldMap .map-gps',el=>el.textContent),'实车 GPS');
+  if(!await visible(page,'#fieldMapCanvas'))await page.click('#fieldMapToggle');
+  if(process.env.FIELD_SCREENSHOT)await page.screenshot({path:process.env.FIELD_SCREENSHOT});
+  await page.click('#fieldMapExpand');
+  await page.select('#fieldMapRange','0');
+  await page.waitForFunction(()=>document.querySelector('#fieldMap').classList.contains('expanded'));
+  await page.click('#fieldMapToggle');
+  await openNode(page,'route');
+  const details=await page.$eval('#nodeDetails',el=>el.textContent);
+  assert.match(details,/2026-11-24 · 10 点/);
+  assert.match(details,/215.87 m/);
+  assert.match(details,/0.92 m/);
+  await page.click('#inspectorClose');
+  await openNode(page,'network');
+  assert.match(await page.$eval('#nodeDetails',el=>el.textContent),/全部朝塔.*作业镜平均对塔偏角0.0°.*周边镜平均对塔偏角0.0°/);
+  await page.click('#inspectorClose');
+  await unload(page);
+  assert.equal(await page.$eval('#mirrorFacing',el=>el.value),'tower');
 }
 main().catch(error=>{console.error(error.stack);process.exitCode=1;});

@@ -70,28 +70,45 @@ export function faceRoad(m,road,tilt) {
     alignment:{ringId:road.ringId,planned:road.planned,yaw,distance,station,side:side>0?'left':'right'}};
 }
 
-export function alignFieldMirrors(mirrors,background,field,active,tilt,overrides={}) {
+// Horizontal bearing from the mirror centre to the tower in local east/north
+// coordinates. The tower footprint alone supplies no elevation or sun vector.
+function towerBearing(m,tower) {
+  if(!tower || span(m,tower)<1e-8)return null;
+  return Math.atan2(tower.y-m.y,tower.x-m.x);
+}
+
+export function towerOffset(m,tower) {
+  const bearing=towerBearing(m,tower);
+  return bearing===null?null:Math.abs(delta(m.azimuth,bearing));
+}
+
+export function alignFieldMirrors(mirrors,background,field,active,tilt,overrides={},facing='road') {
   const roads=new Map(field.roads.map(r=>[r.id,r]));
+  // Keep the road projection even in tower mode. A pose change must not
+  // change the vehicle route, wash assignments or station along the route.
+  function orient(m,toTower) {
+    const override=m.id!=null && Object.hasOwn(overrides??{},m.id)?overrides[m.id]:null;
+    if((override?.azimuth!==undefined && !Number.isFinite(override.azimuth)) ||
+      (override?.tilt!==undefined && !Number.isFinite(override.tilt)))throw Error('镜面姿态无效：'+m.id);
+    const facingSource=override?.azimuth!=null?'override':toTower?'tower':m.alignment?'road':'original';
+    const azimuth=override?.azimuth??(toTower?towerBearing(m,field.tower):m.azimuth);
+    if(azimuth===null)throw Error('镜心与集热塔重合，无法确定朝塔方位：'+(m.id??'周边镜'));
+    return {...m,facingSource,azimuth,tilt:override?.tilt??(toTower?tilt:m.tilt),
+      ...(toTower && !m.alignment?{radialEstimate:true}:{})};
+  }
   const tasks=mirrors.map(m=>{
     const aligned=faceRoad(m,active,tilt);
-    const override=overrides[m.id];
-    const result={...aligned,stationM:aligned.alignment.station};
-    if(override?.azimuth!=null)result.azimuth=override.azimuth;
-    if(override?.tilt!=null)result.tilt=override.tilt;
-    return result;
+    return orient({...aligned,stationM:aligned.alignment.station},facing==='tower');
   });
   // On the edge of two mapped corridors a planning arc can be closer than
   // the operator's link. Keep the whole bordering row, including non-targets,
-  // facing the selected lane. A mirror never becomes a task through this rule.
+  // associated with the selected lane. Association never creates a wash job.
   const rowBand=tasks.reduce((d,m)=>Math.max(d,m.alignment.distance),0);
   const obstacles=background.map(m=>{
     const local=faceRoad(m,active,tilt);
-    if(local.alignment.distance<=rowBand)return local;
     const road=roads.get(m.cleaningRoadId);
-    if(road && road.kind!=='main')return faceRoad(m,road,tilt);
-    if(!field.tower)return m;
-    // For an outer row without a mapped lane only an outward radial pose can be inferred.
-    return {...m,tilt,azimuth:Math.atan2(m.y-field.tower.y,m.x-field.tower.x),radialEstimate:true};
+    const aligned=local.alignment.distance<=rowBand?local:road && road.kind!=='main'?faceRoad(m,road,tilt):null;
+    return orient(aligned??m,facing!=='road'||(!aligned && !!field.tower));
   });
   return {tasks,obstacles};
 }

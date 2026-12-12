@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import createDemo, {groundHeight, importScene, routeLength, routePose,terrainPose} from './scene.mjs';
+import {towerOffset} from './ring-geometry.mjs';
 
 const road = (id, siteId, points, extra = {}) => ({id, site_id: siteId, points, width_m: 5, enabled: true, ...extra});
 const p = (x, y) => ({x, y});
@@ -265,7 +266,7 @@ test('ring cleaning interpolates the DT fixes and faces glass on both sides towa
   const points=[p(100,200),p(126,200),p(152,204),p(178,212)];
   const mirrors=[{id:'left',x:120,y:204},{id:'right',x:141,y:198}];
   const input={geometry:{roads:[{id:'ring',role:'circumferential',points,width_m:4}],mirrors},
-    heliohelix:{cleaningPose:{tilt:1.4,interpolateRing:true},fieldContext:{roads:[
+    heliohelix:{cleaningPose:{tilt:1.4,interpolateRing:true,facing:'road'},fieldContext:{roads:[
       {id:'ring',kind:'ring',ringId:'39',points:points.map(q=>p(q.x-100,q.y-200))},
       {id:'other',kind:'ring',ringId:'38',planned:true,points:[p(60,16),p(0,16)]}
     ],tower:p(0,250)},service:{stations:[],obstacleMirrors:[
@@ -294,4 +295,79 @@ test('ring cleaning interpolates the DT fixes and faces glass on both sides towa
   assert.equal(explicit.mirrors[0].azimuth,.75);
   assert.equal(explicit.mirrors[0].tilt,.9);
   assert.throws(()=>importScene(input,{cleaningPose:{tilt:NaN}}),/清洗姿态/);
+});
+
+function towerScene() {
+  const obstacle={width:5.8,height:3.5,azimuth:0,tilt:1};
+  return {geometry:{
+    roads:[{id:'ring',role:'circumferential',points:[p(100,200),p(126,200),p(152,200)],width_m:4}],
+    mirrors:[{id:'job',x:110,y:204}]
+  },heliohelix:{
+    cleaningPose:{tilt:1.4,interpolateRing:true},
+    fieldContext:{tower:p(10,200),roads:[
+      {id:'ring',kind:'ring',ringId:'39',points:[p(0,0),p(52,0)]},
+      {id:'adjacent',kind:'ring',ringId:'38',points:[p(0,24),p(52,24)]}
+    ]},
+    service:{stations:[],obstacleMirrors:[
+      {...obstacle,id:'same-row',x:18,y:3.8},
+      {...obstacle,id:'next-row',x:27,y:28,cleaningRoadId:'adjacent'},
+      {...obstacle,id:'unmatched',x:39,y:42}
+    ]}
+  }};
+}
+
+test('有塔默认作业镜朝路、周边镜朝塔，切换策略不改变镜位、作业里程和分配',()=>{
+  const input=towerScene(),original=structuredClone(input);
+  const mixed=importScene(input);
+  assert.deepEqual(mixed.cleaningPose,{tilt:1.4,interpolateRing:true,facing:'mixed'});
+  const tower=importScene(input,{cleaningPose:{...mixed.cleaningPose,facing:'tower'}});
+  const road=importScene(input,{cleaningPose:{...mixed.cleaningPose,facing:'road'}});
+  const all=s=>[...s.mirrors,...s.service.obstacleMirrors];
+  const locations=s=>all(s).map(m=>[m.id,m.x,m.y,m.stationM,m.alignment]);
+  assert.deepEqual(input,original);
+  assert.deepEqual(locations(mixed),locations(tower));
+  assert.deepEqual(locations(mixed),locations(road));
+  assert.deepEqual(mixed.route,tower.route);
+  assert.deepEqual(all(mixed).map(m=>m.facingSource),['road','tower','tower','tower']);
+  assert.deepEqual(all(road).map(m=>m.facingSource),['road','road','road','tower']);
+  assert.deepEqual(tower.mirrors.map(m=>m.id),['job']);
+  const target=tower.fieldContext.tower;
+  assert.ok(Math.abs(towerOffset(mixed.mirrors[0],target)-Math.PI)<1e-10);
+  for(const m of [...all(tower),...mixed.service.obstacleMirrors,road.service.obstacleMirrors.at(-1)]) {
+    const dx=target.x-m.x,dy=target.y-m.y;
+    assert.equal(m.tilt,1.4);
+    assert.ok(Math.cos(m.azimuth)*dx+Math.sin(m.azimuth)*dy>0);
+    assert.ok(Math.abs(Math.sin(m.azimuth)*dx-Math.cos(m.azimuth)*dy)<1e-9);
+    assert.ok(towerOffset(m,target)<1e-10);
+  }
+});
+
+test('作业镜和周边镜的逐镜方位、倾角优先，偏角取最小水平夹角',()=>{
+  const input=towerScene();
+  input.heliohelix.cleaningPose.facing='tower';
+  const s=importScene(input,{mirrorOverrides:{job:{azimuth:0},'same-row':{azimuth:1.2,tilt:.85},unmatched:{tilt:.94}}});
+  assert.equal(s.mirrors[0].azimuth,0);
+  assert.equal(s.mirrors[0].tilt,1.4);
+  const [same,,unmatched]=s.service.obstacleMirrors;
+  assert.equal(same.azimuth,1.2);
+  assert.equal(same.tilt,.85);
+  assert.equal(same.facingSource,'override');
+  assert.equal(unmatched.tilt,.94);
+  assert.ok(towerOffset(unmatched,s.fieldContext.tower)<1e-10);
+  assert.ok(towerOffset({x:0,y:0,azimuth:-Math.PI+.01},p(-1,.01))<.021);
+  assert.throws(()=>importScene(input,{mirrorOverrides:{'same-row':{azimuth:NaN}}}),/镜面姿态/);
+});
+
+test('无塔默认按镜道，拒绝无法计算的朝塔方位与无效朝向策略',()=>{
+  const input=towerScene(),pose=input.heliohelix.cleaningPose;
+  input.heliohelix.fieldContext.tower=p(10,4);
+  assert.throws(()=>importScene(input,{cleaningPose:{...pose,facing:'tower'}}),/镜心与集热塔重合/);
+  delete input.heliohelix.fieldContext.tower;
+  const s=importScene(input);
+  assert.equal(s.cleaningPose.facing,'road');
+  assert.equal(s.service.obstacleMirrors.at(-1).azimuth,0);
+  assert.equal(towerOffset(s.mirrors[0],null),null);
+  for(const facing of ['tower','mixed'])
+    assert.throws(()=>importScene(input,{cleaningPose:{...pose,facing}}),/需要集热塔坐标/);
+  assert.throws(()=>importScene(input,{cleaningPose:{...pose,facing:'unknown'}}),/朝向策略/);
 });
