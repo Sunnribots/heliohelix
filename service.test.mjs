@@ -194,6 +194,9 @@ test('不可达水位不参与最近站选择；无回路、无站和无电时�
   const p=close.access.at(-1);
   const scene=trialScene();
   scene.mirrors=[{...base.mirrors[0],x:p.x,y:p.y}];
+  // A surveyed closure is available to dispatch. Unknown physical objects
+  // are tested separately at the feedback and mechanical-interlock boundary.
+  scene.service.navigationObstacles=[{x:p.x,y:p.y,yaw:0,length:.5,width:.5,evidence:'yard-survey'}];
   const truck=new CleaningTrial(scene,['navigation','service']);
   assert.equal(truck.step(.1,[]).service.stationId,'yard-water-2','近水位的接入线被镜面封堵');
   const closed=trialScene();

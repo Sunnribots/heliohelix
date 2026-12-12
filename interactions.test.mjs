@@ -173,7 +173,13 @@ test('弓杆上端按实车模型外廓检测，控制步跨过镜面前停车',
     width:.25,height:.06,azimuth:Math.PI,tilt:Math.PI/2};
   trial.speed=1.8;
   const s=trial.step(.1,[m]);
-  assert.match(s.bowHit,/左/);assert.deepEqual(s.pose,old);
+  assert.match(s.bowHit,/左/);
+  // The physical probe now trips within the tick. Neither teleport back to
+  // the old pose nor commit the full 18 cm drive command.
+  assert.ok(s.pose.x>old.x && s.pose.x<old.x+.18);
+  assert.equal(s.sensors.obstacle,true);
+  assert.deepEqual(trial.step(.2,[m]).pose,s.pose);
+  assert.equal(trial.step(.1,[]).bowHit,null);
 });
 
 test('缺省路面按平地推演，超过50米和背向镜面不可观测',()=>{

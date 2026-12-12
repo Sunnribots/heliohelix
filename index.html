@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#172b25">
   <title>HelioHelix · 镜道几何试验台</title><link rel="stylesheet" href="./studio.css"><link rel="stylesheet" href="./field-map.css"><link rel="stylesheet" href="./signal-chart.css">
+  <link rel="stylesheet" href="./feedback-panel.css">
 </head>
 <body data-edition="workspace">
 <header class="mast"><div class="brand"><i class="mark" aria-hidden="true"></i>HelioHelix</div><span class="mastline"></span><span>镜场系统仿真</span></header>
@@ -59,6 +60,22 @@
             <option value="exercise">补给演练 · 低水低电</option>
           </select>
           <p id="departureNote" role="status"></p>
+        </div>
+        <div id="missionRow" hidden>
+          <label for="missionMode">清洗任务</label>
+          <select id="missionMode" aria-describedby="missionNote" disabled>
+            <option value="find">自动寻找一条待洗镜道</option>
+            <option value="continuous">沿原路线连续推演</option>
+          </select>
+          <p id="missionNote" role="status"></p>
+          <div id="washedRow" hidden>
+            <span id="washedLabel">已洗镜道</span>
+            <div id="washedLanes" role="group" aria-labelledby="washedLabel"></div>
+          </div>
+        </div>
+        <div id="feedbackRow">
+          <button id="openFeedback" type="button" aria-describedby="feedbackSummary" disabled>传感器与反馈</button>
+          <p id="feedbackSummary" role="status"></p>
         </div>
         <fieldset><legend>参与每步推演的交互 <span class="model-hint">点击右侧三点配置模型，加载后锁定勾选项</span></legend><div id="interactionOptions"></div></fieldset>
         <div class="setup-actions"><button id="loadVehicle" class="primary" disabled>加载车辆配置</button><span id="setupNote">正在读取仿真内核…</span></div>

@@ -41,6 +41,44 @@ test('exit cancels pending human connection or energized charging, retries prese
   assert.equal(d.start().phase,'approach');
 });
 
+test('standalone parking steers from relative bay measurements without moving the body to the reported pose',()=>{
+  const d=trial(),other=trial();
+  const start=d.start();other.start();
+  const receiver=d.baySensor;
+  const sample=receiver(start.pose,d.station.bay);
+  assert.equal(sample.x,-6);assert.equal(sample.y,-.22);
+  d.baySensor=(pose,bay)=>({...receiver(pose,bay),y:.22});
+  const steered=d.step(.05),normal=other.step(.05);
+  assert.ok(steered.pose.yaw<normal.pose.yaw);
+  assert.ok(Math.abs(Math.hypot(steered.pose.x-start.pose.x,steered.pose.y-start.pose.y)-.05)<1e-9);
+  d.baySensor=()=>null;
+  const stopped=d.step(2);
+  assert.equal(stopped.phase,'fault');assert.equal(stopped.speedMps,0);
+  assert.deepEqual(stopped.pose,steered.pose);
+});
+
+test('lost bay or wheel feedback stops the standalone approach and charging, external service packets remain independent',()=>{
+  for(const key of ['bayOffline','wheelLost']) {
+    const feedback={[key]:true},d=new DockingTrial(veh,origin,{},feedback);
+    const start=d.start(),stop=d.step(2);
+    assert.equal(stop.phase,'fault');assert.deepEqual(stop.pose,start.pose);assert.equal(stop.speedMps,0);
+    d.start();
+    const packet={pose:origin,speedMps:0};
+    assert.equal(d.step(2,packet).phase,'awaiting-connection');
+    assert.equal(d.confirmConnection().phase,'charging');
+    assert.ok(d.step(1,packet).deliveredKWh>0);
+    d.disconnect();feedback[key]=false;d.start();
+    waitFor(d,'awaiting-connection');
+    const before=d.confirmConnection();assert.equal(before.phase,'charging');
+    feedback[key]=true;
+    const off=d.step(60);
+    assert.equal(off.phase,'fault');assert.equal(off.powerKW,0);
+    assert.equal(off.plugged,false);assert.equal(off.storedKWh,before.storedKWh);
+  }
+  const distant=trial({entryDistanceM:9});distant.start();
+  assert.equal(distant.step(.1).phase,'fault');
+});
+
 test('moving, misoriented or vertically offset sockets cannot be energized',()=>{
   const high=trial({stationPort:{...veh.chargePort,z:1.45,yaw:-Math.PI/2}}); high.start();
   const rejected=high.step(45); assert.equal(rejected.phase,'fault'); assert.equal(rejected.plugged,false); assert.equal(rejected.storedKWh,96);

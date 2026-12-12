@@ -7,7 +7,8 @@ const path = require('node:path');
 const publicDemo=process.env.HELIOHELIX_PUBLIC==='1';
 const echoOnly=process.env.HELIOHELIX_ECHO==='1';
 const entryOnly=process.env.HELIOHELIX_ENTRY==='1';
-const lightOnly=process.env.HELIOHELIX_LIGHT==='1';
+const missionOnly=process.env.HELIOHELIX_MISSION==='1';
+const lightOnly=missionOnly || process.env.HELIOHELIX_LIGHT==='1';
 const cornerOnly=lightOnly || entryOnly || process.env.HELIOHELIX_CORNERS==='1';
 // Keep the same layout but reduce software WebGL work for repeated ECS checks.
 const cornerScale=cornerOnly && !Object.keys(process.env).some(k=>k.endsWith('_SCREENSHOT')) ? .5:1;
@@ -101,6 +102,8 @@ async function main() {
       {width:viewportOnly||cornerOnly?1512:880,height:854,deviceScaleFactor:cornerScale});
     const start=new URL(base);
     if(!publicDemo)start.search=(echoOnly||viewportOnly||cornerOnly)?'?scene=delingha-multi&facing=tower':'?scene=factory';
+    if(missionOnly && !publicDemo){start.searchParams.set('task','find');start.searchParams.set('washed','west-58');}
+    if(!lightOnly)start.searchParams.set('task','continuous');
     const response=await page.goto(start.href,{waitUntil:'domcontentloaded'});
     assert.equal(response.status(),200);
     const result=lightOnly?await exerciseLight(page,responses):entryOnly?await exerciseEntry(page):cornerOnly?await exerciseCorners(page,temp):viewportOnly?await exerciseViewport(page,responses):
@@ -476,7 +479,7 @@ async function exerciseViewport(page,responses) {
   const canvas=await page.$('#canvas canvas');
   const checkNavigation=async model=>{
     assert.ok(await canvas.evaluate(el=>el===document.querySelector('#canvas canvas')),'Changing model reloaded WebGL');
-    const expected=model==='ideal'?'理想定位':'RTK 镜面多径';
+    const expected=model==='ideal'?'轮速惯导递推':'RTK 镜面多径';
     for(const parent of [tool('navigation'),card('navigation')]) {
       const current=await page.$eval(parent+' [data-model-name="navigation"]',el=>[el.dataset.model,el.textContent.trim()]);
       assert.deepEqual(current,[model,expected]);
@@ -623,7 +626,7 @@ async function exerciseViewport(page,responses) {
 // fresh profile gives the day baseline, the night reload simulates an upgrade.
 async function exerciseLight(page,responses) {
   const scene=publicDemo?'factory':'delingha-multi',ids=[...modules,'service'],results={};
-  for(const period of ['day','night']) {
+  for(const period of missionOnly?['day']:['day','night']) {
     const night=period==='night';
     if(night) {
       await unload(page);
@@ -661,8 +664,23 @@ async function exerciseLight(page,responses) {
       assert.deepEqual(models,results.day.models);
     }
     await choose(page,ids);
+    assert.equal(await page.$eval('#missionMode',el=>el.value),'find');
+    if(missionOnly && !publicDemo) {
+      assert.deepEqual(await page.$$eval('#washedLanes input:checked',els=>els.map(el=>el.value)),['west-58']);
+      assert.match(await page.$eval('#missionNote',el=>el.textContent),/59 环.*18 面/);
+      await page.click('#washedLanes input[value="east-59"]');
+      assert.ok(await page.$eval('#loadVehicle',el=>el.disabled));
+      await page.click('#washedLanes input[value="east-59"]');
+    }
+    await page.click('#openFeedback');
+    await page.waitForSelector('#feedbackDialog[open]');
+    await page.click('[data-preset-feedback="range"]');
+    assert.ok(await page.$eval('[data-feedback="rangeOffline"]',el=>el.checked));
+    await page.click('#feedbackDefaults');
+    await page.click('#feedbackSave');
+    await page.waitForSelector('#feedbackDialog',{hidden:true});
     await load(page,ids);
-    assert.ok(await page.$eval('#period',el=>el.disabled));
+    for(const id of ['period','missionMode','openFeedback'])assert.ok(await page.$eval('#'+id,el=>el.disabled),id);
     assert.match(await page.$eval('#periodLabel',el=>el.textContent),night?/夜间/:/白昼/);
     assert.deepEqual(await checkSensorDefaults(page,'#controllerTools'),models);
     await page.click('#trialSeek');
@@ -682,6 +700,34 @@ async function exerciseLight(page,responses) {
     const {meanLuma}=await inspectCanvas(page);
     await page.screenshot({path:path.resolve('..',period+'.png')});
     results[period]={...state,meanLuma,models};
+    if(missionOnly) {
+      const progress=await page.$eval('#routeProgress',el=>el.textContent);
+      if(!publicDemo)assert.match(progress,/59 环.*18 面/);
+      // Stop on a frame with actual contact and nonzero measured coverage.
+      // Drive the same resume control as the operator.
+      await page.select('#trialRate','10');
+      await page.evaluate(()=>{
+        const area=document.querySelector('#trialArea');
+        const observer=new MutationObserver(()=>{
+          if(parseFloat(area.textContent)<25)return;
+          observer.disconnect();
+          document.querySelector('#trialRun').click();
+        });
+        observer.observe(area,{childList:true});
+      });
+      await page.click('#trialResume');
+      await page.waitForFunction(()=>parseFloat(document.querySelector('#trialArea').textContent)>=25 &&
+        !document.querySelector('#trialResume').hidden,{polling:250,timeout:90000});
+      state.wiping=await page.$eval('#trialArea',el=>el.textContent);
+      await page.setViewport({width:1512,height:854,deviceScaleFactor:1});
+      await page.click(tool('navigation'));
+      await page.screenshot({path:path.resolve('..','mission.png')});
+      await page.click('#signalsToggle');
+      await page.click('[data-signal-view]');
+      assert.equal(await page.$eval('[data-signal-view]',el=>el.getAttribute('aria-pressed')),'true');
+      await page.screenshot({path:path.resolve('..','fusion.png')});
+      return {scene,progress,...state};
+    }
   }
   assert.equal(results.day.mirror,results.night.mirror);
   assert.ok(results.night.meanLuma<results.day.meanLuma,JSON.stringify(results));

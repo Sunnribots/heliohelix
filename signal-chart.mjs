@@ -75,6 +75,30 @@ const plots=[
   {title:'八叉树 · '+RESOLUTION+' m',unit:'格',step:true,series:regions}
 ];
 
+// Reuse the same time cursor and eight plot positions. The second view is
+// always vehicle-wide, independent of the receiver selected for raw echoes.
+const fusionPlots=[
+  {title:'定位航向',unit:'°',digits:2,zoom:true,controller:'navigation',series:[
+    {key:'imuYawRad',label:'IMU',colour:colours.purple,scale:180/Math.PI},
+    {key:'fusedYawRad',label:'融合',colour:colours.blue,dashed:true,scale:180/Math.PI}]},
+  {title:'行驶速度',unit:'m/s',digits:2,controller:'navigation',series:[
+    {key:'speedMps',label:'测得',colour:colours.green}]},
+  {title:'数据龄期',unit:'ms',digits:0,controller:'navigation',series:[
+    {key:'sensorAgeMs',label:'延迟',colour:colours.amber}]},
+  {title:'相机角标',unit:'个',step:true,controller:'nextMirror',series:[
+    {key:'cameraDetected',label:'检出',colour:colours.green},
+    {key:'cameraCorrections',label:'校正',colour:colours.blue,dashed:true}]},
+  {title:'图像对比度',unit:'级',digits:0,max:255,controller:'nextMirror',series:[
+    {key:'cameraContrast',label:'最高灰度差',colour:colours.purple}]},
+  {title:'小臂行程',unit:'m',digits:3,controller:'telescope',series:[
+    {key:'encoderM',label:'编码器',colour:colours.green},
+    {key:'armTargetExtensionM',label:'指令',colour:colours.blue,dashed:true}]},
+  {title:'伸缩速度',unit:'m/s',digits:3,controller:'telescope',series:[
+    {key:'slideSpeedMps',label:'编码器',colour:colours.purple}]},
+  {title:'刷头接触力',unit:'N',digits:1,controller:'telescope',series:[
+    {key:'forceN',label:'测得',colour:colours.amber}]}
+];
+
 // A receiver filter only narrows the contribution to the fused estimates.
 // Control, reference and feedback curves always use the vehicle-wide frame.
 function reading(frame,id) {
@@ -248,7 +272,7 @@ export class SignalChart {
           <input type="range" aria-label="回看仿真时间" min="0" step="1">
           <button type="button">跟随最新</button>
         </div>
-        <div class="signal-state"><span></span><button type="button" hidden>回看停采前</button></div>
+        <div class="signal-state"><span></span><button type="button" hidden>回看停采前</button><button type="button" data-signal-view aria-pressed="false">融合反馈</button></div>
         <div class="signal-plots"></div>
         <div class="signal-time-axis" aria-label="仿真时间（秒）"><span></span><span></span><span></span></div>
         <div class="signal-spatial" hidden>
@@ -277,6 +301,16 @@ export class SignalChart {
       this.start=null;
       this.render();
     };
+    this.view=find('[data-signal-view]');
+    this.view.onclick=()=>{
+      this.fusion=!this.fusion;
+      this.view.setAttribute('aria-pressed',String(this.fusion));
+      this.view.textContent=this.fusion?'回波反馈':'融合反馈';
+      this.sensor.disabled=this.fusion;
+      this.hover=null;
+      this.setPlots(this.fusion?fusionPlots:plots);
+      this.render();
+    };
     this.note=find('.signal-note');
     this.graphs=find('.signal-plots');
     this.axis=find('.signal-time-axis');
@@ -287,44 +321,48 @@ export class SignalChart {
     this.address=find('.signal-spatial select');
     this.coords=find('.signal-spatial p');
     this.counts=legend(find('.signal-spatial .signal-legend'),regions.map(s=>({...s,key:'map-'+s.key})));
-    this.plots=plots.map(spec=>{
-      const panel=document.createElement('section');
-      panel.innerHTML='<div class="signal-heading"><h3></h3><div class="signal-legend"></div></div><canvas role="img"></canvas>';
-      panel.querySelector('h3').textContent=spec.title;
-      const canvas=panel.querySelector('canvas'),values=legend(panel.querySelector('.signal-legend'),spec.series);
-      const gapText=spec.gap?document.createElement('small'):null;
-      if(gapText)panel.querySelector('.signal-legend').prepend(gapText);
-      const permitText=spec.permit?document.createElement('small'):null;
-      if(permitText) {
-        permitText.title='下方色带表示当前镜面观测许可，绿色有效，橙色未获准，空白为无目标或停采';
-        panel.querySelector('.signal-legend').append(permitText);
-      }
-      canvas.setAttribute('aria-label',spec.title+'（'+spec.unit+'），横轴为仿真秒数');
-      const atPointer=e=>{
-        const part=clamp((e.offsetX-left)/(canvas.clientWidth-left-right),0,1);
-        const time=this.start+part*(this.end-this.start);
-        const i=nearest(this.samples,time);
-        // A boundary of a long observation gap can lie beyond the visible window.
-        if(this.samples[i].time<this.start)return this.samples[i+1]?.time??this.start;
-        if(this.samples[i].time>this.end)return this.samples[i-1]?.time??this.end;
-        return this.samples[i].time;
-      };
-      canvas.onpointermove=e=>{
-        if(e.pointerType!=='mouse' || !this.samples.length)return;
-        const next=atPointer(e);
-        if(next===this.hover)return;
-        this.hover=next;
-        this.render();
-      };
-      canvas.onclick=e=>{
-        if(!this.samples.length)return;
-        this.hover=null;
-        this.cursor=atPointer(e);
-        this.render();
-      };
-      this.graphs.append(panel);
-      return {...spec,panel,canvas,values,gapText,permitText};
-    });
+    this.setPlots=specs=>{
+      this.graphs.replaceChildren();
+      this.plots=specs.map(spec=>{
+        const panel=document.createElement('section');
+        panel.innerHTML='<div class="signal-heading"><h3></h3><div class="signal-legend"></div></div><canvas role="img"></canvas>';
+        panel.querySelector('h3').textContent=spec.title;
+        const canvas=panel.querySelector('canvas'),values=legend(panel.querySelector('.signal-legend'),spec.series);
+        const gapText=spec.gap?document.createElement('small'):null;
+        if(gapText)panel.querySelector('.signal-legend').prepend(gapText);
+        const permitText=spec.permit?document.createElement('small'):null;
+        if(permitText) {
+          permitText.title='下方色带表示当前镜面观测许可，绿色有效，橙色未获准，空白为无目标或停采';
+          panel.querySelector('.signal-legend').append(permitText);
+        }
+        canvas.setAttribute('aria-label',spec.title+'（'+spec.unit+'），横轴为仿真秒数');
+        const atPointer=e=>{
+          const part=clamp((e.offsetX-left)/(canvas.clientWidth-left-right),0,1);
+          const time=this.start+part*(this.end-this.start);
+          const i=nearest(this.samples,time);
+          // A boundary of a long observation gap can lie beyond the visible window.
+          if(this.samples[i].time<this.start)return this.samples[i+1]?.time??this.start;
+          if(this.samples[i].time>this.end)return this.samples[i-1]?.time??this.end;
+          return this.samples[i].time;
+        };
+        canvas.onpointermove=e=>{
+          if(e.pointerType!=='mouse' || !this.samples.length)return;
+          const next=atPointer(e);
+          if(next===this.hover)return;
+          this.hover=next;
+          this.render();
+        };
+        canvas.onclick=e=>{
+          if(!this.samples.length)return;
+          this.hover=null;
+          this.cursor=atPointer(e);
+          this.render();
+        };
+        this.graphs.append(panel);
+        return {...spec,panel,canvas,values,gapText,permitText};
+      });
+    };
+    this.setPlots(plots);
     this.graphs.onpointerleave=()=>{
       if(this.hover===null)return;
       this.hover=null;
@@ -343,6 +381,8 @@ export class SignalChart {
       this.hover=null;
       this.graphs.hidden=this.axis.hidden=!this.spatial.hidden;
       this.range.hidden=!this.spatial.hidden;
+      this.view.hidden=!this.spatial.hidden || !this.supported;
+      this.sensor.disabled=this.spatial.hidden && !!this.fusion;
       this.toggle.setAttribute('aria-pressed',String(!this.spatial.hidden));
       this.toggle.textContent=this.spatial.hidden?'八叉树':'时序曲线';
       this.render();
@@ -385,7 +425,11 @@ export class SignalChart {
     }
     this.empty.hidden=samples.length>0;
     this.content.hidden=!samples.length;
-    for(const control of [this.sensor,this.range,this.toggle])control.disabled=!samples.length;
+    for(const control of [this.range,this.toggle])control.disabled=!samples.length;
+    const supported=this.supported=!this.controllers||this.controllers.some(id=>['navigation','telescope','nextMirror'].includes(id));
+    this.view.hidden=!supported||!this.spatial.hidden;
+    if(this.fusion && !supported)this.view.onclick();
+    this.sensor.disabled=!samples.length || this.spatial.hidden && !!this.fusion;
     this.render();
   }
 
@@ -394,7 +438,7 @@ export class SignalChart {
     const samples=this.samples,last=samples.length-1,first=samples[0].time,latest=samples[last].time;
     const focus=this.hover??this.cursor;
     const index=focus===null?last:nearest(samples,focus);
-    const frame=samples[index],{time}=frame,id=this.sensor.value;
+    const frame=samples[index],{time}=frame,id=this.fusion && this.spatial.hidden?'':this.sensor.value;
     const mode=frame.model??this.model,corner=mode==='lidar'||mode==='mmwave';
     const current=reading(frame,id);
     this.slider.max=String(last);
@@ -411,7 +455,9 @@ export class SignalChart {
     this.previous.hidden=!frame.gap || !samples.some(row=>!row.gap && row.time<time);
     const period=frame.lighting?.period;
     const light=period==='night'?'夜间':period==='day'?'白昼':'';
-    this.state.textContent=['第 '+frame.pass+' 趟',light,modelName,status,frame.armMotionPhase,
+    const fault=frame.sensorFault||(frame.associationRejected?'角标关联异常':null);
+    this.state.style.color=fault?colours.amber:'';
+    this.state.textContent=[fault,'第 '+frame.pass+' 趟',light,modelName,status,frame.armMotionPhase,
       frame.targetId?'目标 '+frame.targetId:''].filter(Boolean).join(' · ');
     this.state.title=this.state.textContent;
     if(!this.spatial.hidden) {
@@ -442,6 +488,15 @@ export class SignalChart {
     ticks[1].textContent=this.end>this.start?seconds((this.start+this.end)/2):'';
     ticks[2].textContent=this.end>this.start?seconds(this.end):'';
     const loss=mode==='lidar' && light?' · 背景光损失 '+(period==='day'?frame.lighting.dayLossDb:0)+' dB':'';
+    if(this.fusion) {
+      const metric=(label,n,unit,digits=1)=>Number.isFinite(n)?label+' '+n.toFixed(digits)+' '+unit:'';
+      this.note.textContent=[frame.gap?'镜面回波停采':'整车观测',
+        Number.isFinite(frame.fusedX)&&Number.isFinite(frame.fusedY)?'融合坐标 '+frame.fusedX.toFixed(2)+', '+frame.fusedY.toFixed(2)+' m':'',
+        metric('里程',frame.odometerM,'m'),metric('图块',frame.cameraFrames,'个',0),
+        metric('液位',frame.measuredWaterL,'L'),metric('电量',frame.measuredEnergyKWh,'kWh'),
+        metric('补给循迹误差',frame.trackingErrorM,'m',3)].filter(Boolean).join(' · ');
+      return;
+    }
     this.note.textContent=frame.gap?'补给或定位中断期间暂停采样，时序曲线在这里断开。':corner?
       this.condition+loss+'。悬浮预览，点击固定时刻。清晰度为仿真评分。':
       '在「选镜靠镜」中选择激光雷达或毫米波雷达模型，可记录标记、角点回波和解析清晰度。';

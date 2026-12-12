@@ -64,11 +64,16 @@ main {max-width: 1850px; margin: auto; padding: 16px clamp(12px,2.15vw,38px) 24p
 .setup summary {padding: 13px 18px; font-size: 15px; font-weight: 650}
 .setup summary span {margin-left: 8px; color: var(--muted); font-size: 12px; font-weight: 400}
 .setup-body {padding: 0 18px 18px}
-#scene,#mirrorFacing,#period,#departureMode {max-width:100%}
-#facingRow,#periodRow,#departureRow {display:flex; align-items:center; flex-wrap:wrap; gap:7px 12px; margin-top:10px}
-#facingRow label,#periodRow label,#departureRow label {font-size:13px; font-weight:600}
-#facingNote,#periodNote,#departureNote {flex:1 1 320px;font-variant-numeric:tabular-nums}
-#facingNote[data-blocked="true"] {color:#864818}
+#scene,#mirrorFacing,#period,#departureMode,#missionMode {max-width:100%}
+#facingRow,#periodRow,#departureRow,#missionRow {display:flex; align-items:center; flex-wrap:wrap; gap:7px 12px; margin-top:10px}
+#facingRow label,#periodRow label,#departureRow label,#missionRow>label,#washedLabel {font-size:13px; font-weight:600}
+#facingNote,#periodNote,#departureNote,#missionNote {flex:1 1 320px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#facingNote[data-blocked="true"],#missionNote[data-blocked="true"] {color:#864818}
+#washedRow {display:flex;flex:1 0 100%;align-items:baseline;gap:12px;min-width:0}
+#washedLabel {flex:none}
+#washedLanes {display:flex;flex-wrap:wrap;gap:6px;max-height:108px;overflow:auto}
+#washedLanes label {display:flex;align-items:center;gap:7px;padding:6px 10px;background:white;border:1px solid var(--line);border-radius:5px;cursor:pointer;font-size:12px;overflow-wrap:anywhere}
+#washedLanes label:has(:checked) {background:#e9f3ec;border-color:#aac7b4;color:var(--accent)}
 .setup fieldset {margin: 14px 0; border: 0; padding: 0}
 .setup legend {font-size: 13px; font-weight: 600; padding: 0; margin-bottom: 7px}
 #interactionOptions {display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 6px}
@@ -194,7 +199,7 @@ main:has(#workbench:not([hidden])) {max-width:none;flex:1;padding:0}
 .dot {height:8px;width:8px;flex:none;background:#3c9060;border-radius:50%;box-shadow:0 0 0 3px #dfeee2}
 #trialTitle {font-size:16px;white-space:nowrap}
 #trialPhase {font-size:12px;color:var(--accent);overflow-wrap:anywhere}
-#routeProgress:not([hidden]) {display:block;margin:6px 0 0;color:var(--muted);font-size:12px;line-height:1.6}
+#routeProgress:not([hidden]) {display:block;margin:6px 0 0;color:var(--muted);font-size:12px;line-height:1.6;overflow-wrap:anywhere}
 #trialLive {display:flex;flex-wrap:wrap;gap:4px 16px;margin:9px 0 0;padding:9px 0 0;border-top:1px solid var(--line);font-size:12px;color:var(--muted)}
 #trialLive b {font-weight:600;color:var(--ink)}
 #trialArea {flex-basis:100%}
@@ -210,6 +215,7 @@ main:has(#workbench:not([hidden])) {max-width:none;flex:1;padding:0}
 .trial-actions .primary::before {content:'';width:10px;height:12px;background:currentColor;clip-path:polygon(0 0,100% 50%,0 100%)}
 .trial-actions .playing::before {clip-path:none;background:linear-gradient(90deg,currentColor 38%,transparent 38% 62%,currentColor 62%)}
 .trial-actions label {font-size:12px;color:var(--muted);display:flex;gap:8px;align-items:center;padding-left:8px}
+#trialResume {max-width:100%;min-height:35px;height:auto;white-space:normal;overflow-wrap:anywhere}
 #trialReset {border:0;background:transparent;padding:5px 13px}
 #trialReset:hover:not(:disabled) {background:#eaf1ea}
 #trialRate {width:100px}

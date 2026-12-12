@@ -1,5 +1,5 @@
 // A service journey follows the configured aisle and surveyed access points.
-// Mirror footprints used for route clearance are map metadata, not OctoMap loads.
+// Navigation maps and the simulator's physical collision check are independent.
 import {resolveLighting} from './models.mjs';
 import {routePose,routeLength} from './scene.mjs';
 import {DockingTrial,parkingAlignment,shelterEnvelope} from './docking.mjs';
@@ -28,13 +28,13 @@ export function departureScene(scene,mode) {
   return {...scene,service:{...service,...stock,allowRingEntry:true}};
 }
 
-export class RoutePlanner {
+// A footprint index has no route search or scoring interface. During a live
+// trial only the actuator's collision veto gets the simulator's physical index.
+class BodyClearance {
   constructor(scene) {
-    this.scene=scene;
-    this.end=routeLength(scene.route);
     this.cells=new Map();
     this.vehicleBounds=shelterEnvelope(scene.vehicle,scene.sensors);
-    for(const m of [...scene.mirrors,...(scene.service?.obstacleMirrors??[])]) {
+    for(const m of [...(scene.mirrors??[]),...(scene.service?.obstacleMirrors??[])]) {
       const n={x:Math.cos(m.azimuth),y:Math.sin(m.azimuth)};
       const v={x:-n.y,y:n.x};
       const obstacle={x:m.x,y:m.y,u:n,v,w:Math.max(.15,Math.abs(Math.cos(m.tilt))*m.height/2),h:m.width/2};
@@ -66,10 +66,10 @@ export class RoutePlanner {
       add(-.65,y,1.325,.84);add(1.12,y-.05,.34,.50);
     }
   }
-  clear(pose) {
+  clear(pose,padding=.17) {
     const u={x:Math.cos(pose.yaw),y:Math.sin(pose.yaw)},v={x:-u.y,y:u.x};
     // Account for the body sweeping between consecutive 0.25 m samples.
-    const w=this.vehicleBounds.vehicleLength/2+.17,h=this.vehicleBounds.vehicleWidth/2+.17, r=Math.hypot(w,h);
+    const w=this.vehicleBounds.vehicleLength/2+padding,h=this.vehicleBounds.vehicleWidth/2+padding, r=Math.hypot(w,h);
     const dot=(a,b)=>a.x*b.x+a.y*b.y;
     for(let x=Math.floor((pose.x-r)/30);x<=Math.floor((pose.x+r)/30);x++)
       for(let y=Math.floor((pose.y-r)/30);y<=Math.floor((pose.y+r)/30);y++) {
@@ -80,6 +80,23 @@ export class RoutePlanner {
         }
       }
     return true;
+  }
+}
+
+// Keep the offline clearance tool compatible with full-scene checks. A
+// controller constructs it only through navigationPlanner's map allowlist.
+export class RoutePlanner extends BodyClearance {
+  constructor(scene) {
+    super(scene);
+    this.scene=scene;
+    this.end=routeLength(scene.route);
+    for(const o of scene.service?.navigationObstacles??[]) {
+      if(typeof o.evidence!=='string'||!o.evidence.trim() ||
+        ![o.x,o.y,o.yaw,o.width,o.length].every(Number.isFinite) || o.width<=0 || o.length<=0)
+        throw Error('导航障碍缺少来源或矩形范围无效');
+      const u={x:Math.cos(o.yaw),y:Math.sin(o.yaw)};
+      this.register({x:o.x,y:o.y,u,v:{x:-u.y,y:u.x},w:o.length/2,h:o.width/2});
+    }
   }
   road(station) {
     const r=this.scene.route,p=routePose(r,station),a=routePose(r,Math.max(0,station-1)),b=routePose(r,Math.min(this.end,station+1));
@@ -333,6 +350,13 @@ export class RoutePlanner {
   }
 }
 
+function navigationPlanner({road,route,fieldContext,vehicle,sensors,docking,service}) {
+  // Neither task mirrors nor background mirrors are navigation constraints.
+  // Even an evidence field on a simulated panel does not grant map access.
+  return new RoutePlanner({road,route,vehicle,sensors,docking,fieldContext:{roads:fieldContext?.roads},
+    service:{stations:service?.stations,navigationObstacles:service?.navigationObstacles}});
+}
+
 // Simulated short-range receiver in the bay frame. The 5 m range, 1 mm and
 // 0.01 degree quantization are comparison settings, not site measurements.
 export function relativeBayPose(pose,bay) {
@@ -344,9 +368,38 @@ export function relativeBayPose(pose,bay) {
     pitch:angle(pose.pitch??0),roll:angle(pose.roll??0)};
 }
 
+// The BMS and tank transmitter are sampled independently from their physical
+// stores. Sensor faults may alter dispatch but cannot create stock.
+export function readStock({waterL,energyKWh,waterCapacityL,energyCapacityKWh},feedback={}) {
+  if(feedback.supplyOffline)return null;
+  return {
+    waterL:clamp(waterL+(feedback.waterBiasL??0),0,waterCapacityL),
+    energyKWh:clamp(energyKWh+(feedback.energyBiasKWh??0),0,energyCapacityKWh)
+  };
+}
+
+function validPose(pose) {
+  return !!pose && [pose.x,pose.y,pose.yaw,pose.z??0].every(Number.isFinite);
+}
+
+// Translate along the checked corridor strictly by encoder distance. A second
+// invocation with a command distance provides a preview without committing it.
+function followDistance(path,ref,cursor,meters) {
+  let p=ref,left=meters;
+  while(cursor<path.length) {
+    const next=path[cursor],d=span(p,next);
+    if(d<=1e-8){cursor++;continue;}
+    if(left<=1e-10)break;
+    if(left<d-1e-9){p=poseAt(p,next,left/d);left=0;break;}
+    p=next;left=Math.max(0,left-d);cursor++;
+  }
+  return {p,cursor,distance:meters-left};
+}
+
 export class ServiceController {
-  constructor(scene,model,baySensor=relativeBayPose) {
-    this.baySensor=baySensor;
+  constructor(scene,model,baySensor=relativeBayPose,stockSensor=readStock) {
+    this.baySensor=scene.feedback?.bayOffline?null:baySensor;
+    this.stockSensor=stockSensor;
     this.scene=scene;this.config=scene.service??{};
     const c=this.config,vehicle=scene.vehicle;
     this.waterCapacityL=vehicle.tank?.capacityL??0;
@@ -376,17 +429,36 @@ export class ServiceController {
     this.phase='work';this.completedStops=0;this.chargeSeconds=0;this.odometerM=0;
     this.station=null;this.kind=null;this.reason=null;this.checkpoint=null;
     this.settled=0;this.remainingM=0;this.dock=null;this.lastStop=null;
+    this.sampleStock();
+  }
+  sampleStock() {
+    const {waterL,energyKWh,waterCapacityL,energyCapacityKWh}=this;
+    const r=this.stockSensor?.({waterL,energyKWh,waterCapacityL,energyCapacityKWh},this.scene.feedback);
+    this.stock=r && Number.isFinite(r.waterL) && r.waterL>=0 && r.waterL<=waterCapacityL &&
+      Number.isFinite(r.energyKWh) && r.energyKWh>=0 && r.energyKWh<=energyCapacityKWh ?
+      {waterL:r.waterL,energyKWh:r.energyKWh}:null;
+    return !!this.stock;
+  }
+  requireStock() {
+    if(this.sampleStock())return true;
+    if(this.phase==='charging')this.dock?.fail();
+    this.block('水箱液位或电量反馈缺失，停车检查');
+    return false;
   }
   // A demo pause inside a ring is not an exit. Budget the entire mapped
   // section, including its continuation, without loading remote mirror meshes.
   prepare(trial) {
-    const sections=this.scene.road?.workSections??[{id:this.scene.road?.id??'作业道',fromM:0}];
+    const sections=this.scene.road?.workSections?.length ? this.scene.road.workSections :
+      [{id:this.scene.road?.id??'作业镜道',fromM:0}];
     this.lanes=sections.map((part,i)=>({
       ...part,end:sections[i+1]?.fromM??trial.routeEnd,mirrors:[]
     })).filter(s=>s.kind!=='transit' && s.end>trial.meters);
+    const selected=trial.mission?.active?.id;
+    if(selected!=null)this.lanes=this.lanes.filter(s=>s.id===selected);
     if(!this.lanes.length)this.lanes=[{id:'通行段',end:trial.routeEnd,mirrors:[]}];
     const washing=trial.enabled.has('currentMirror') && trial.enabled.has('telescope') && this.scene.vehicle.arm;
     if(washing)for(const m of this.scene.mirrors) {
+      if(selected!=null && !trial.workMirrorIds.has(m.id))continue;
       const lane=m.workSection?this.lanes.find(s=>s.id===m.workSection):
         this.lanes.find(s=>!Number.isFinite(m.stationM)||m.stationM<s.end);
       if(lane)lane.mirrors.push(m);
@@ -415,7 +487,7 @@ export class ServiceController {
   }
   admission(trial) {
     if(this.budget.admitted) {
-      if(this.cellDemand || this.energyCapacityKWh && this.energyKWh<=1e-12) {
+      if(this.cellDemand || this.energyCapacityKWh && (this.stock.energyKWh<=1e-12 || this.energyKWh<=1e-12)) {
         this.block('镜道内资源异常耗尽，停车等待处理');
         return;
       }
@@ -434,10 +506,18 @@ export class ServiceController {
     }
     const need=this.demand();
     if(!need){this.budget.admitted=true;return;}
-    this.checkpoint={pose:{...trial.pose},meters:trial.meters};
+    const observed=trial.sensors?.pose;
+    if(!validPose(observed)){this.block('出发定位不可用，未派遣补给');return;}
+    const origin=routePose(this.scene.route,0);
+    const atStart=trial.meters===0 && span(observed,origin)<.02 && Math.abs(rad(observed.yaw-origin.yaw))<.002;
+    this.checkpoint={pose:{...(atStart?origin:observed)},meters:trial.meters};
     const prior=this.lanes[this.laneIndex-1],next=this.lanes[this.laneIndex];
-    if(this.config.allowRingEntry && prior?.mirrors.length && next.mirrors.length &&
-       prior.mirrors.every(m=>trial.finished.has(m.id)) && next.fromM>trial.meters &&
+    // Selecting one aisle removes earlier rows from this budget. Retain
+    // the confirmed completion of the approach aisle for a direct re-entry.
+    const cleared=prior?.mirrors.length?prior.mirrors.every(m=>trial.finished.has(m.id)):
+      trial.mission?.rows.filter(r=>r.fromM<next.fromM && r.toM>trial.meters)
+        .every(r=>r.ids.every(id=>trial.mission.done.has(id) || trial.finished.has(id)));
+    if(this.config.allowRingEntry && cleared && next.mirrors.length && next.fromM>trial.meters &&
        next.fromM<trial.end && trial.target==null && trial.armMode==='stowed' &&
        next.mirrors.every(m=>m.stationM>=next.fromM && !trial.finished.has(m.id) && !trial.estimatedSurfaces.has(m.id))) {
       this.checkpoint.entry=next;
@@ -448,18 +528,19 @@ export class ServiceController {
     this.odometerM+=distance;
     this.waterL=Math.max(0,this.waterL-area*this.waterRate);
     this.energyKWh=Math.max(0,this.energyKWh-distance*this.driveRate-area*this.washRate-seconds*this.auxRate);
+    this.sampleStock();
   }
   needsWater() {
-    return this.waterCapacityL>0 && (this.waterL+1e-8<this.requiredWater || this.waterL<=this.waterReserveL);
+    return this.waterCapacityL>0 && (this.stock.waterL+1e-8<this.requiredWater || this.stock.waterL<=this.waterReserveL);
   }
   demand() {
-    if(this.energyCapacityKWh>0 && this.energyKWh+1e-8<this.requiredEnergy)return 'battery';
+    if(this.energyCapacityKWh>0 && this.stock.energyKWh+1e-8<this.requiredEnergy)return 'battery';
     if(this.needsWater())return 'water';
     return null;
   }
   coverageLimit(cellArea) {
-    const waterCells=this.waterRate>0?Math.floor(this.waterL/(cellArea*this.waterRate)+1e-10):Infinity;
-    const energyCells=this.washRate>0&&this.energyCapacityKWh?Math.floor(this.energyKWh/(cellArea*this.washRate)+1e-10):Infinity;
+    const waterCells=this.waterRate>0?Math.floor(Math.min(this.stock.waterL,this.waterL)/(cellArea*this.waterRate)+1e-10):Infinity;
+    const energyCells=this.washRate>0&&this.energyCapacityKWh?Math.floor(Math.min(this.stock.energyKWh,this.energyKWh)/(cellArea*this.washRate)+1e-10):Infinity;
     this.limitingResource=energyCells<waterCells?'battery':'water';
     if(energyCells<=0)this.cellDemand='battery';
     else if(waterCells<=0)this.cellDemand='water';
@@ -469,7 +550,7 @@ export class ServiceController {
   estimate(distance) {
     return distance*(this.driveRate+this.auxRate/this.serviceSpeed);
   }
-  choose(kind,origin=null,available=this.energyKWh) {
+  choose(kind,origin=null,available=this.stock.energyKWh) {
     let best=null;
     // Compare complete journeys when different return entrances are available.
     const cost=r=>r.distance+(this.checkpoint.entry?r.home.distance:0);
@@ -491,10 +572,11 @@ export class ServiceController {
   }
   follow(route,phase) {
     this.path=route.path;this.legs=route.legs;this.cursor=1;this.remainingM=route.distance;
+    this.reference=this.path[0];this.lastOdometer=null;this.expectedM=0;this.trackingErrorM=null;
     this.phase=phase;this.settled=0;this.reason=null;
   }
   dispatch(origin=null) {
-    this.planner??=new RoutePlanner(this.scene);
+    this.planner??=navigationPlanner(this.scene);
     // Only dispatch failures leave the truck at a known, disconnected origin.
     // An interrupted fill, charge or drive cannot use this recovery path.
     this.retryContext={originId:origin?.id,pose:{...(origin?this.path.at(-1):this.checkpoint.pose)}};
@@ -503,10 +585,10 @@ export class ServiceController {
       this.block('水箱注水口上方缺少收臂净空，无法下探注水管');
       return;
     }
-    let route=this.choose(need,origin,this.energyKWh-(need==='water'?this.requiredEnergy:0));
+    let route=this.choose(need,origin,this.stock.energyKWh-(need==='water'?this.requiredEnergy:0));
     if(!route && need==='water' && this.energyCapacityKWh) {
       // Preserve the next lane's allocation through both legs of a water stop.
-      if(origin?.kind!=='battery' && this.energyKWh<this.energyCapacityKWh-1e-8 &&
+      if(origin?.kind!=='battery' && this.stock.energyKWh<this.energyCapacityKWh-1e-8 &&
           this.choose('water',origin,this.energyCapacityKWh-this.requiredEnergy))route=this.choose('battery',origin);
     }
     if(!route) {
@@ -524,48 +606,47 @@ export class ServiceController {
     const {originId,pose}=this.retryContext;
     const match=p=>p && span(p,pose)<1e-6 && Math.abs(rad(p.yaw-pose.yaw))<1e-6 &&
       Math.abs((p.z??0)-(pose.z??0))<1e-6;
-    if(!match(trial.pose) || Math.abs(trial.speed)>1e-8 || trial.armMode!=='stowed' ||
+    if(!validPose(trial.sensors?.pose) || span(trial.sensors.pose,pose)>.04 ||
+       span(trial.pose,pose)>.04 || Math.abs(rad(trial.pose.yaw-pose.yaw))>.02 ||
+       !Number.isFinite(trial.sensors.speedMps) || Math.abs(trial.sensors.speedMps)>.01 || Math.abs(trial.speed)>1e-8 || trial.armMode!=='stowed' ||
        this.nozzleProgress || this.nozzleAlignment || this.dock) {
       this.block('车辆未在原调度位置停稳、收臂并解除补给连接，无法重新调度');
       return false;
     }
-    this.planner=new RoutePlanner(this.scene);
+    this.planner=navigationPlanner(this.scene);
     const origin=originId?this.config.stations.find(st=>st.id===originId):null;
     if(originId && (!origin || !match(this.planner.spur(origin)?.at(-1)))) {
       this.block('补给泊位已变化，无法确认车辆出站起点');
       return false;
     }
+    if(!this.requireStock())return false;
     this.dispatch(origin);
     return this.phase==='outbound';
   }
   move(trial,dt) {
-    const speed=speedMps*(trial.rtk?.speedScale??1);
-    if(speed<=0){trial.speed=0;return;}
-    let budget=speed*dt,travel=0;
-    if(this.energyCapacityKWh) {
-      if(this.energyKWh<=1e-12 && this.remainingM>.0001) {this.block('动力电量耗尽，车辆原地等待救援');return;}
-      const costPerMeter=this.driveRate+this.auxRate/speed;
-      if(costPerMeter>0)budget=Math.min(budget,this.energyKWh/costPerMeter);
-    }
-    while(this.cursor<this.path.length) {
-      const next=this.path[this.cursor],d=span(trial.pose,next);
-      if(d<=1e-8){this.cursor++;continue;}
-      if(budget<=1e-12)break;
-      const distance=Math.min(budget,d);
-      trial.pose={...trial.pose,...poseAt(trial.pose,next,distance/d)};
-      budget-=distance;travel+=distance;
-      if(distance>=d-1e-9)this.cursor++;
-    }
-    this.remainingM=Math.max(0,this.remainingM-travel);
-    this.use(travel,0,travel/speed);trial.speed=dt>0?travel/dt:0;
-    // A remote water point can project onto a future wash lane. Keep task
-    // progress at the break while the service odometer tracks the detour.
-    trial.meters=this.checkpoint.meters;
+    const frame=trial.sensors,pose=frame?.pose;
+    const halt=reason=>{trial.speed=0;this.block(reason);};
+    if(!validPose(pose) || frame.usable===false || !Number.isFinite(frame.odometerM) || !Number.isFinite(frame.speedMps) ||
+       trial.rtk?.usable===false)return halt('补给定位或轮速反馈不可用，车辆停车');
+    if(frame.obstacle)return halt('补给通道实时探障触发，车辆停车');
+    const measured=frame.odometerM-(this.lastOdometer??frame.odometerM);
+    this.lastOdometer=frame.odometerM;
+    if(measured<-.001 || Math.abs(measured-this.expectedM)>.055 ||
+       (this.expectedM>.01 && measured<=0))return halt('补给里程观测异常，车辆停车');
+    // Encoder bins below two millimetres are absorbed by the velocity
+    // prediction. Larger innovations shift the corridor station this tick.
+    const ds=Math.abs(measured-this.expectedM)<.002 ? this.expectedM : Math.max(0,measured);
+    const {p,cursor,distance}=followDistance(this.path,this.reference,this.cursor,ds);
+    this.reference=p;this.cursor=cursor;this.remainingM=Math.max(0,this.remainingM-distance);
+    this.trackingErrorM=span(pose,p);
+    const yawError=rad(pose.yaw-p.yaw);
+    if(this.trackingErrorM>.32 || Math.abs(yawError)>.18)
+      return halt('补给定位超出通道跟踪容差，车辆停车');
     if(this.cursor>=this.path.length) {
+      if(this.trackingErrorM>.05 || Math.abs(yawError)>.03)
+        return halt('补给路段终点观测超出容差，车辆停车');
       trial.speed=0;this.remainingM=0;
       if(this.phase==='returning') {
-        // Only advance the task station once the truck physically reaches
-        // the planned join. No pose assignment or artificial odometer jump.
         trial.meters=this.home.resumeM??this.checkpoint.meters;
         if(this.home.resumeM!=null)this.forecast(trial);
         trial.previousId=null;trial.current=null;trial.transfer=null;
@@ -576,9 +657,42 @@ export class ServiceController {
           this.dock=new DockingTrial(this.scene.vehicle,this.station.bay,{...this.scene.docking,bayPose:{x:0,y:0,z:0,yaw:0}});
         }
       }
+      return;
     }
+    const speed=speedMps*(trial.rtk?.speedScale??1)*(this.trackingErrorM>.08 ? .5 : 1);
+    if(speed<=0)return halt('补给定位无解，车辆停车');
+    let budget=speed*dt;
+    if(this.energyCapacityKWh) {
+      const battery=Math.min(this.stock.energyKWh,this.energyKWh);
+      if(battery<=1e-12)return halt('动力电量耗尽，车辆原地等待救援');
+      const costPerMeter=this.driveRate+this.auxRate/speed;
+      if(costPerMeter>0)budget=Math.min(budget,battery/costPerMeter);
+    }
+    // Steer in the estimated vehicle frame. Only the actuation below touches
+    // the physical pose. A shifted observation cannot teleport the truck.
+    const preview=followDistance(this.path,p,cursor,budget),q=preview.p;
+    const lateral=(pose.y-p.y)*Math.cos(p.yaw)-(pose.x-p.x)*Math.sin(p.yaw);
+    const correction=clamp(-(Math.abs(lateral)>.018?lateral:0)*.7-
+      (Math.abs(yawError)>.002?yawError:0)*1.5,-.12,.12);
+    const d=preview.distance,travel=trial.instruments.distance(d);
+    const scale=d>0?travel/d:0;
+    const turn=rad(q.yaw-p.yaw)*scale+correction*travel;
+    const chord=rad(Math.atan2(q.y-p.y,q.x-p.x)-p.yaw)+.5*correction*travel;
+    const body=trial.pose,heading=body.yaw+chord,displacement=span(q,p)*scale;
+    const proposed={...body,x:body.x+Math.cos(heading)*displacement,y:body.y+Math.sin(heading)*displacement,
+      yaw:rad(body.yaw+turn),z:(body.z??0)+((q.z??0)-(p.z??0))*scale,
+      pitch:(body.pitch??0)+((q.pitch??0)-(p.pitch??0))*scale,
+      roll:(body.roll??0)+((q.roll??0)-(p.roll??0))*scale};
+    // Independent mechanical veto, without steering hints from the simulator.
+    const actuated=trial.instruments.steer(body,proposed,dt);
+    this.physicalClearance??=new BodyClearance(this.scene);
+    if(!this.physicalClearance.clear(actuated,0))return halt('车辆实体与补给通道障碍干涉，停车');
+    trial.pose=actuated;this.expectedM=d;
+    this.use(travel,0,dt);trial.speed=dt>0?travel/dt:0;
+    trial.meters=this.checkpoint.meters;
   }
   alignedPose(trial) {
+    if(!Number.isFinite(trial.sensors?.speedMps) || trial.sensors.usable===false)return null;
     const b=this.station.bay,r=this.baySensor?.(trial.pose,b);
     if(!r || ![r.x,r.y,r.z,r.yaw,r.pitch,r.roll].every(Number.isFinite))return null;
     const c=Math.cos(b.yaw),s=Math.sin(b.yaw);
@@ -586,12 +700,13 @@ export class ServiceController {
       yaw:rad(b.yaw+r.yaw),pitch:r.pitch,roll:r.roll};
     // Observations authorize the operation. Independently veto real geometric
     // interference even if a biased or quantized reading looks aligned.
-    return this.aligned(trial,pose) && this.aligned(trial,trial.pose)?pose:null;
+    return this.aligned(trial,pose,trial.sensors?.speedMps) &&
+      this.aligned(trial,trial.pose,trial.speed)?pose:null;
   }
-  aligned(trial,pose) {
+  aligned(trial,pose,measuredSpeed) {
     const bay=this.station.bay;
     const c=this.scene.docking;
-    if(this.kind==='battery')return parkingAlignment(this.scene.vehicle,pose,bay,c,trial.speed).aligned;
+    if(this.kind==='battery')return parkingAlignment(this.scene.vehicle,pose,bay,c,measuredSpeed).aligned;
     if(!this.inlet || trial.armMode!=='stowed')return false;
     // Compare the tank mouth, not just the body origin. A small heading error
     // at the front axle can put the vertical pipe outside a rear-mounted inlet.
@@ -599,7 +714,7 @@ export class ServiceController {
     const tolerance=Math.min(c?.positionToleranceM??.035,.035,this.inlet.radiusM-this.inlet.nozzleRadiusM);
     return Math.hypot(actual.x-desired.x,actual.y-desired.y,actual.z-desired.z)<=tolerance &&
       Math.abs(rad(pose.yaw-bay.yaw))<=(c?.headingToleranceRad??Math.PI/120) &&
-      Math.abs(trial.speed)<=(c?.stoppedMps??.01);
+      Math.abs(measuredSpeed)<=(c?.stoppedMps??.01);
   }
   moveNozzle(trial,dt) {
     if(!this.alignedPose(trial)){this.block('注水口对位失效，水阀关闭，车辆保持停车');return;}
@@ -624,24 +739,28 @@ export class ServiceController {
     return this.nozzleAlignment===1 && this.nozzleProgress===1 && !!this.alignedPose(trial);
   }
   fill(seconds,trial) {
-    if(this.phase!=='filling')return;
+    if(this.phase!=='filling' || !this.requireStock())return;
     if(!this.inserted(trial)){this.block('注水对接失效，水阀关闭，车辆保持停车');return;}
     const remaining=this.waterCapacityL-this.waterL;
-    const amount=Math.min(remaining,seconds*this.fillRate);
+    const amount=Math.min(remaining,this.waterCapacityL-this.stock.waterL,seconds*this.fillRate);
     this.waterAddedL+=amount;
     this.waterL=amount===remaining ? this.waterCapacityL : this.waterL+amount;
-    if(this.waterL===this.waterCapacityL)this.phase='lifting';
+    if(this.requireStock() && (this.waterL===this.waterCapacityL || this.stock.waterL>=this.waterCapacityL-1e-9))this.phase='lifting';
   }
   finishStop() {
     const from=this.station;
     this.lastStop={id:from.id,kind:from.kind};
     this.completedStops++;this.dock=null;
     if(this.cellDemand===from.kind)this.cellDemand=null;
+    if(this.demand()===from.kind) {
+      this.block('补给后余量反馈仍无法满足作业预算，停车检查');
+      return;
+    }
     if(this.demand())this.dispatch(from);
     else this.follow(this.home,'returning');
   }
   charge(seconds,trial) {
-    if(this.phase!=='charging'||!this.dock)return;
+    if(this.phase!=='charging'||!this.dock || !this.requireStock())return;
     const pose=this.alignedPose(trial);
     if(!pose){this.dock.fail();this.block('充电对位反馈失效，车辆保持停车');return;}
     const rate=this.dock.config.powerKW*this.dock.config.efficiency/3600;
@@ -649,16 +768,17 @@ export class ServiceController {
     // A partial automatic top-up must still cover the selected return path.
     const target=Math.min(this.energyCapacityKWh,Math.max(this.energyCapacityKWh*this.chargeTargetSoc,
       this.chargeStartKWh+.01,this.disconnectReserve+.01));
-    if(this.autoConfirm)seconds=Math.min(seconds,Math.max(0,target-before.storedKWh)/rate);
-    const result=this.dock.step(seconds,{pose,speedMps:trial.speed});
+    if(this.autoConfirm)seconds=Math.min(seconds,Math.max(0,target-this.stock.energyKWh)/rate);
+    const result=this.dock.step(seconds,{pose,speedMps:trial.sensors.speedMps});
     this.chargeSeconds+=Math.max(0,result.storedKWh-before.storedKWh)/rate;
     this.energyKWh=result.storedKWh;
+    if(!this.requireStock())return;
     if(result.phase==='full'){this.dock.disconnect();this.finishStop();}
     else if(result.phase==='fault')this.block('充电连接中断，车辆保持停车');
-    else if(this.autoConfirm && this.energyKWh>=target-1e-9)this.disconnect(trial);
+    else if(this.autoConfirm && this.stock.energyKWh>=target-1e-9)this.disconnect(trial);
   }
   confirm(trial) {
-    if(this.phase!=='awaiting')return;
+    if(this.phase!=='awaiting'||!this.requireStock())return;
     if(this.kind==='water'){
       if(this.inserted(trial))this.phase='filling';
       return;
@@ -666,7 +786,7 @@ export class ServiceController {
     if(!this.alignedPose(trial)||this.dock?.snapshot().phase!=='awaiting-connection')return;
     const connected=this.dock.confirmConnection();
     if(connected.phase==='fault'){this.block('充电连接未建立');return;}
-    this.chargeStartKWh=this.energyKWh;
+    this.chargeStartKWh=this.stock.energyKWh;
     let remaining=this.home.distance;
     if(this.needsWater()) {
       const water=this.choose('water',this.station,this.energyCapacityKWh-this.requiredEnergy);
@@ -676,14 +796,15 @@ export class ServiceController {
     this.phase='charging';
   }
   canDisconnect() {
-    return this.phase==='charging' && this.energyKWh>this.chargeStartKWh+1e-9 && this.energyKWh>this.disconnectReserve;
+    return this.phase==='charging' && !!this.stock && this.stock.energyKWh>this.chargeStartKWh+1e-9 && this.stock.energyKWh>this.disconnectReserve;
   }
   disconnect(trial) {
-    if(!this.canDisconnect()||!this.alignedPose(trial))return;
+    if(this.phase!=='charging'||!this.requireStock()||!this.canDisconnect()||!this.alignedPose(trial))return;
     this.dock.disconnect();
     this.finishStop();
   }
   tick(trial,dt) {
+    if(this.phase!=='blocked' && !this.requireStock())trial.speed=0;
     if(this.phase==='work') {
       this.admission(trial);
       if(this.phase==='work')return false;
@@ -699,7 +820,7 @@ export class ServiceController {
       if(!pose)this.block('补给位对位观测缺失或超出容差，车辆保持停车');
       else if(this.kind==='battery') {
         if(this.dock.phase==='idle')this.dock.start({pose,storedKWh:this.energyKWh});
-        const s=this.dock.step(dt,{pose,speedMps:0});
+        const s=this.dock.step(dt,{pose,speedMps:trial.sensors.speedMps});
         if(s.phase==='awaiting-connection')this.phase='awaiting';
         else if(s.phase==='fault')this.block('电口位置或朝向无法对准');
       } else {
@@ -722,6 +843,8 @@ export class ServiceController {
       resumeM:this.station?this.home?.resumeM??null:null,
       resumeLabel:this.station?this.home?.resumeLabel??null:null,
       returnPath:this.station && this.home?.resumeM!=null?this.home.path:null,
+      measuredWaterL:this.stock?.waterL??null,measuredEnergyKWh:this.stock?.energyKWh??null,
+      stockValid:!!this.stock,trackingErrorM:this.trackingErrorM??null,
       budget:this.budget?{...this.budget}:null,
       canRetry:this.phase==='blocked' && !!this.retryContext,
       stationId:this.station?.id??null,stationLabel:this.station?.label??this.station?.id??null,

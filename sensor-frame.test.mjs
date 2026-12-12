@@ -83,11 +83,11 @@ test('作业头缺失和退化点集不能退回真值，镜道上存在目标�
   assert.ok(s.targetId);assert.equal(s.observedId,null);assert.equal(s.armDeployment,0);assert.equal(s.cleanedAreaM2,0);
 });
 
-test('固定角标与测距输入，改变仿真实体位置只能影响独立验收，不能改变驾驶、伺服或判完指令',()=>{
+test('固定角标、测距和接触力输入，改变仿真实体位置只能影响独立验收，不能改变驾驶、伺服或判完指令',()=>{
   const scene=fixture(),source=scene.mirrors;
   const trial=new CleaningTrial(scene,ids);
   const displaced=source.map(m=>({...m,y:m.y-.3,azimuth:m.azimuth+.01}));
-  const other=new CleaningTrial({...scene,mirrors:displaced},ids,{receiver:args=>receiveMirrors({...args,near:source})});
+  const other=new CleaningTrial({...scene,mirrors:displaced},ids,{forceReceiver:()=>trial.forceN,receiver:args=>receiveMirrors({...args,near:source})});
   let a,b;
   for(let i=0;i<700 && !trial.done;i++){
     a=trial.step(.1,source);b=other.step(.1,displaced);

@@ -2,6 +2,7 @@
 // Control sees range returns, decoded marker IDs and task annotations. A visible
 // OctoMap cell alone grants neither a mirror pose nor permission to wash.
 import {localToWorld,vehicleFrame} from './truck.mjs';
+import {bearing,environment,transmission} from './optical-feedback.mjs';
 import {observeCorners} from './corner-echo.mjs';
 
 const sub=(a,b)=>({x:a.x-b.x,y:a.y-b.y,z:a.z-b.z});
@@ -26,14 +27,17 @@ function occludes({m,u,v,n},origin,ray) {
 // A sparse surface scanner. The sampling lattice is a quadrature on the
 // reflector, not a set of known landmarks. Drop misses and quantize the
 // slant range before fitting. The decoder never sees lattice indices.
-function sample(p,panels,{origin,contains,range},resolution) {
+function sample(p,panels,{origin,contains,range},resolution,env,up) {
   const {m,u,v}=p,points=[];
   for(let i=-2;i<=2;i++)for(let j=-2;j<=2;j++) {
     const q=add(add(m,u,m.width*i/4),v,m.height*j/4);
     const ray=sub(q,origin),d=norm(ray);
     if(!d || d>range || !contains(q.x,q.y,q.z,0))continue;
     if(panels.some(other=>other!==p && occludes(other,origin,ray)))continue;
-    points.push(add(origin,ray,Math.round(d/resolution)*resolution/d));
+    // The independent side range heads are optical. Only keep returns
+    // above the simulated range-dependent receiver threshold.
+    if(transmission(env,d)*range<d)continue;
+    points.push(add(origin,bearing(ray,up,env),Math.round(d/resolution)*resolution/d));
   }
   return points;
 }
@@ -64,12 +68,26 @@ export function fitSurface(points,origin,dimensions,anchor) {
   return {id,width,height,...center,azimuth:Math.atan2(n.y,n.x),tilt:Math.atan2(Math.hypot(n.x,n.y),n.z),samples:points.length};
 }
 
-export function receiveMirrors({pose,near,observer,mask,models,lighting,anchor,target}) {
-  const result={echoes:null,visible:[],work:[],obstacles:[]};
+export function receiveMirrors({pose,near,observer,mask,models,lighting,anchor,target,feedback}) {
+  const env=environment(feedback,lighting);
+  const camera={mode:env.mode,frames:0,detected:0,contrast:0,corrections:0,accepted:false};
+  const result={echoes:null,visible:[],work:[],obstacles:[],camera};
   if(!observer || !mask)return result;
   const broad=observer.sense(pose,near,mask);
   const corners=['lidar','mmwave'].includes(models.nextMirror?.model);
-  if(corners)result.echoes=observeCorners(pose,broad,near,observer,mask,models.nextMirror,lighting);
+  if(corners) {
+    // Keep optical telemetry separate. Daylight changes the image contrast
+    // but does not alter the standalone millimetre-wave radar measurement.
+    const rows=observeCorners(pose,broad,near,observer,mask,models.nextMirror,lighting,feedback);
+    result.echoes=rows.map(({camera:c,...echo})=>{
+      camera.frames+=c.frames;
+      camera.detected+=c.detected;
+      camera.corrections+=c.corrections;
+      camera.contrast=Math.max(camera.contrast,c.contrast);
+      camera.accepted ||= c.accepted;
+      return echo;
+    });
+  }
   if(!broad.length)return result;
   const cfg=models.currentMirror,frame=vehicleFrame(pose);
   const receivers=[];
@@ -88,8 +106,8 @@ export function receiveMirrors({pose,near,observer,mask,models,lighting,anchor,t
     for(const r of receivers) {
       const front=dot(sub(r.origin,m),n)>0;
       const side=work && front && (cfg.model==='all'||r.work);
-      if(!m.background && !side && !(candidate && front))continue;
-      const points=sample(p,panels,r,(cfg?.resolutionMm??1)/1000);
+      if(!m.background && (env.mismatch || (!side && !(candidate && front))))continue;
+      const points=sample(p,panels,r,(cfg?.resolutionMm??1)/1000,env,frame.up);
       const reading=fitSurface(points,r.origin,m,m.id===anchor?.id?anchor:null);
       if(!reading) {
         // A single return still marks an occupied cell. It cannot support

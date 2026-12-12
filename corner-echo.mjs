@@ -1,6 +1,7 @@
 // Marker coordinates use the glass centre as origin. Local X spans the width,
 // Y the height and Z points out of the glass, matching the rendered panel.
 import {MIRROR_RADIUS,pointCellKey,prismCellKeys} from './engine.mjs';
+import {bearing,environment,transmission,imager,imageMatch} from './optical-feedback.mjs';
 import {localToWorld,vehicleFrame} from './truck.mjs';
 
 const signs=[[-1,-1],[1,-1],[1,1],[-1,1]];
@@ -41,7 +42,7 @@ function axes(m) {
 function panel(m) {
   const {u,v,n}=axes(m);
   const w=m.width/2+rim,b=m.height/2+rim;
-  return {m,u,v,n,slabs:[[u,-w,w],[v,-b,b],[n,frameBack,0]]};
+  return {m,u,v,n,radius:Math.sqrt(w*w+b*b+frameBack*frameBack),slabs:[[u,-w,w],[v,-b,b],[n,frameBack,0]]};
 }
 
 function rotate({u,v,n},{x,y,z}) {
@@ -86,7 +87,11 @@ export function markerCells(m,settings) {
 
 // Clip the ray up to the marker against the finite glass/frame envelopes.
 // Include the target's own frame, which can obscure its far radar corners.
-function blocks({m,slabs},origin,ray) {
+function blocks({m,slabs,radius},origin,ray) {
+  // Cheap rejection of panels outside the ray segment's bounding box.
+  const dx=m.x-origin.x,dy=m.y-origin.y;
+  if(dx<Math.min(0,ray.x)-radius || dx>Math.max(0,ray.x)+radius ||
+     dy<Math.min(0,ray.y)-radius || dy>Math.max(0,ray.y)+radius)return false;
   const p=diff(origin,m);
   let enter=0,leave=1;
   for(const [axis,low,high] of slabs) {
@@ -103,7 +108,7 @@ function blocks({m,slabs},origin,ray) {
   return true;
 }
 
-function response(mark,normal,ray,range,settings) {
+function response(mark,normal,ray,range,settings,spacingTan) {
   if(mark.face==='omni') {
     // Ideal multi-aspect package. Relative monostatic power scales as RCS/R^4.
     // Assume geometrically similar elements at one frequency with RCS ~ d^4.
@@ -115,7 +120,7 @@ function response(mark,normal,ray,range,settings) {
   // Projected area approximates the small patch solid angle times range^2.
   const incidence=Math.max(0,-dot(normal,ray)/range);
   const area=mark.height*(mark.face==='side'?mark.depth:mark.width);
-  const spacing=range*Math.tan(settings.resolutionDeg*Math.PI/180);
+  const spacing=range*spacingTan;
   return area*incidence/(spacing**2*settings.minSamples);
 }
 
@@ -171,43 +176,81 @@ function solvePose({id,width,height},samples,byCorner) {
   return {id,width,height,azimuth,tilt,...center};
 }
 
-function measure(p,pose,panels,receivers,settings,retained) {
+// Match a decoded corner to the calibrated mounting pattern. A malformed
+// index or mutually inconsistent baselines must not create a new pose.
+function consistent(samples,point,mark,tolerance) {
+  for(const row of samples) {
+    const a=diff(row.mark,mark),b=diff(row.point,point);
+    if(Math.abs(Math.sqrt(dot(a,a))-Math.sqrt(dot(b,b)))>tolerance)return false;
+  }
+  return true;
+}
+
+function measure(p,pose,panels,receivers,settings,retained,env,marks) {
+  const camera={mode:env.mode,frames:0,detected:0,contrast:0,corrections:0,accepted:false};
+  let seen=0;
+  let rejected=false;
   const m=p.m,byCorner=new Map(),counts={front:0,back:0,side:0,omni:0},returns=[],samples=[];
   let rangeM=null;
-  for(const mark of markers(m,settings)) {
+  for(const mark of marks) {
     const offset=rotate(p,mark),actual=along(m,offset,1);
     const normal=mark.normal && rotate(p,mark.normal);
-    for(const {sensor,origin,contains,index} of receivers) {
+    for(const {sensor,origin,contains,index,imaging,up} of receivers) {
       if(!contains(actual.x,actual.y,actual.z,0))continue;
       const ray=diff(actual,origin),range=Math.hypot(ray.x,ray.y,ray.z);
       if(range<=1e-8 || range>sensor.range)continue;
-      const strength=response(mark,normal,ray,range,settings)*retained;
+      const strength=response(mark,normal,ray,range,settings,env.spacingTan)*retained*
+        (mark.face==='omni'?env.radar:transmission(env,range)**2);
       if(strength<1 || panels.some(other=>blocks(other,origin,ray)))continue;
-      // One-millimetre range bins for this study. Bearing and receiver
-      // extrinsics are still assumed known, independently of the range bias.
+      // One-millimetre range bins. Simulate the receiver measuring
+      // an incorrect bearing even when the physical target remains still.
       const measured=Math.round(1000*range+settings.rangeBiasMm)/1000;
       if(measured<=0)continue;
-      const point=along(origin,ray,measured/range);
-      returns.push({corner:mark.corner,face:mark.face,sensorId:sensor.id,sensorIndex:index,rangeM:measured,strength,point,origin});
+      let direction=bearing(ray,up,env),match;
+      if(imaging) {
+        const size=Math.sqrt(mark.height*(mark.face==='side'?mark.depth:mark.width)*env.clearArea);
+        const incidence=normal?Math.max(0,-dot(normal,ray)/range):1;
+        match=imageMatch(imaging,env,ray,direction,range,size,incidence,p.n);
+        camera.frames++;
+        camera.contrast=Math.max(camera.contrast,match.contrast);
+        if(match.detected && !(seen&(1<<mark.corner))){seen|=1<<mark.corner;camera.detected++;}
+        if(match.corrected){direction=match.corrected;camera.corrections++;}
+      }
+      const point=along(origin,direction,measured/range);
+      // Inject a corrupt corner code after reception. Preserve raw hits
+      // for inspection but never let invalid IDs enter the servo or tracker.
+      const corner=env.mismatch?-1:mark.corner;
+      const accepted=corner>=0 && (env.mode!=='required'||match?.detected);
+      returns.push({corner,face:mark.face,sensorId:sensor.id,sensorIndex:index,rangeM:measured,strength,point,origin,
+        accepted});
       counts[mark.face]++;
       rangeM=rangeM===null?measured:Math.min(measured,rangeM);
-      byCorner.set(mark.corner,(byCorner.get(mark.corner)??0)+1);
+      if(!accepted)continue;
+      if(!consistent(samples,point,mark,.08+Math.abs(settings.rangeBiasMm)/500))rejected=true;
+      byCorner.set(corner,(byCorner.get(corner)??0)+1);
       samples.push({mark,point});
     }
   }
-  const estimate=byCorner.size>=settings.minCorners?solvePose(m,samples,byCorner):null;
+  if(rejected)for(const hit of returns)hit.accepted=false;
+  const {id,width,height}=m;
+  const estimate=!rejected && byCorner.size>=settings.minCorners?
+    solvePose({id,width,height},samples,byCorner):null;
+  camera.accepted=camera.detected>0 && !!estimate;
   const lateralM=estimate?(pose.x-estimate.x)*Math.cos(estimate.azimuth)+(pose.y-estimate.y)*Math.sin(estimate.azimuth):null;
-  return {mirrorId:m.id,corners:byCorner.size,echoes:returns.length,...counts,rangeM,lateralM,estimate,returns};
+  return {mirrorId:m.id,camera,associationRejected:rejected||(env.mismatch && returns.length>0),
+    corners:rejected?0:byCorner.size,echoes:returns.length,...counts,rangeM,lateralM,estimate,returns};
 }
 
 // With one live marker the translation residual is observable under the
 // previously measured orientation. It cannot initialize a track or authorize
 // contact. Reject unmatched returns rather than extrapolating through silence.
 export function markerResidual(estimate,echo,settings) {
-  if(!estimate || estimate.id!==echo?.mirrorId || !echo.returns.length)return null;
+  if(!estimate || estimate.id!==echo?.mirrorId || !echo.returns.length || echo.associationRejected)return null;
+  const hits=echo.returns.filter(hit=>hit.accepted!==false);
+  if(!hits.length)return null;
   const shape=markers(estimate,settings),basis=axes(estimate);
   let worst=0;
-  for(const hit of echo.returns) {
+  for(const hit of hits) {
     const mark=shape.find(m=>m.corner===hit.corner && m.face===hit.face);
     if(!mark)return null;
     const delta=diff(hit.point,along(estimate,rotate(basis,mark),1));
@@ -218,13 +261,14 @@ export function markerResidual(estimate,echo,settings) {
 
 // 'visible' is the OctoMap broad phase. The narrow phase tests actual marker
 // centres against the same mounted fields. Nearby background mirrors only occlude.
-export function observeCorners(pose,visible,near,observer,sensorMask,settings,lighting) {
+export function observeCorners(pose,visible,near,observer,sensorMask,settings,lighting,feedback) {
   if(!['lidar','mmwave'].includes(settings?.model) || !visible.length || !sensorMask)return [];
-  const frame=vehicleFrame(pose),receivers=[];
+  const frame=vehicleFrame(pose),receivers=[],env=environment(feedback,lighting);
   for(const [i,contains] of observer.fields(pose,sensorMask).entries()) {
     if(!contains)continue;
     const sensor=observer.sensors[i];
-    receivers.push({sensor,index:i,origin:localToWorld(sensor,pose,frame),contains});
+    receivers.push({sensor,index:i,origin:localToWorld(sensor,pose,frame),contains,
+      up:frame.up,imaging:env.mode==='off'?null:imager(sensor,frame)});
   }
   // The receiver looks at separate markers. Glass cleanliness is a scenario
   // label until measurements relate it to usable tape area or radar power.
@@ -232,9 +276,24 @@ export function observeCorners(pose,visible,near,observer,sensorMask,settings,li
   // A daylight penalty represents a higher optical detection threshold.
   // No lighting argument means a controlled reference without background loss.
   const opticalLoss=lighting?.period==='day'?lighting.dayLossDb??0:0;
-  const retained=settings.model==='lidar'?(settings.tapeClearPct??100)/100*10**(-opticalLoss/10):
+  env.spacingTan=settings.model==='lidar'?Math.tan(settings.resolutionDeg*Math.PI/180):0;
+  env.clearArea=settings.model==='lidar'?(settings.tapeClearPct??100)/100:1;
+  const retained=settings.model==='lidar'?env.clearArea*10**(-opticalLoss/10):
     10**(-(settings.reflectorLossDb??0)/10);
   const ids=new Set(visible.map(m=>m.id));
   const panels=near.filter(m=>(m.x-pose.x)**2+(m.y-pose.y)**2<=MIRROR_RADIUS**2).map(panel);
-  return panels.filter(({m})=>!m.background && ids.has(m.id)).map(p=>measure(p,pose,panels,receivers,settings,retained));
+  // A run of matching panels uses the same local mounting layout. Avoid
+  // caching world coordinates or retaining panels outside this frame.
+  let width,height,marks;
+  const rows=[];
+  for(const p of panels) {
+    const m=p.m;
+    if(m.background || !ids.has(m.id))continue;
+    if(!marks || width!==m.width || height!==m.height) {
+      width=m.width;height=m.height;
+      marks=markers(m,settings);
+    }
+    rows.push(measure(p,pose,panels,receivers,settings,retained,env,marks));
+  }
+  return rows;
 }

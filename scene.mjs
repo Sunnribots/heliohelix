@@ -1,3 +1,4 @@
+import {resolveFeedback} from './feedback.mjs';
 import {resolveModels,resolveLighting} from './models.mjs';
 import {alignFieldMirrors,interpolateRing} from './ring-geometry.mjs';
 import {TRUCK_SIZE, normalizeTruck, truckSensors, transportWidth} from './truck.mjs';
@@ -198,6 +199,13 @@ function serviceOptions(service, route, mirrors=[]) {
     if(!Number.isFinite(service[key]) || service[key]<=0 || key==='chargeTargetSoc' && service[key]>1)
       throw Error('补给参数 '+key+' 超出范围');
     config[key]=service[key];
+  }
+  if (service.navigationObstacles!==undefined) {
+    const rows=service.navigationObstacles;
+    if(!Array.isArray(rows) || rows.length>8000 || rows.some(r=>!r || !validPoint(r) || !safeWorldPoint(r) ||
+       ![r.yaw,r.length,r.width].every(Number.isFinite) || r.width<=0 || r.length<=0 || r.width>100 || r.length>100 ||
+       typeof r.evidence!=='string' || !r.evidence.trim()))throw Error('导航障碍需要有效的矩形范围和依据');
+    config.navigationObstacles=rows.map(({x,y,yaw,length,width,evidence})=>({x,y,yaw,length,width,evidence}));
   }
   if (service.obstacleMirrors !== undefined) {
     const mirrorIds = new Set(mirrors.map(m=>m.id));
@@ -461,7 +469,7 @@ export function importScene(doc, options = {}) {
   if (!isRecord(doc)) throw new Error('请选择场景 JSON 对象');
   if(doc.template==='factory' && !doc.route && !doc.geometry && !doc.snapshot) {
     const demo=createDemo(doc.mirrorFormat,doc.workSections,{serviceDemo:doc.serviceDemo===true});
-    return importScene({...demo,lighting:doc.lighting,service:doc.service??demo.service,heliohelix:doc.heliohelix,models:doc.models,interactions:doc.interactions,actors:doc.actors},options);
+    return importScene({...demo,feedback:doc.feedback,mission:doc.mission,lighting:doc.lighting,service:doc.service??demo.service,heliohelix:doc.heliohelix,models:doc.models,interactions:doc.interactions,actors:doc.actors},options);
   }
   const snapshot = doc.snapshot ?? doc;
   const geometry = snapshot.geometry ?? snapshot;
@@ -512,6 +520,7 @@ export function importScene(doc, options = {}) {
       source: String(doc.source || '本地场景文件'), provenance: doc.provenance ?? {kind: 'native'},
       vehicle, docking:dockingFor(vehicle,config.docking === undefined ? doc.docking : config.docking),
       ...actorOptions(config.actors ?? doc.actors),
+      feedback:resolveFeedback(config.feedback??doc.feedback),mission:config.mission??doc.mission,
       ...modelOptions(config.models ?? doc.models),lighting:resolveLighting(config.lighting??doc.lighting),
       ...interactionOptions(config.interactions ?? doc.interactions ?? vehicle.interactions),
       ...serviceOptions(config.service ?? doc.service,route,mirrors),
@@ -606,6 +615,7 @@ export function importScene(doc, options = {}) {
     source: ['SOSSIM', snapshot.geometry_revision == null ? '' : 'DT V' + snapshot.geometry_revision,
       slice?.displayName ?? (road.key || road.id),slice?.source ?? '三维姿态为模板'].filter(Boolean).join(' · '),
     ...actorOptions(config.actors),
+    feedback:resolveFeedback(config.feedback??snapshot.feedback),mission:config.mission??snapshot.mission,
     ...modelOptions(config.models ?? snapshot.models),lighting:resolveLighting(config.lighting??snapshot.lighting),
     ...interactionOptions(config.interactions ?? snapshot.interactions ?? vehicle.interactions),...(config.terrain ? {terrain:checkedTerrain(config.terrain)} : {}),
     vehicle, docking:dockingFor(vehicle,config.docking), sensors, route, mirrors,...supply,...(fieldContext?{fieldContext}:{}),

@@ -1,0 +1,58 @@
+#feedbackRow {display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;margin-top:10px}
+#feedbackSummary {color:var(--muted);font-size:12px;flex:1 1 230px}
+#openFeedback {color:var(--accent);font-weight:600}
+#feedbackDialog {
+  width:min(748px,calc(100vw - 24px));max-width:none;max-height:none;
+  background:var(--panel);color:var(--ink);border:1px solid var(--line);
+  border-radius:12px;padding:0;box-shadow:0 16px 54px #0b221d38;
+}
+#feedbackDialog::backdrop {background:#0b231c75}
+#feedbackForm {
+  display:grid;grid-template-rows:auto minmax(0,1fr) auto;max-height:calc(100dvh - 36px);
+  font-size:13px;font-variant-numeric:tabular-nums;
+}
+#feedbackForm header,#feedbackForm footer {
+  display:flex;align-items:center;gap:9px;background:white;padding:14px 20px;
+}
+#feedbackForm header {justify-content:space-between;border-bottom:1px solid var(--line)}
+#feedbackForm h2 {font-size:17px}
+#feedbackForm p {font-size:12px;color:var(--muted);line-height:1.6}
+#feedbackForm .feedback-scroll {overflow:auto;overscroll-behavior:contain;padding:14px 20px 18px;scrollbar-width:thin}
+#feedbackForm .feedback-presets {display:flex;gap:6px;flex-wrap:wrap;margin:8px 0 5px}
+#feedbackForm .feedback-presets button {padding:5px 9px;font-size:12px}
+#feedbackForm button[aria-pressed=true] {color:#154e36;background:#e6f1e8;border-color:#81af90}
+#feedbackForm fieldset {padding:0;margin:16px 0 0;border:none;min-width:0}
+#feedbackForm legend {font-size:13px;font-weight:600;padding:0}
+#feedbackForm .feedback-fields {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px 12px;margin-top:8px}
+#feedbackForm label {display:grid;gap:4px;min-width:0;color:var(--muted);font-size:12px}
+#feedbackForm label.changed {color:var(--accent);font-weight:600}
+#feedbackForm :is(input[type=number],select) {
+  width:100%;min-width:0;height:34px;background:white;border:1px solid #bdccc1;
+  border-radius:5px;color:var(--ink);padding:5px 8px;font-size:13px;font-weight:400;
+}
+#feedbackForm label.changed :is(input[type=number],select) {border-color:#7ba68b;background:#f4faf4}
+#feedbackForm label.changed input[type=number]:invalid {border-color:#b44323;background:#fff1ec}
+#feedbackForm .feedback-faults label {
+  display:flex;align-items:center;gap:8px;border-radius:5px;padding:8px;
+  border:1px solid var(--line);cursor:pointer;background:white;color:var(--ink)
+}
+#feedbackForm .feedback-faults label.changed {background:#fff1d9;border-color:#d4ad69;color:#734819}
+#feedbackForm [type=checkbox] {accent-color:#97540c}
+#feedbackForm footer {border-top:1px solid var(--line)}
+#feedbackDraft {margin-right:auto}
+#feedbackForm .feedback-error {color:#942e1c}
+@media (max-width:610px) {
+  #feedbackForm header,#feedbackForm footer,#feedbackForm .feedback-scroll {padding:12px 14px}
+  #feedbackForm .feedback-fields {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  #feedbackForm label:has(select) {grid-column:1/-1}
+  #feedbackForm :is(input[type=number],select) {font-size:16px;height:38px}
+  #feedbackForm .feedback-faults label {min-height:40px}
+  #feedbackForm footer {flex-wrap:wrap;justify-content:flex-end;gap:6px}
+  #feedbackDraft {flex-basis:100%}
+  #feedbackForm button {min-height:36px}
+}
+@media (max-height:450px) {
+  #feedbackForm {max-height:calc(100dvh - 12px)}
+  #feedbackForm header,#feedbackForm footer {padding-block:6px}
+  #feedbackForm header p {display:none}
+}

@@ -2,6 +2,10 @@ const metres = (n,digits=2) => Number.isFinite(n) ? n.toFixed(digits)+' m' : '�
 const mm = n => Number.isFinite(n) ? (1000*n).toFixed(0)+' mm' : '—';
 const degrees = n => Number.isFinite(n) ? (n*180/Math.PI).toFixed(1)+'°' : '—';
 const percent = n => Number.isFinite(n) ? (100*n).toFixed(0)+'%' : '—';
+const cameraModes={off:'关闭',assist:'辅助校正',required:'必须匹配'};
+const speed=n=>Number.isFinite(n)?n.toFixed(2)+' m/s':'—';
+const force=n=>Number.isFinite(n)?n.toFixed(1)+' N':'—';
+const position=p=>Number.isFinite(p?.x)&&Number.isFinite(p?.y)?[p.x,p.y].map(n=>n.toFixed(2)).join(', ')+' m':'—';
 const modes = {stowed:'上举收纳','left-low':'左侧下带','left-high':'左侧上带','right-low':'右侧下带','right-high':'右侧上带'};
 const transferStages = {withdraw:'停车缩回小臂',travel:'持臂移车',align:'停车对准下一镜',approach:'调姿后持臂靠镜'};
 
@@ -16,8 +20,11 @@ function jointHold({state,arm}) {
 const quantity=(value,capacity,unit)=>Number.isFinite(value)&&Number.isFinite(capacity)?value.toFixed(1)+' / '+capacity.toFixed(1)+' '+unit:'—';
 const definitions = {
   service: [
-    ['battery','电量',({state,config})=>quantity(state?.service?.energyKWh??config.service?.initialEnergyKWh??(config.vehicle.battery?.initialSoc*config.vehicle.battery?.capacityKWh),config.vehicle.battery?.capacityKWh,'kWh')],
-    ['water','余水',({state,config})=>quantity(state?.service?.waterL??config.service?.initialWaterL??config.vehicle.tank?.capacityL,config.vehicle.tank?.capacityL,'L')],
+    ['meterEnergy','电量读数',({state,config})=>quantity(state?.service?.measuredEnergyKWh,config.vehicle.battery?.capacityKWh,'kWh')],
+    ['meterWater','液位读数',({state,config})=>quantity(state?.service?.measuredWaterL,config.vehicle.tank?.capacityL,'L')],
+    ['trackingError','补给循迹误差',({state})=>errorMm(state?.service?.trackingErrorM)],
+    ['battery','电量真值',({state,config})=>quantity(state?.service?.energyKWh??config.service?.initialEnergyKWh??(config.vehicle.battery?.initialSoc*config.vehicle.battery?.capacityKWh),config.vehicle.battery?.capacityKWh,'kWh')],
+    ['water','余水真值',({state,config})=>quantity(state?.service?.waterL??config.service?.initialWaterL??config.vehicle.tank?.capacityL,config.vehicle.tank?.capacityL,'L')],
     ['lane','核算镜道',({state})=>{
       const b=state?.service?.budget;
       return b?b.label+' · '+b.mirrors+' 面':'待起步';
@@ -56,9 +63,19 @@ const definitions = {
       return section?.kind==='transit'?'换道通行':section?.ringId!=null?'第 '+section.ringId+' 环':section?.id??'—';
     }],
     ['meters','作业里程',({state})=>metres(state?.meters??0,1)],
-    ['heading','车辆航向',({pose})=>degrees(pose.yaw)],
+    ['fusion','融合状态',({state})=>{
+      const s=state?.sensors;
+      return !s?'等待采样':s.reason||(s.usable?'有效':'无效');
+    }],
+    ['fix','融合坐标',({state})=>position(state?.sensors?.pose)],
+    ['fusionYaw','融合航向',({state})=>degrees(state?.sensors?.pose?.yaw)],
+    ['imuYaw','IMU 航向',({state})=>degrees(state?.sensors?.imuYawRad)],
+    ['wheelOdometer','轮速里程',({state})=>metres(state?.sensors?.odometerM)],
+    ['vehicleSpeed','测得车速',({state})=>speed(state?.sensors?.speedMps)],
+    ['sensorAge','数据龄期',({state})=>Number.isFinite(state?.sensors?.ageMs)?Math.round(state.sensors.ageMs)+' ms':'—'],
+    ['heading','航向真值',({pose})=>degrees(pose.yaw)],
     ['steering','前轮等效转角',({state})=>degrees(state?.steering?.frontRad??0)],
-    ['position','场景坐标',({pose})=>[pose.x,pose.y].map(n=>n.toFixed(1)).join(', ')+' m']
+    ['position','坐标真值',({pose})=>[pose.x,pose.y].map(n=>n.toFixed(1)).join(', ')+' m']
   ],
   nextMirror: [
     ['target','目标镜面',({state})=>state?.targetId??'—'],
@@ -86,6 +103,9 @@ const definitions = {
   telescope: [
     ['motion','作动阶段',({state})=>state?.armMotionPhase??'待命'],
     ['target','小臂指令伸出量',({state})=>metres(state?.armTargetExtensionM,3)],
+    ['slidePosition','行程编码器',({state})=>metres(state?.sensors?.slide?.position,3)],
+    ['slideVelocity','编码器速度',({state})=>speed(state?.sensors?.slide?.velocity)],
+    ['brushForce','刷头接触力',({state})=>force(state?.forceN)],
     ['actual','小臂实际伸出量',({state,arm})=>{
       const extension=state?.armExtensionM??arm?.extensionM;
       return extension===0 ? '0.000 m（全缩）' : metres(extension,3);
@@ -100,6 +120,7 @@ const definitions = {
     ['mode','作业侧位',({state,arm})=>modes[state?.armMode??arm?.mode]??'—']
   ],
   armParallel: [
+    ['contactForce','接触力',({state})=>force(state?.forceN)],
     ['measuredGap','测得间隙',({state})=>errorMm(state?.measuredGapM)],
     ['gap','物理间隙真值',({state})=>errorMm(state?.gapM)],
     ['contact','接触保持',({state})=>Number.isFinite(state?.contactHeldS)?state.contactHeldS.toFixed(1)+' s':'—']
@@ -117,6 +138,20 @@ const cornerFields=[
     const lighting=config.lighting;
     return !lighting?'—':lighting.period==='day'?'白昼 · '+lighting.dayLossDb+' dB':'夜间 · 0 dB';
   },'lidar'],
+  ['cameraMode','视觉模式',({state,config})=>cameraModes[state?.camera?.mode??config.feedback?.camera??'off']],
+  ['cameraHits','图像角点 / 图块',({state})=>{
+    const c=state?.camera;
+    return c && c.mode!=='off'?c.detected+' / '+c.frames:'—';
+  }],
+  ['cameraContrast','最高灰度差',({state})=>state?.camera?.frames?String(state.camera.contrast):'—'],
+  ['cameraCorrections','视觉校正',({state})=>state?.camera?.frames?state.camera.corrections+' 次':'—'],
+  ['association','角标关联',({state})=>{
+    const e=state?.cornerEcho;
+    if(!e || !e.echoes)return '—';
+    if(e.associationRejected)return '错码或几何冲突';
+    if(e.estimate)return '通过';
+    return state.camera?.mode==='required' && !e.corners?'缺少图像匹配':'有效角点不足';
+  }],
   ['echoMirror','回波镜号',({state})=>state?.cornerEcho?.mirrorId??'—'],
   ['cornerCount','有效角点 / 门限',({state,config})=>(state?.cornerEcho?.corners??0)+' / '+config.models.nextMirror.minCorners],
   ['cornerFaces','正 / 背 / 侧回波',({state})=>{

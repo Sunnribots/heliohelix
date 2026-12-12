@@ -57,6 +57,16 @@ export function parkingAlignment(vehicle,vehiclePose,stationPose,docking,speedMp
   return alignment(vehicle.chargePort,poseValue(vehiclePose,'车辆停车位'),stationSocket(vehicle,stationPose,config),config,speedMps);
 }
 
+// The standalone exercise starts 6 m outside the bay. Its approach receiver
+// has an assumed 8 m range, 1 mm position bins and 0.01 degree heading bins.
+function approachReceiver(pose,bay) {
+  const dx=pose.x-bay.x,dy=pose.y-bay.y,dz=pose.z-bay.z;
+  if(Math.hypot(dx,dy,dz)>8)return null;
+  const c=Math.cos(bay.yaw),s=Math.sin(bay.yaw),mm=x=>Math.round(x*1000)/1000;
+  return {x:mm(dx*c+dy*s),y:mm(dy*c-dx*s),z:mm(dz),
+    yaw:Math.round(angle(pose.yaw-bay.yaw)*18000/Math.PI)*Math.PI/18000};
+}
+
 // Bound the vehicle in its actual stowed configuration, including the arm guard, counterweight and tall probe tips.
 export function shelterEnvelope(vehicle,sensors=[]) {
   const l=vehicle.length,w=vehicle.width,h=vehicle.height??3.45;
@@ -81,8 +91,10 @@ export function shelterEnvelope(vehicle,sensors=[]) {
     doorWidth:Math.max(5.6,vehicleWidth+1.6),clearHeight:Math.max(5.8,top+1.0),vehicleWidth,vehicleTop:top,vehicleLength:length};
 }
 export class DockingTrial {
-  constructor(vehicle, routeStart, options) {
+  constructor(vehicle, routeStart, options, feedback={}) {
     this.config=normalizeDocking(options);
+    this.feedback=feedback;
+    this.baySensor=approachReceiver;
     if(!this.config || !vehicle.battery || !vehicle.chargePort) throw new Error('此构型未配置电池、车电口或维护舱');
     this.socket=poseValue(vehicle.chargePort,'车电口');
     const {capacityKWh,initialSoc}=vehicle.battery;
@@ -116,7 +128,19 @@ export class DockingTrial {
   }
   transition(phase) { this.phase=phase; this.phaseTime=0; }
   errors() { return alignment(this.socket,this.pose,this.station.port,this.config,this.speed); }
-  canMate() { return this.errors().aligned; }
+  reading() {
+    // ServiceController already supplies its own measured pose and wheel speed.
+    if(this.externalFeedback)return {pose:this.pose,speedMps:this.speed};
+    if(this.feedback.bayOffline || this.feedback.wheelLost)return null;
+    const bay=this.station.bay,r=this.baySensor?.(this.pose,bay);
+    if(!r || ![r.x,r.y,r.z,r.yaw,this.speed].every(Number.isFinite))return null;
+    return {pose:poseAt(bay,r),speedMps:Math.round(this.speed*1000)/1000};
+  }
+  canMate(frame=this.reading()) {
+    // A physical mismatch may veto a measured alignment, never authorize it.
+    return !!frame && alignment(this.socket,frame.pose,this.station.port,this.config,frame.speedMps).aligned &&
+      this.errors().aligned;
+  }
   confirmConnection() {
     if(this.phase==='awaiting-connection' && this.canMate()) {
       this.plug=1; this.transition(this.stored>=this.capacity?'full':'charging');
@@ -131,12 +155,16 @@ export class DockingTrial {
   }
   fail() { this.speed=0; this.plug=0; this.transition('fault'); }
   drive(dt,external) {
-    const c=this.config, goal=this.target, p=this.pose, cs=Math.cos(goal.yaw), sn=Math.sin(goal.yaw);
+    const frame=this.reading();
+    if(!frame){this.fail();return;}
+    const c=this.config, goal=this.target, p=frame.pose, cs=Math.cos(goal.yaw), sn=Math.sin(goal.yaw);
     const dx=(goal.x-p.x)*cs+(goal.y-p.y)*sn, lateral=-(p.x-goal.x)*sn+(p.y-goal.y)*cs;
     if(dx<=c.alignDistanceM && this.phase==='approach') this.transition('align');
     if(dx<=Math.min(.008,c.positionToleranceM/4)) {
       if(!external) this.speed=0;
-      if(this.canMate()) this.transition('settle');
+      // Wait for the next wheel sample to confirm the stop command.
+      if(Math.abs(frame.speedMps)>c.stoppedMps)return;
+      if(this.canMate(frame)) this.transition('settle');
       else if(!external) this.fail();
       return;
     }
@@ -145,9 +173,17 @@ export class DockingTrial {
     if(Math.abs(heading)>=Math.PI/2){this.fail();return;}
     // Terminal cubic from measured lateral error and heading to the port. Recompute the first curvature
     // each tick; bound it by the minimum turn radius and integrate only forward wheel motion.
-    const slope=Math.tan(heading), curvature=clamp((-6*lateral/(dx*dx)-4*slope/dx)/(1+slope*slope)**1.5,-1/c.minTurnRadiusM,1/c.minTurnRadiusM);
+    const slope=Math.tan(heading);
+    // Inside one lateral bin, avoid amplifying rounding noise by 1 / dx².
+    const command=dx<.18 && Math.abs(lateral)<=.0011 ? -heading/dx :
+      (-6*lateral/(dx*dx)-4*slope/dx)/(1+slope*slope)**1.5;
+    const curvature=clamp(command,-1/c.minTurnRadiusM,1/c.minTurnRadiusM);
     this.speed=Math.min(this.phase==='align'?c.alignMps:c.approachMps,dx/(dt*Math.max(.1,Math.cos(heading))));
-    const distance=this.speed*dt, turn=distance*curvature, mid=p.yaw+turn/2;
+    this.advance(this.speed*dt,curvature);
+  }
+  advance(distance,curvature) {
+    const p=this.pose;
+    const turn=distance*curvature, mid=p.yaw+turn/2;
     const next={x:p.x+distance*Math.cos(mid),y:p.y+distance*Math.sin(mid),z:p.z,yaw:angle(p.yaw+turn)};
     if(inMap(next) && Number.isFinite(next.yaw)) this.pose=next;
     else this.fail();
@@ -164,7 +200,9 @@ export class DockingTrial {
       // External observations apply to the supplied interval. Never silently return to synthetic motion on loss of feedback.
       this.fail();
     }
-    if(!this.canMate()) {
+    const frame=this.reading();
+    if(!frame && !['idle','fault','disconnected'].includes(this.phase))this.fail();
+    if(!this.canMate(frame)) {
       if(this.phase==='settle') this.transition('align');
       else if(['awaiting-connection','charging','full'].includes(this.phase)) this.fail();
     } else if(observation && (this.phase==='approach'||this.phase==='align')) this.transition('settle');
@@ -196,7 +234,8 @@ export class DockingTrial {
     return this.snapshot();
   }
   snapshot() {
-    return {phase:this.phase,pose:{...this.pose},station:this.station,...this.errors(),speedMps:this.speed,
+    const errors=this.errors();
+    return {phase:this.phase,pose:{...this.pose},station:this.station,...errors,aligned:this.phase!=='fault' && errors.aligned,speedMps:this.speed,
       plugged:this.plug===1,plugFraction:this.plug,soc:this.stored/this.capacity,storedKWh:this.stored,
       deliveredKWh:this.stored-this.sessionStartKWh,powerKW:this.phase==='charging'?this.config.powerKW:0};
   }

@@ -2,7 +2,8 @@
 MODEL_ASSETS = (
     'studio.css', 'field-map.css', 'field-map.mjs', 'ring-geometry.mjs', 'app.mjs', 'scene.mjs', 'view.mjs', 'engine.mjs', 'interactions.mjs',
     'signal-chart.css', 'signal-chart.mjs', 'signal-sampler.mjs', 'signal-history.mjs',
-    'service.mjs', 'sensor-frame.mjs', 'steering.mjs', 'corner-echo.mjs', 'models.mjs', 'rtk.mjs', 'model-dialog.mjs', 'control-cards.mjs', 'scene-tree.mjs',
+    'mission.mjs', 'feedback.mjs', 'feedback-panel.mjs', 'feedback-panel.css',
+    'vehicle-sensors.mjs', 'optical-feedback.mjs', 'service.mjs', 'sensor-frame.mjs', 'steering.mjs', 'corner-echo.mjs', 'models.mjs', 'rtk.mjs', 'model-dialog.mjs', 'control-cards.mjs', 'scene-tree.mjs',
     'arm-geometry.mjs', 'truck.mjs', 'docking.mjs', 'dock-view.mjs', 'occupancy.mjs',
     'vendor/octomap.wasm', 'vendor/three.module.min.js', 'vendor/helio-cjk.woff2',
     'vendor/FONT-LICENSE.txt', 'vendor/THREE-LICENSE.txt', 'vendor/OCTOMAP-LICENSE.txt',

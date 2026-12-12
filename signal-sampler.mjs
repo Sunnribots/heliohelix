@@ -29,7 +29,7 @@ function inventory(registered) {
 class Returns {
   constructor() {
     this.hits=new Set();
-    this.raw=0;this.distinct=0;this.used=0;this.target=0;
+    this.raw=0;this.distinct=0;this.used=0;this.target=0;this.rejected=0;
     this.strength=0;this.margin=0;this.quality=0;
   }
   add(row,hit,key,targetId) {
@@ -37,15 +37,16 @@ class Returns {
     this.raw++;
     // Each row groups all returns on one mirror. The solver averages all
     // echoes of a corner before using that independent point in an estimate.
-    if(this.row!==row){this.row=row;this.seen=0;}
-    const bit=1<<hit.corner;
-    if(!(this.seen&bit)) {
-      this.seen|=bit;
-      this.distinct++;
-      if(row.estimate) {
-        this.used++;
-        if(row.mirrorId===targetId)this.target++;
-      }
+    if(this.row!==row){this.row=row;this.seen=0;this.solved=0;}
+    const known=Number.isInteger(hit.corner)&&hit.corner>=0&&hit.corner<4;
+    const bit=known?1<<hit.corner:0;
+    if(!known || hit.accepted===false)this.rejected++;
+    if(bit && !(this.seen&bit)){this.seen|=bit;this.distinct++;}
+    // A rejected receiver cannot claim a point solved by another receiver.
+    if(row.estimate && bit && hit.accepted!==false && !(this.solved&bit)) {
+      this.solved|=bit;
+      this.used++;
+      if(row.mirrorId===targetId)this.target++;
     }
     // Ratio to the detector threshold: expected samples / minSamples for
     // tape, relative received power for radar. This is not a measured SNR.
@@ -58,11 +59,11 @@ class Returns {
     const n=this.raw;
     return {hitKeys:[...this.hits],hitCells:this.hits.size,
       rawPoints:enabled?n:null,distinctPoints:enabled?this.distinct:null,usedPoints:enabled?this.used:null,
-      targetPoints:enabled?this.target:null,
+      targetPoints:enabled?this.target:null,rejectedPoints:enabled?this.rejected:null,
       strengthRatio:n?this.strength/n:null,marginDb:n?this.margin/n:null,
       // Diagnostic 0–100 index: solved fraction times mean response score
       // (50% at threshold). No returns means no quality observation.
-      clarityPct:n?100*(this.used/this.distinct)*(this.quality/n):null};
+      clarityPct:n?100*(this.used/Math.max(1,this.distinct))*(this.quality/n):null};
   }
 }
 
@@ -111,7 +112,7 @@ export class SignalSampler {
       for(const hit of row.returns) {
         const receiver=receivers[hit.sensorIndex];
         if(!receiver)continue;
-        const key=entry.centers[hit.corner][hit.face];
+        const key=entry.centers[hit.corner]?.[hit.face];
         all.add(row,hit,key,targetId);
         receiver.points.add(row,hit,key,targetId);
       }
