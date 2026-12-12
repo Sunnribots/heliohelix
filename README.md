@@ -95,13 +95,40 @@
 
 ## 可选闭环
 
-加载前选择场景及交互项。加载完成后，本次场景的配置锁定，每个勾选项显示为一张控制卡片。暂停、继续、复位和图层调整均保留已加载的配置。结束场景后可配置下一次试验。点击组件树节点可查看车辆、镜面、注册场域和维护舱详情。可选的场景对象 `actors` 可登记人员和其他车辆的 `id`、`kind`、`label`，导入后可在组件树查看。每个控制步最长 0.1 仿真秒。大闭环用车位和前瞻点调节行走；中闭环从活动镜面中检测进入传感器视场、朝向和进场条件合适的目标，再沿镜面切向建立作业趟。小闭环读取当前镜面，调节伸缩和腕姿。前置双弓触镜会停车。地面模块默认在当前路径高度按平地推演，俯仰、侧倾和局部起伏均取零。厂内砂土模板和已导入的地面网格按轮位高度计算这些量。已清洗面积来自滚刷在镜面局部网格上覆盖的格数，同一格重复刷过只计一次。传感器观测采用几何视场模型。
+加载前选择场景及交互项。加载完成后，本次场景的配置锁定，每个勾选项显示为一张控制卡片。暂停、继续、复位和图层调整均保留已加载的配置。结束场景后可配置下一次试验。点击组件树节点可查看车辆、镜面、注册场域和维护舱详情。可选的场景对象 `actors` 可登记人员和其他车辆的 `id`、`kind`、`label`，导入后可在组件树查看。每个控制步最长 0.1 仿真秒。大闭环用车位和前瞻点调节行走；中闭环从活动镜面中检测进入传感器视场、朝向和进场条件合适的目标，再沿镜面切向建立作业趟。小闭环读取当前镜面，调节伸缩和腕姿。前置双弓触镜会停车。地面模块默认在当前路径高度按平地推演，俯仰、侧倾和局部起伏均取零。厂内砂土模板和已导入的地面网格按轮位高度计算这些量。已清洗面积来自滚刷在镜面局部网格上覆盖的格数，同一格重复刷过只计一次。选镜和当前镜面识别采用几何视场模型。
 
 场景的 `interactions` 数组可保存选项，SOSSIM 导入时使用 `heliohelix.interactions`。可选编号为 `navigation`、`nextMirror`、`bow`、`currentMirror`、`ground`、`telescope`、`armParallel`、`brushParallel` 和补给控制 `service`。传入空数组加载纯几何构型。依赖缺失时，面板显示等待原因。每个模块的迭代次数可在作业面板查看。
 
 加载时可通过 `vehicle.arm.brushFit` 指定参考镜号 `mirrorId` 和单边余量 `edgeMarginM`。已知实际工具长度的车辆可直接配置 `vehicle.arm.brushLength`。可导入米制本地高程网格，例如 `{"kind":"height-grid","originX":0,"originY":0,"spacingM":1,"heights":[[1.24,1.26],[1.25,1.27]]}`；设置在原生场景的 `terrain` 或 SOSSIM 的 `heliohelix.terrain`。网格行沿 y 正向、列沿 x 正向排列，空值表示缺测。若已导入网格但轮位处缺测，系统保留未知状态，跳过持臂换镜。
 
 车辆沿路搜索时，靠镜失败的原因按镜号记录。后续找到可行路径时清除该镜的旧记录，到终点后在「本趟未洗」中查看各面未完成原因。
+
+### 传感器模型与反馈
+
+在「车辆与交互配置」中点击对应项的「⋮」，选择方案并保存。保存方案不会自动勾选控制器。内置场景按场景编号保存在本浏览器，导入文件仅在当前页面保留。加载后从控制卡片的「⋮」查看本轮参数，修改前先结束场景。选镜可设置连续确认帧数与距离，当前镜可设置作业距离，双弓可设置提前触发余量。其他选项包括起伏限速、伸缩缸速度上限、间隙测量零偏、刷头法向偏差和水电储备比例。
+
+原生场景使用 `models`，SOSSIM 快照使用 `heliohelix.models`。未指定的方案使用原控制器，模型不会代替 `interactions` 启用控制器。可用以下文件单独对照厂内镜道的大闭环。
+
+```json
+{
+  "template": "factory",
+  "interactions": ["navigation"],
+  "models": {
+    "navigation": {
+      "model": "multipath",
+      "antennaX": 3.2, "antennaY": 0, "antennaZ": 3.55,
+      "maskDeg": 10, "skyRotationDeg": 0, "amplitude": 0.45,
+      "phaseDeg": 180, "minSat": 6, "slowPct": 50
+    }
+  }
+}
+```
+
+「理想定位」直接使用车位。「RTK 镜面多径」从车顶天线向固定的 19 个示例卫星方向追迹，使用车体 50 m 内的镜面几何。先判直达遮挡，再用虚像法求单次反射点，检查镜面正反、有限边界和两段遮挡。对每颗卫星，把各条反射波按 GPS L1 附加路程和反射相移与直达波作复数叠加。合成相位换算为等效距离偏差，等权最小二乘求三维位置及接收机钟差扰动。反射幅度比是接收端的射频电压比，设为 0 可单独观察遮挡。
+
+大闭环用水平观测修正前瞻点和航向，靠镜与补给沿原规划路径按定位质量调速。碰撞、刷洗覆盖、里程结算使用真实几何。无直达信号或合成幅度低于直达幅度 10% 的卫星剔除。可用星不足设定值时按比例降速。少于 4 颗、方程退化或水平精度因子大于 10 时停车。点击「继续推演」会在当前位置重新采样。固定星空下条件未变会再次停车。弹窗中多条回波若来自同一颗卫星，则共用该星合成后的相位偏差。
+
+本试验假设基站无多径、整周模糊度已正确固定，未模拟真实星历、码跟踪、周跳、失锁重捕获或固定解成功率。可参阅 [ESA 对 RTK 差分残差的说明](https://gssc.esa.int/navipedia/index.php/RTK_Fundamentals) 和 [多径原理](https://gssc.esa.int/navipedia/index.php/Multipath)。默认值是对照试验参数。实车验证需同步星历、逐星载噪比和残差、解状态、天线位置、镜姿及独立参考轨迹。
 
 ## 空间计算
 
@@ -111,7 +138,7 @@ OctoMap 1.10.0 的官方 OcTree 以 WebAssembly 存储 0.5 m 镜面占据。语�
 
 ## 云端验收及发布
 
-将待测版本上传 ECS。在独立目录运行 node --test *.test.mjs，再分别对厂内场景、旧切片、第 39 环和第 59 环运行 `node benchmark.mjs`、`node benchmark.mjs delingha.json`、`node benchmark.mjs delingha-aisle.json`、`node benchmark.mjs delingha-50mw.json`，按米核验 50 m 内的任务镜及周边镜，并统计耗时。STAGE_DIR 指向候选目录时，browser-test.cjs 使用 ECS Chromium 检查完整界面和真实路段切换。浏览器工具目录由 BROWSER_TOOLS 指定，SCREENSHOT 可指定截图路径。本版本不写业务数据库。
+将待测版本上传 ECS。在独立目录运行 node --test *.test.mjs，再分别对厂内场景、旧切片、第 39 环和第 59 环运行 `node benchmark.mjs`、`node benchmark.mjs delingha.json`、`node benchmark.mjs delingha-aisle.json`、`node benchmark.mjs delingha-50mw.json`，按米核验 50 m 内的任务镜及周边镜，并统计耗时。STAGE_DIR 指向候选目录时，browser-test.cjs 使用 ECS Chromium 检查完整界面和真实路段切换。浏览器工具目录由 BROWSER_TOOLS 指定，SCREENSHOT 可指定截图路径。设置 `HELIOHELIX_ECHO=1` 可单独核验模型弹窗、场景隔离、定位回波和无解停车。设置 `HELIO_MULTI_FIELD` 后，`models.test.mjs` 还会沿德令哈首段中心线每 0.25 m 采样，对照反射幅度比、截止仰角和天线高度。本版本不写业务数据库。
 
 跨环场景在受保护的 MFOSOSS 服务目录中用 `node /path/to/deploy/export-delingha-multi.cjs` 只读生成，输出仅保存在受限目录。设置 `HELIO_MULTI_FIELD` 为这份文件的路径后执行 `node --test multi-aisle.test.mjs` 验证完整行程。发布时以 `--multi` 指定，后续发布默认复用受保护目录中的文件。验收时设置 `READ_INSTALLED_FIELDS=1` 可在 ECS 浏览器测试中直接只读核对未变化的旧场景。
 

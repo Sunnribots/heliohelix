@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const publicDemo=process.env.HELIOHELIX_PUBLIC==='1';
+const echoOnly=process.env.HELIOHELIX_ECHO==='1';
 const base = new URL(publicDemo ? (process.env.HELIOHELIX_PUBLIC_URL || 'https://heliohelix.sunnribot.com/') : 'https://8.141.17.78/heliohelix/');
 const toolRoot = process.env.BROWSER_TOOLS || process.env.MFOSOSS_BROWSER_TOOLS || '/opt/mfososs/diagnostics/browser-tools';
 const puppeteer = require(path.join(toolRoot,'node_modules/puppeteer-core'));
@@ -25,7 +26,8 @@ async function stageIntercept(page, releaseRoot) {
     // Read installed legacy fixtures in place on ECS when they are not
     // being changed by this candidate. Never expose them to a public build.
     if(!publicDemo && process.env.READ_INSTALLED_FIELDS==='1' &&
-        ['delingha.json','delingha-aisle.json','delingha-50mw.json'].includes(name)) {
+        (['delingha.json','delingha-aisle.json','delingha-50mw.json'].includes(name) ||
+          (echoOnly && name==='delingha-multi.json' && !fs.existsSync(path.join(root,name))))) {
       return req.respond({status:200,contentType:mime['.json'],body:fs.readFileSync('/opt/heliohelix/current/private/'+name)});
     }
     const file = path.resolve(root, name);
@@ -86,9 +88,11 @@ async function main() {
     page.on('requestfailed',r => {if (r.resourceType() !== 'image') failed.push(r.url()+': '+r.failure()?.errorText);});
     if (process.env.STAGE_DIR) await stageIntercept(page,process.env.STAGE_DIR);
     await page.setViewport({width:880,height:854,deviceScaleFactor:1});
-    const response=await page.goto(publicDemo?base.href:base.href+'?scene=factory',{waitUntil:'domcontentloaded'});
+    const start=new URL(base);
+    if(!publicDemo)start.search=echoOnly?'?scene=delingha-multi&facing=tower':'?scene=factory';
+    const response=await page.goto(start.href,{waitUntil:'domcontentloaded'});
     assert.equal(response.status(),200);
-    const result=await exerciseConsole(page,temp,responses);
+    const result=echoOnly?await exerciseEcho(page,responses):await exerciseConsole(page,temp,responses);
     assert.deepEqual(faults,[]);
     assert.deepEqual(failed,[]);
     console.log(JSON.stringify({mode:process.env.STAGE_DIR?'staged':'https',url:page.url(),...result}));
@@ -126,6 +130,9 @@ async function load(page,ids) {
     assert.ok(await node.$('[data-status]'));
     assert.ok(await node.$('[data-count]'));
     assert.ok(await node.$('[data-metric]'));
+    const id=await node.evaluate(el=>el.dataset.module);
+    assert.ok(await node.$('button[data-model-for="'+id+'"]'));
+    assert.ok(await node.$('[data-model-name="'+id+'"][data-model]'));
   }
 }
 
@@ -363,6 +370,148 @@ async function checkSceneList(page,fixture) {
   await ready();
   assert.deepEqual(await options(),builtin);
   assert.equal(await visible(page,'#restoreScenes'),false);
+}
+
+// HELIOHELIX_ECHO=1 covers model selection and the first GNSS epochs without
+// driving the entire service route. Exercise the same UI as the full test.
+async function exerciseEcho(page,responses) {
+  const scene=publicDemo?'factory':'delingha-multi';
+  const ids=[...modules,'service'];
+  const choice='#modelChoice',amp='#modelDialog input[data-parameter="amplitude"]';
+  const selected=(id,loaded=false)=>page.$eval((loaded?'#controllerCards':'#interactionOptions')+
+    ' [data-model-name="'+id+'"]',el=>el.dataset.model);
+  const open=async(id,loaded=false)=>{
+    const button=(loaded?'#controllerCards':'#interactionOptions')+' button[data-model-for="'+id+'"]';
+    await page.click(button);
+    await page.waitForSelector('#modelDialog[open]',{visible:true});
+    const state=await page.$eval(choice,el=>({
+      value:el.value,models:Array.from(el.options,o=>o.value),disabled:el.disabled
+    }));
+    assert.equal(state.disabled,loaded);
+    assert.ok(state.models.length>=2,id+' must offer a model comparison');
+    assert.equal(state.value,await selected(id,loaded));
+    assert.ok(await page.evaluate(()=>['modelTitle','modelScene','modelSensor','modelDomain','modelFeedback']
+      .every(key=>document.getElementById(key).textContent.trim())),id+' lacks sensor, domain or feedback details');
+    assert.equal(await visible(page,'#modelSave'),!loaded);
+    assert.equal(await visible(page,'#modelLock'),loaded);
+    return state;
+  };
+  const close=async(save=false)=>{
+    if(save)await page.click('#modelSave');
+    else await page.keyboard.press('Escape');
+    await page.waitForSelector('#modelDialog',{hidden:true});
+  };
+  const amplitude=value=>page.$eval(amp,(input,v)=>{
+    input.value=String(v);
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+    input.dispatchEvent(new Event('change',{bubbles:true}));
+  },value);
+  await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled);
+  assert.equal(await page.$eval('#scene',el=>el.value),scene);
+  assert.equal(responses.get(base.pathname+'delingha-multi.json'),publicDemo?undefined:200);
+  await choose(page,ids);
+  const names=await page.$$eval('#interactionOptions button[data-model-for]',rows=>rows.map(el=>el.dataset.modelFor));
+  assert.deepEqual(names.sort(),ids.slice().sort());
+
+  // Editing a draft and pressing Escape must preserve the model and checkbox.
+  assert.equal((await open('navigation')).value,'ideal');
+  await page.select(choice,'multipath');
+  await close();
+  assert.equal(await selected('navigation'),'ideal');
+  assert.ok(await page.$eval('#interactionOptions input[value="navigation"]',el=>el.checked));
+  await open('navigation');
+  await page.select(choice,'multipath');
+  await amplitude(1.5);
+  await page.click('#modelSave');
+  assert.ok(await visible(page,'#modelDialog'),'Out-of-range reflection amplitude was accepted');
+  assert.ok(await visible(page,'#modelError'));
+  await amplitude(.55);
+  if(process.env.ECHO_SETUP_SCREENSHOT)await page.screenshot({path:process.env.ECHO_SETUP_SCREENSHOT});
+  await close(true);
+  const bow=await open('bow');
+  const other=bow.models.find(id=>id!==bow.value);
+  await page.select(choice,other);
+  await close(true);
+  assert.equal(await selected('navigation'),'multipath');
+  assert.equal(await selected('bow'),other);
+
+  await selectModel(page,'factory-small');
+  assert.equal(await selected('navigation'),'ideal');
+  assert.equal(await selected('bow'),bow.value);
+  await page.setViewport({width:390,height:844,deviceScaleFactor:1});
+  await open('navigation');
+  await page.select(choice,'multipath');
+  assert.ok(await page.$eval('#modelDialog',el=>{
+    const r=el.getBoundingClientRect();
+    return r.left>=0 && r.right<=innerWidth+1 && r.top>=0 && r.bottom<=innerHeight+1 && el.scrollWidth<=el.clientWidth+1;
+  }),'Dialog overflows at mobile width');
+  await close();
+  await page.setViewport({width:880,height:854,deviceScaleFactor:1});
+  await selectModel(page,scene);
+  assert.equal(await selected('navigation'),'multipath');
+  assert.equal(await selected('bow'),other);
+  await load(page,ids);
+  await verifyLocked(page,ids);
+  for(const id of ids.filter(id=>id!=='navigation')) {
+    await open(id,true);
+    await close();
+  }
+  assert.equal(await selected('bow',true),other);
+  const nav=cardSelector+'[data-module="navigation"]';
+  await page.select('#trialRate','5');
+  await page.click('#trialRun');
+  await page.waitForFunction(selector=>{
+    const card=document.querySelector(selector);
+    const seconds=parseFloat(document.querySelector('#trialTime').textContent);
+    const echoes=parseFloat(card.querySelector('[data-metric="echoes"]').textContent);
+    return seconds>=4 && (echoes>0 || seconds>=15);
+  },{},nav);
+  await page.click('#trialRun');
+  const telemetry=await page.$eval(nav,card=>Object.fromEntries(['mode','echoes','errorM','peakErrorM'].map(
+    key=>[key,card.querySelector('[data-metric="'+key+'"]').textContent])));
+  assert.match(telemetry.echoes,/\d/);
+  assert.match(telemetry.peakErrorM,/\d/);
+  assert.ok(telemetry.mode && telemetry.mode!=='—');
+  await page.$eval('#controllerCards',el=>window.scrollBy(0,el.getBoundingClientRect().top-230));
+  if(process.env.ECHO_CARDS_SCREENSHOT)await page.screenshot({path:process.env.ECHO_CARDS_SCREENSHOT});
+  assert.equal((await open('navigation',true)).value,'multipath');
+  assert.equal(await page.$eval(amp,el=>el.valueAsNumber),.55);
+  assert.ok(await page.$$eval('#modelDialog input[data-parameter]',els=>els.every(el=>el.disabled)));
+  assert.ok(await visible(page,'#modelTelemetry'));
+  const observation=key=>page.$eval('#modelTelemetry [data-observation="'+key+'"]',el=>el.textContent);
+  const epochs=await observation('echoEpochs');
+  const [reflected,total]=epochs.split('/').map(Number);
+  assert.ok(total>0 && reflected>=0 && reflected<=total,'No RTK epochs evaluated');
+  assert.ok(parseFloat(await observation('visible'))>0,'No satellite geometry evaluated');
+  assert.equal(parseFloat(await observation('peakErrorM')),parseFloat(telemetry.peakErrorM));
+  if(parseFloat(telemetry.echoes)>0) {
+    assert.ok(reflected>0);
+    assert.ok(parseFloat(await observation('maxDelayM'))>0);
+    assert.ok(await visible(page,'#modelReturns tbody tr'));
+  }
+  if(process.env.ECHO_SCREENSHOT)await page.screenshot({path:process.env.ECHO_SCREENSHOT});
+  await close();
+  await unload(page);
+  assert.equal(await selected('navigation'),'multipath');
+  // A sky above the highest sample must stop the truck. A retry samples
+  // again without advancing the vehicle or switching to ideal positioning.
+  await open('navigation');
+  await page.$eval('#modelDialog input[data-parameter="maskDeg"]',el=>el.value='85');
+  await close(true);
+  await choose(page,['navigation']);
+  await load(page,['navigation']);
+  await page.click('#trialRun');
+  const stopped=()=>page.waitForFunction(()=>!document.querySelector('#trialResume').hidden &&
+    document.querySelector('#trialWaiting').textContent.includes('直达信号不足'));
+  await stopped();
+  const count=()=>page.$eval('#trialTime',el=>parseFloat(el.textContent));
+  const before=await count();
+  await page.click('#trialResume');
+  await page.waitForFunction(t=>parseFloat(document.querySelector('#trialTime').textContent)>t,{},before);
+  await stopped();
+  assert.equal(await page.$eval(nav+' [data-metric="meters"]',el=>parseFloat(el.textContent)),0);
+  await unload(page);
+  return {scene,models:ids.length,telemetry,epochs};
 }
 
 async function exerciseConsole(page,temp,responses) {

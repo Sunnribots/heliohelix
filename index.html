@@ -44,7 +44,7 @@
           </select>
           <p id="facingNote" role="status"></p>
         </div>
-        <fieldset><legend>参与每步推演的交互</legend><div id="interactionOptions"></div></fieldset>
+        <fieldset><legend>参与每步推演的交互 <span class="model-hint">点击右侧三点配置模型，加载后锁定</span></legend><div id="interactionOptions"></div></fieldset>
         <div class="setup-actions"><button id="loadVehicle" class="primary" disabled>加载车辆配置</button><span id="setupNote">正在读取仿真内核…</span></div>
       </div>
     </details>
@@ -110,4 +110,43 @@
       <div id="controllerCards" aria-label="已加载控制器"></div>
     </section>
   </div>
-</main><script type="module" src="./app.mjs"></script></body></html>
+</main>
+<dialog id="modelDialog" aria-labelledby="modelTitle" aria-describedby="modelScene">
+  <form id="modelForm" novalidate>
+    <header class="model-head">
+      <div>
+        <div class="model-eyebrow"><span id="modelKind">交互配置</span><span id="modelScene"></span></div>
+        <h2 id="modelTitle"></h2>
+      </div>
+      <button type="button" id="modelClose" class="close" aria-label="关闭模型配置">×</button>
+    </header>
+    <div class="model-body">
+      <p id="modelLock" hidden>本次推演已锁定。若需修改，请结束场景，在加载车辆前重新配置。</p>
+      <dl class="model-loop">
+        <div><dt>传感输入</dt><dd id="modelSensor"></dd></div>
+        <div><dt>感知域</dt><dd id="modelDomain"></dd></div>
+        <div><dt>闭环反馈</dt><dd id="modelFeedback"></dd></div>
+      </dl>
+      <div class="model-choice">
+        <label for="modelChoice">模型方案</label>
+        <select id="modelChoice" aria-describedby="modelDescription"></select>
+      </div>
+      <p id="modelDescription"></p>
+      <section id="modelTelemetry" aria-label="定位反馈" hidden>
+        <div class="model-subheading"><h3>定位反馈</h3><span id="modelMode" data-observation="mode"></span></div>
+        <p id="modelReason" hidden></p>
+        <dl id="modelObservations"></dl>
+        <div id="modelReturns"></div>
+      </section>
+      <div id="modelParameters"></div>
+    </div>
+    <footer class="model-footer">
+      <p id="modelError" role="alert" hidden></p>
+      <p id="modelInactive" hidden>此项尚未勾选，勾选后才会参与推演。</p>
+      <button type="button" id="modelDefaults">恢复默认参数</button>
+      <button type="button" id="modelCancel">取消</button>
+      <button type="submit" id="modelSave" class="primary">保存配置</button>
+    </footer>
+  </form>
+</dialog>
+<script type="module" src="./app.mjs"></script></body></html>

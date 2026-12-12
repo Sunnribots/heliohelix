@@ -1,3 +1,4 @@
+import {resolveModels} from './models.mjs';
 import {alignFieldMirrors,interpolateRing} from './ring-geometry.mjs';
 import {TRUCK_SIZE, normalizeTruck, truckSensors, transportWidth} from './truck.mjs';
 import {normalizeDocking} from './docking.mjs';
@@ -91,6 +92,10 @@ function actorOptions(actors) {
     return typeof a.kind!=='string' || !a.kind || (a.label!==undefined && typeof a.label!=='string');
   }))throw Error('场景参与对象需有唯一编号和类型');
   return {actors:actors.map(({id,kind,label})=>({id,kind,label:label??id}))};
+}
+
+function modelOptions(input) {
+  return input===undefined?{}:{models:resolveModels(input)};
 }
 
 function interactionOptions(ids) {
@@ -456,7 +461,7 @@ export function importScene(doc, options = {}) {
   if (!isRecord(doc)) throw new Error('请选择场景 JSON 对象');
   if(doc.template==='factory' && !doc.route && !doc.geometry && !doc.snapshot) {
     const demo=createDemo(doc.mirrorFormat,doc.workSections,{serviceDemo:doc.serviceDemo===true});
-    return importScene({...demo,service:doc.service??demo.service,heliohelix:doc.heliohelix,interactions:doc.interactions,actors:doc.actors},options);
+    return importScene({...demo,service:doc.service??demo.service,heliohelix:doc.heliohelix,models:doc.models,interactions:doc.interactions,actors:doc.actors},options);
   }
   const snapshot = doc.snapshot ?? doc;
   const geometry = snapshot.geometry ?? snapshot;
@@ -507,6 +512,7 @@ export function importScene(doc, options = {}) {
       source: String(doc.source || '本地场景文件'), provenance: doc.provenance ?? {kind: 'native'},
       vehicle, docking:dockingFor(vehicle,config.docking === undefined ? doc.docking : config.docking),
       ...actorOptions(config.actors ?? doc.actors),
+      ...modelOptions(config.models ?? doc.models),
       ...interactionOptions(config.interactions ?? doc.interactions ?? vehicle.interactions),
       ...serviceOptions(config.service ?? doc.service,route,mirrors),
       ...(config.terrain??doc.terrain ? {terrain:checkedTerrain(config.terrain??doc.terrain)} : {}),sensors,mirrors,
@@ -600,6 +606,7 @@ export function importScene(doc, options = {}) {
     source: ['SOSSIM', snapshot.geometry_revision == null ? '' : 'DT V' + snapshot.geometry_revision,
       slice?.displayName ?? (road.key || road.id),slice?.source ?? '三维姿态为模板'].filter(Boolean).join(' · '),
     ...actorOptions(config.actors),
+    ...modelOptions(config.models ?? snapshot.models),
     ...interactionOptions(config.interactions ?? snapshot.interactions ?? vehicle.interactions),...(config.terrain ? {terrain:checkedTerrain(config.terrain)} : {}),
     vehicle, docking:dockingFor(vehicle,config.docking), sensors, route, mirrors,...supply,...(fieldContext?{fieldContext}:{}),
     ...(pose?{cleaningPose:pose}:{}),

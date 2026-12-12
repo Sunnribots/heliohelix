@@ -268,7 +268,7 @@ export class RoutePlanner {
 }
 
 export class ServiceController {
-  constructor(scene) {
+  constructor(scene,model) {
     this.scene=scene;this.config=scene.service??{};
     const c=this.config,vehicle=scene.vehicle;
     this.waterCapacityL=vehicle.tank?.capacityL??0;
@@ -277,6 +277,10 @@ export class ServiceController {
     this.energyKWh=c.initialEnergyKWh??this.energyCapacityKWh*(vehicle.battery?.initialSoc??0);
     this.waterReserveL=c.waterReserveL??this.waterCapacityL*.05;
     this.energyReserveKWh=c.energyReserveKWh??this.energyCapacityKWh*.12;
+    if(model?.model==='percent') {
+      this.waterReserveL=this.waterCapacityL*model.waterPct/100;
+      this.energyReserveKWh=this.energyCapacityKWh*model.energyPct/100;
+    }
     if(this.waterL<0||this.waterL>this.waterCapacityL||this.energyKWh<0||this.energyKWh>this.energyCapacityKWh ||
       this.waterCapacityL>0&&this.waterReserveL>=this.waterCapacityL ||
       this.energyCapacityKWh>0&&this.energyReserveKWh>=this.energyCapacityKWh)throw Error('补给初始资源或低水电阈值超出车载容量');
@@ -383,10 +387,12 @@ export class ServiceController {
     return this.phase==='outbound';
   }
   move(trial,dt) {
-    let budget=speedMps*dt,travel=0;
+    const speed=speedMps*(trial.rtk?.speedScale??1);
+    if(speed<=0){trial.speed=0;return;}
+    let budget=speed*dt,travel=0;
     if(this.energyCapacityKWh) {
       if(this.energyKWh<=1e-12 && this.remainingM>.0001) {this.block('动力电量耗尽，车辆原地等待救援');return;}
-      const costPerMeter=this.driveRate+this.auxRate/speedMps;
+      const costPerMeter=this.driveRate+this.auxRate/speed;
       if(costPerMeter>0)budget=Math.min(budget,this.energyKWh/costPerMeter);
     }
     while(this.cursor<this.path.length) {
@@ -399,7 +405,7 @@ export class ServiceController {
       if(distance>=d-1e-9)this.cursor++;
     }
     this.remainingM=Math.max(0,this.remainingM-travel);
-    this.use(travel,0,travel/speedMps);trial.speed=dt>0?travel/dt:0;
+    this.use(travel,0,travel/speed);trial.speed=dt>0?travel/dt:0;
     // A remote water point can project onto a future wash lane. Keep task
     // progress at the break while the service odometer tracks the detour.
     trial.meters=this.checkpoint.meters;

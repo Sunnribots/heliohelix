@@ -72,8 +72,15 @@ main {max-width: 1850px; margin: auto; padding: 16px clamp(12px,2.15vw,38px) 24p
 .setup fieldset {margin: 14px 0; border: 0; padding: 0}
 .setup legend {font-size: 13px; font-weight: 600; padding: 0; margin-bottom: 7px}
 #interactionOptions {display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 6px}
-#interactionOptions label {display: flex; align-items: center; gap: 8px; border: 1px solid var(--line); border-radius: 5px; padding: 9px 8px; font-size: 13px; cursor: pointer}
-#interactionOptions label:has(:checked) {background: #f1f6ef; border-color: #b2c6b8}
+.model-hint {font-size: 12px; font-weight: 400; color: var(--muted); display: inline-block; margin-left: 8px}
+.model-option {display: flex; align-items: center; border: 1px solid var(--line); border-radius: 6px; background: white; padding-right: 4px}
+.model-option:has(:checked) {background: #f1f6ef; border-color: #b2c6b8}
+#interactionOptions label {display: flex; align-items: center; gap: 9px; flex: 1; align-self: stretch; padding: 8px 5px 8px 10px; font-size: 13px; cursor: pointer}
+.model-option label>span {display: grid; gap: 2px; line-height: 1.35}
+.model-option small {font-size: 11px; color: var(--muted)}
+.model-option:has(:checked) small {color: var(--accent)}
+button.model-more {flex: 0 0 auto; display: grid; place-items: center; color: #365b4a; min-width: 31px; min-height: 32px; padding: 0; border: 0; background: transparent}
+button.model-more:not(:disabled):hover {background: #dceade; color: #113e2a}
 .setup-actions {flex-wrap: wrap; gap: 7px 14px}
 .stage {background: var(--panel); border: 1px solid #c1cfc4; border-radius: 8px; overflow: hidden}
 .stagebar {padding: 7px 12px; min-height: 44px; gap: 12px; border-bottom: 1px solid var(--line)}
@@ -139,7 +146,11 @@ main {max-width: 1850px; margin: auto; padding: 16px clamp(12px,2.15vw,38px) 24p
 #controllerCards:empty {display: none}
 .controller-card {min-width: 0; padding: 12px 14px 10px; border: 1px solid var(--line); background: var(--panel); border-radius: 6px}
 .controller-card>header,.controller-card dl>div,.controller-card>footer {display: flex; align-items: baseline; gap: 6px; justify-content: space-between}
-.controller-card h3 {font-size: 14px; font-weight: 650}
+.controller-card>header {display: grid; align-items: center; grid-template-columns: 1fr auto auto; min-height: 32px; margin: -5px -6px 4px 0; gap: 4px}
+.controller-card h3 {font-size: 14px; font-weight: 650; line-height: 1.4}
+.model-summary {display: flex; flex-wrap: wrap; align-items: center; gap: 3px 7px; font-size: 11px; color: var(--muted); line-height: 1.4}
+.model-summary strong {background: #e8f1e8; color: var(--accent); border-radius: 4px; padding: 2px 5px; font-weight: 550}
+.controller-card [data-metric=errorM],.controller-card [data-metric=peakErrorM] {color: var(--accent); font-weight: 600}
 .controller-card [data-status] {font-size: 11px; color: var(--accent); text-align: right}
 .controller-card dl {margin: 8px 0; display: grid; gap: 4px}
 .controller-card dt,.controller-card>footer {font-size: 11px; color: var(--muted)}
@@ -163,7 +174,8 @@ main {max-width: 1850px; margin: auto; padding: 16px clamp(12px,2.15vw,38px) 24p
   #exitScene {padding: 4px 6px}
   #controllerCards {grid-template-columns: repeat(auto-fit,minmax(min(172px,100%),1fr)); gap: 6px}
   .controller-card {padding: 9px}
-  .controller-card>header {align-items: start; flex-wrap: wrap}
+  .controller-card>header {margin-top:-3px}
+  .controller-card h3 {font-size:13px}
   .trial-bar {gap: 8px}
   .trial-actions {gap: 6px}
   .sources,.setup summary {padding: 11px}
@@ -185,3 +197,77 @@ main {max-width: 1850px; margin: auto; padding: 16px clamp(12px,2.15vw,38px) 24p
 }
 
 #routeProgress:not([hidden]) {display:block;margin:6px 0;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+
+/* Keep the close and save actions in reach while scrolling the model inputs. */
+html:has(#modelDialog[open]) {overflow: hidden}
+#modelDialog {
+  width: min(638px,calc(100vw - 24px)); max-width: none; margin: auto; padding: 0; border: 0;
+  color: var(--ink); background: #fff; border-radius: 12px; box-shadow: 0 18px 54px #132a2042;
+  font-size: 13px; line-height: 1.5; overflow: hidden; overflow-wrap: anywhere; max-height: none;
+}
+#modelDialog::backdrop {background: #0d241c78}
+#modelForm {display: grid; grid-template-rows: auto minmax(0,1fr) auto; max-height: calc(100vh - 36px); max-height: calc(100dvh - 36px)}
+.model-head,.model-footer {display: flex; align-items: center; gap: 9px; padding: 14px 20px; background: var(--panel)}
+.model-head {justify-content: space-between; border-bottom: 1px solid var(--line)}
+.model-eyebrow {display: flex; align-items: center; gap: 9px; font-size: 12px; color: var(--muted); margin-bottom: 4px}
+#modelKind {color: var(--accent); font-weight: 600; flex: none}
+#modelScene {border-left: 1px solid #afc4b5; padding-left: 9px; line-height: 1.25}
+#modelTitle {font-size: 18px}
+#modelClose {height: 34px; width: 34px; font-size: 24px; flex: none; margin-right: -6px}
+.model-body {min-width: 0; overflow: auto; overscroll-behavior: contain; padding: 16px 20px 20px}
+#modelLock {padding: 8px 10px; color: #355a46; font-size: 12px; background: #edf5ed; border-radius: 5px; margin-bottom: 12px}
+.model-loop {display: grid; gap: 6px; margin-bottom: 15px; padding-bottom: 15px; border-bottom: 1px solid #dfe9e1}
+.model-loop>div {display: grid; grid-template-columns: 4.8em 1fr; gap: 9px}
+.model-loop dt,#modelDescription,.model-param small,#modelInactive {color: var(--muted); font-size: 12px}
+.model-choice {display: flex; align-items: center; gap: 10px}
+.model-choice label {font-weight: 600; width: 4.8em}
+#modelChoice {min-width: 0; flex: 1; padding-block: 8px}
+#modelDescription {margin-top: 8px; line-height: 1.6}
+#modelParameters {display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px 14px; margin-top: 16px}
+.model-param {display: flex; flex-direction: column; gap: 4px}
+.model-param span {display: flex; align-items: baseline; justify-content: space-between; gap: 4px; font-weight: 550}
+.model-param small {font-weight: 400; line-height: 1.4}
+.model-param input {min-width: 0; width: 100%; padding: 7px 9px; border: 1px solid #bacdc0; border-radius: 5px; color: var(--ink); font-size: 14px; font-variant-numeric: tabular-nums}
+.model-param input:invalid {border-color: #b75943; background: #fff6f3}
+#modelDialog :is(select,input):disabled {color: #31463d; -webkit-text-fill-color: #31463d; opacity: 1; background: #f3f6f2; border-color: #d8e1d9; cursor: default}
+.model-footer {flex-wrap: wrap; border-top: 1px solid var(--line); padding-block: 12px}
+.model-footer button {padding: 7px 13px}
+#modelDefaults {color: var(--accent); background: none; border-color: transparent; padding-inline: 6px}
+#modelDefaults:hover {background: #e8f1e8}
+#modelCancel {margin-left: auto}
+#modelError,#modelInactive {flex: 0 0 100%}
+#modelError,#modelReason {color: #94422c; font-size: 12px}
+#modelTelemetry {margin-top: 15px; font-variant-numeric: tabular-nums; background: #f3f7f3; border: 1px solid #d9e6da; border-radius: 7px; padding: 12px}
+.model-subheading {display: flex; align-items: center; gap: 8px; justify-content: space-between}
+#modelMode {color: var(--accent); font-weight: 600; font-size: 12px}
+#modelObservations {display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 8px 10px; margin: 9px 0 12px}
+#modelObservations dt {font-size: 11px; color: var(--muted)}
+#modelObservations dd {font-size: 13px; line-height: 1.45}
+#modelObservations>div:first-child dd,#modelObservations>div:nth-child(2) dd {color: var(--accent); font-size: 15px; font-weight: 650}
+#modelReturns {border-top: 1px solid #d8e4d9; padding-top: 9px; color: var(--muted); font-size: 12px}
+#modelReturns table {width: 100%; border-collapse: collapse; margin-top: 5px; font-size: 11px; text-align: left; font-variant-numeric: tabular-nums}
+#modelReturns th {white-space: nowrap; font-weight: 500}
+#modelReturns td {color: var(--ink); padding-block: 2px}
+#modelReturns :is(td,th):not(:last-child) {padding-right: 6px}
+#modelReturns :is(td,th):nth-last-child(-n+2) {text-align: right; white-space: nowrap}
+@media (max-width:580px) {
+  .model-head,.model-body,.model-footer {padding: 12px 14px}
+  .model-hint {display: block; margin: 3px 0}
+  .model-option label>span {flex: 1}
+  button.model-more {min-width: 34px; min-height: 36px}
+  #modelParameters,#modelObservations {grid-template-columns: repeat(2,minmax(0,1fr))}
+  .model-param input,#modelChoice {font-size: 16px}
+  #modelTitle {font-size: 16px}
+  .model-footer {gap: 6px}
+  .model-footer button {padding: 8px 10px}
+}
+@media (max-width:500px) {
+  #interactionOptions,#controllerCards {grid-template-columns: 1fr}
+  .model-option label>span {display:flex; align-items:center; justify-content:space-between; gap: 6px}
+  .model-option small {text-align: right}
+}
+@media (max-width:360px) {
+  #modelParameters {grid-template-columns: 1fr}
+  #modelDefaults {padding-inline: 0}
+  .model-footer button {font-size: 12px; padding-inline: 7px}
+}

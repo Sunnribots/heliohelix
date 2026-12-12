@@ -1,0 +1,93 @@
+// One source of truth for the editor, SOSSIM imports and the simulation.
+// Numerical defaults are hypotheses for comparison, never site calibration.
+const field=(key,label,unit,min,max,step,value,hint)=>({key,label,unit,min,max,step,default:value,hint});
+const choice=(id,label,description,fields=[])=>({id,label,description,fields});
+const model=(sensor,domain,feedback,...options)=>({sensor,domain,feedback,options});
+
+export const MODEL_SPECS=Object.freeze({
+  navigation:model('车顶 GNSS / RTK 天线','车身 50 m 内的有限镜面与示例卫星方向。天线坐标以车体原点为基准。','大闭环用定位观测修正循迹航向。靠镜及补给沿规划轨迹限速，定位无解时停车。',
+    choice('ideal','理想定位','以仿真车位直接循迹，供对照试验使用。'),
+    choice('multipath','RTK 镜面多径','GPS L1 单次镜面反射与直射遮挡，按相位偏差估计水平误差。采用固定示例星空，参数未经现场标定，不预测真实固定解概率。',[
+      field('antennaX','天线纵向 X','m',-6,6,.01,3.2,'向车头为正'),
+      field('antennaY','天线横向 Y','m',-2,2,.01,0,'向左为正'),
+      field('antennaZ','天线高度 Z','m',.5,6,.01,3.55,'相对车体参考地面'),
+      field('maskDeg','卫星截止仰角','°',0,85,1,10,'低于此角的信号不参与解算'),
+      field('skyRotationDeg','星空方位旋转','°',0,360,1,0,'从场景北向顺时针旋转'),
+      field('amplitude','反射幅度比','',0,.95,.01,.45,'射频相对振幅。设为 0 仅保留遮挡'),
+      field('phaseDeg','反射相移','°',-180,180,1,180),
+      field('minSat','正常行驶最少可用星','颗',4,19,1,6,'低于此数时降速，无解时停车'),
+      field('slowPct','降速后速度比例','%',5,95,1,50)
+    ])),
+  nextMirror:model('前向与侧向探测器','启用传感器的视锥与 50 m 内已注册镜面体素相交。','确认同段目标，规划靠镜轨迹与相邻镜面接续。',
+    choice('instant','单帧识别','一帧有效观测即可参与选镜。'),
+    choice('confirmed','连续回波确认','只将连续可见且在指定距离内的目标交给选镜控制器。',[
+      field('frames','连续确认帧数','帧',2,20,1,3),field('rangeM','车心到镜心上限','m',3,50,.1,16)
+    ])),
+  currentMirror:model('镜面测距传感器','已注册的感知域与正面可见的任务镜。','确认当前镜号，为清洗臂提供作业许可。失去镜面观测时禁止继续贴镜。',
+    choice('all','多传感器融合','使用参与感知的全部视锥。'),
+    choice('gated','近距回波门限','在可见镜面中按车心到镜心的水平距离筛选作业回波。',[
+      field('rangeM','作业回波距离','m',1,50,.1,9)
+    ])),
+  bow:model('左右弓形触碰探杆','逐段检查双弓扫掠体与镜面边界。','预测下一步进入触碰区时停车。',
+    choice('contact','探杆接触','按车体实际探杆半径判断。'),
+    choice('margin','提前触发','在机械接触边界外增加可调的虚拟检测余量。',[
+      field('marginMm','额外检测余量','mm',1,500,1,80)
+    ])),
+  ground:model('轮位高程采样','各车轮接地点的地面高度，未提供地形时按平地。','地面起伏越大，作业行驶速度越低。',
+    choice('standard','标准路面反馈','沿用原有起伏限速系数 5 /m。'),
+    choice('adaptive','可调起伏限速','目标速度除以 1 加上限速系数与起伏量（米）的乘积。',[
+      field('gain','起伏限速系数','/m',0,50,.5,12)
+    ])),
+  telescope:model('伸缩缸行程与速度','小臂全行程、机械限位和接触速度。','位置与速度反馈进入阻尼伺服，受惯量、推力和速度限制。',
+    choice('servo','原车惯量伺服','沿用车辆配置中的速度上限。'),
+    choice('limited','伸缩速度限制','按比例下调伸缩缸最大速度，保留低速贴镜限制。',[
+      field('speedPct','伸缩速度上限比例','%',10,100,1,65)
+    ])),
+  armParallel:model('刷头到镜面法向测距','滚刷中心与当前镜平面的法向间隙。','据测得间隙调节伸缩行程。覆盖面积仍按物理接触计算。',
+    choice('exact','理想间隙反馈','用几何间隙求解指令行程。'),
+    choice('offset','测距零偏','在测量端加入固定偏差。正值表示测得距离偏远。',[
+      field('biasMm','法向测距偏差','mm',-10,10,.5,3)
+    ])),
+  brushParallel:model('镜面法向与腕部角度','车体坐标下的镜面法向和刷头姿态。','根据法向观测控制腕部偏航与刷头倾角。',
+    choice('exact','理想法向反馈','使用真实镜面法向对齐刷头。'),
+    choice('offset','法向角度偏差','作业调姿时叠加偏航与倾角观测偏差，接触判据保持不变。',[
+      field('yawDeg','偏航偏差','°',-3,3,.1,.3),field('tiltDeg','倾角偏差','°',-3,3,.1,0)
+    ])),
+  service:model('电池电量与水箱液位','车辆剩余库存和场景内可达补给位。','低于储备阈值触发收臂、返站与断点续洗。',
+    choice('scene','场景储备阈值','按场景中配置的电量与水量阈值调度。'),
+    choice('percent','按容量触发','按电池与水箱容量比例设置调度阈值。保留实际消耗和路径可达性检查。',[
+      field('energyPct','电量储备','%',1,80,1,15),field('waterPct','水量储备','%',1,80,1,8)
+    ]))
+});
+
+const record=v=>v!==null && typeof v==='object' && !Array.isArray(v);
+function optionFor(id,model) {
+  const spec=Object.hasOwn(MODEL_SPECS,id) && MODEL_SPECS[id];
+  const option=spec && (model===undefined?spec.options[0]:spec.options.find(row=>row.id===model));
+  if(!option)throw Error('未知交互模型 '+id);
+  return option;
+}
+export function modelDefaults(id,model) {
+  const option=optionFor(id,model);
+  return {model:option.id,...Object.fromEntries(option.fields.map(f=>[f.key,f.default]))};
+}
+export function checkModel(id,settings) {
+  if(!record(settings)||typeof settings.model!=='string')throw Error('交互模型需要方案编号');
+  const option=optionFor(id,settings.model), normalized=modelDefaults(id,settings.model);
+  for(const key of Object.keys(settings))if(!Object.hasOwn(normalized,key))throw Error('未知模型参数 '+key);
+  for(const f of option.fields) {
+    const n=Object.hasOwn(settings,f.key)?settings[f.key]:f.default;
+    const k=(n-f.min)/f.step;
+    if(!Number.isFinite(n)||n<f.min||n>f.max||Math.abs(k-Math.round(k))>1e-6)
+      throw Error(f.label+'应在 '+f.min+' 至 '+f.max+' '+f.unit+' 之间，步长 '+f.step);
+    normalized[f.key]=n;
+  }
+  return normalized;
+}
+export function resolveModels(input={}) {
+  if(!record(input))throw Error('交互模型配置应为对象');
+  for(const key of Object.keys(input))if(!Object.hasOwn(MODEL_SPECS,key))throw Error('未知交互模块 '+key);
+  return Object.freeze(Object.fromEntries(Object.keys(MODEL_SPECS).map(id=>[
+    id,Object.freeze(Object.hasOwn(input,id)?checkModel(id,input[id]):modelDefaults(id))
+  ])));
+}

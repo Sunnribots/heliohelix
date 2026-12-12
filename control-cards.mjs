@@ -83,6 +83,14 @@ const definitions = {
   ]
 };
 
+const errorMm=n=>Number.isFinite(n)?(1000*n).toFixed(1)+' mm':'—';
+const rtkFields=[
+  ['echoes','镜面回波',({state})=>state?.rtk?state.rtk.echoes+' 条':'—'],
+  ['errorM','水平误差',({state})=>errorMm(state?.rtk?.errorM)],
+  ['peakErrorM','峰值误差',({state})=>errorMm(state?.rtk?.peakErrorM)],
+  ['mode','定位反馈',({state})=>state?.rtk?.mode??'等待采样']
+];
+
 function element(tag,text) {
   const node=document.createElement(tag);
   if(text!==undefined) node.textContent=text;
@@ -90,8 +98,9 @@ function element(tag,text) {
 }
 
 export class ControlCards {
-  constructor(container) {
+  constructor(container,models) {
     this.container=container;
+    this.models=models;
     this.cards=[];
   }
   load(specs) {
@@ -103,7 +112,13 @@ export class ControlCards {
       status.dataset.status='';
       header.append(element('h3',spec.label),status);
       const list=element('dl');
-      const fields=(definitions[spec.id]??[]).map(([key,label,read])=>{
+      const metrics=[...definitions[spec.id]];
+      if(this.models) {
+        header.append(this.models.button(spec,true));
+        article.append(header,this.models.summary(spec));
+        if(spec.id==='navigation' && this.models.settings(spec.id).model!=='ideal')metrics.push(...rtkFields);
+      } else article.append(header);
+      const fields=metrics.map(([key,label,read])=>{
         const row=element('div'), value=element('dd');
         value.dataset.metric=key;
         row.append(element('dt',label),value); list.append(row);
@@ -112,12 +127,13 @@ export class ControlCards {
       const footer=element('footer'), count=element('output','0');
       count.dataset.count='';
       footer.append(element('span','迭代次数'),count);
-      article.append(header,list,footer); this.container.append(article);
+      article.append(list,footer); this.container.append(article);
       this.cards.push({spec,fields,status,count,missing:spec.requires?.some(id=>!selected.has(id))});
     }
   }
   update(context) {
     const {state,running,docking}=context;
+    this.models?.update(state);
     for(const {spec,fields,status,count,missing} of this.cards) {
       const iterations=state?.counts[spec.id]??0;
       let label='待命';

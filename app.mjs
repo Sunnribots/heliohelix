@@ -7,6 +7,8 @@ import {YardView} from './view.mjs';
 import {createDemo, importScene, routePose} from './scene.mjs';
 import {createOccupancy} from './occupancy.mjs';
 import {SceneTree} from './scene-tree.mjs';
+import {resolveModels,checkModel} from './models.mjs';
+import {ModelDialog} from './model-dialog.mjs';
 import {ControlCards} from './control-cards.mjs';
 
 const el=id=>document.getElementById(id);
@@ -22,7 +24,25 @@ if(!publicDemo) {
     new Option('德令哈 10 MW · V31 规划线回放','delingha'));
 }
 const tree=new SceneTree();
-const cards=new ControlCards(el('controllerCards'));
+const sceneModels=new Map();
+const models=new ModelDialog({
+  getContext:()=>({
+    scene:config??pendingScene,name:sceneList.selectedOptions[0]?.textContent??'',
+    models:config?.models??sceneModels.get(pendingSource),locked:!!config||loading||preparing,state:trialState
+  }),
+  save(id,settings) {
+    if(config||loading||preparing||!pendingScene)throw Error('当前场景不可更改配置');
+    const selected=resolveModels({...sceneModels.get(pendingSource),[id]:checkModel(id,settings)});
+    sceneModels.set(pendingSource,selected);
+    // Only numeric controller settings for built-in scenes are persisted.
+    // Imported configurations never leave the current tab.
+    if(!importedFiles.has(pendingSource)) {
+      try {localStorage.setItem(modelKey(pendingSource),JSON.stringify(selected));}
+      catch {sceneNotice('无法写入浏览器偏好，模型方案仅对本页有效。');}
+    }
+  }
+});
+const cards=new ControlCards(el('controllerCards'),models);
 const viewFlags=['showCells','showFrustums','onlyOverlap','showRadius','showRoads','showFacing'];
 const sceneRecipes=new Map();
 const sceneFacings=new Map();
@@ -33,6 +53,18 @@ const removed=new Set();
 // be saved in browser preferences, never a project snapshot or a file name.
 const importedFiles=new Map();
 const deletionKey=id=>'heliohelix.'+document.body.dataset.edition+'.removed.'+id;
+const modelKey=source=>'heliohelix.'+document.body.dataset.edition+'.models.v1.'+source;
+function loadModels(source,scene,imported) {
+  if(sceneModels.has(source))return;
+  let saved;
+  if(!imported) {
+    try {
+      const stored=localStorage.getItem(modelKey(source));
+      if(stored)saved=resolveModels(JSON.parse(stored));
+    } catch {sceneNotice('无法读取上次的模型方案，已使用场景默认值。');}
+  }
+  sceneModels.set(source,saved??resolveModels(scene.models));
+}
 const recipeKey=source=>source==='factory-small'?'factory':source;
 const setupIntro='选择场景和交互后，加载清洗车辆。';
 const phases={idle:'待命',approach:'驶入维护位',align:'校正车位',settle:'停车确认',
@@ -134,7 +166,7 @@ function configureOptions(recipe,scene=pendingScene) {
   const selected=new Set(recipe??available.filter(option=>option.id!=='service').map(option=>option.id));
   el('interactionOptions').replaceChildren();
   for(const option of available) {
-    const label=document.createElement('label'), input=document.createElement('input');
+    const input=document.createElement('input');
     input.type='checkbox';input.value=option.id;input.checked=selected.has(option.id);
     input.onchange=()=>{
       if(config){input.checked=selectedIds.includes(option.id);return;}
@@ -142,7 +174,7 @@ function configureOptions(recipe,scene=pendingScene) {
       if(pendingScene) sceneRecipes.set(recipeKey(pendingSource),picks());
       updateSetup();
     };
-    label.append(input,document.createTextNode(option.label));el('interactionOptions').append(label);
+    el('interactionOptions').append(models.option(option,input));
   }
 }
 function updateSetup() {
@@ -158,6 +190,7 @@ function updateSetup() {
   el('restoreScenes').disabled=locked || preparing;
   el('restoreScenes').textContent='恢复内置场景（'+removed.size+'）';
   el('mirrorFacing').disabled=locked || preparing || !facingDoc;
+  models.setDisabled(locked||preparing||!pendingScene);
   el('loadVehicle').disabled=locked || !wasm || preparing || !pendingScene;
   const ids=picks();
   const missing=INTERACTIONS.filter(s=>ids.includes(s.id)).flatMap(spec=>
@@ -270,7 +303,7 @@ function stopTrialClock() {
   clearInterval(trialTimer);trialTimer=null;
 }
 function refreshTrial() {
-  if(trialState.done || trialState.service?.phase==='blocked') {
+  if(trialState.done || trialState.rtk?.usable===false || trialState.service?.phase==='blocked') {
     stopTrialClock();
     trialCarry=0;
   }
@@ -300,7 +333,7 @@ function tickTrial() {
     const neighbours=trial.needsNearbyMirrors?engine.near(x,y).values():[];
     trialState=trial.step(.1,neighbours);
     trialCarry-=.1;trialTime+=.1;changed=true;
-    if(trialState.service?.phase==='blocked')break;
+    if(trialState.rtk?.usable===false || trialState.service?.phase==='blocked')break;
     if(adaptive && ((trialState.service?.phase??'work')!==phase || trialState.service?.legLabel!==leg ||
         (moving && rate>3 && nearServiceStop(trialState)))) {
       trialCarry=0;break;
@@ -315,7 +348,10 @@ function startTrialClock() {
     try {tickTrial();}
     catch(error){stopTrialClock();resumeNotice='推演已暂停。'+error.message;updateTrialPanel();}
   },100);
-  refreshTrial();updateDockPanel();
+  // A stopped receiver is re-evaluated on the next simulation tick.
+  if(trialState.rtk?.usable===false)updateTrialPanel();
+  else refreshTrial();
+  updateDockPanel();
 }
 el('trialRun').onclick=()=>{
   if(!config || !selectedIds.length || dockState)return;
@@ -475,7 +511,9 @@ async function activate(next,ids) {
 el('loadVehicle').onclick=async()=>{
   if(config || loading || !pendingScene || !wasm || preparing) return;
   loading=true;updateSetup();
-  try {await activate(pendingScene,picks());}
+  try {
+    await activate({...pendingScene,models:sceneModels.get(pendingSource)},picks());
+  }
   catch(error){releaseScene();notify(error.message);}
   finally {loading=false;updateSetup();}
 };
@@ -578,6 +616,7 @@ async function prepareScene(source,file,requestedFacing) {
     if(adjustable && facing!==next.cleaningPose.facing && ['mixed','tower','road'].includes(facing)) {
       next=importScene(doc,{cleaningPose:{...next.cleaningPose,facing}});
     }
+    loadModels(source,next,!!file);
     const restored=sceneRecipes.get(recipeKey(source));
     const withService=['factory-service','delingha-aisle','delingha-multi'].includes(source) ||
       source==='delingha-50mw' && next.service?.stations.length;
@@ -666,6 +705,8 @@ deleteDialog.onclose=()=>{
   }
   sceneList.remove(index);
   sceneFacings.delete(id);
+  sceneModels.delete(id);
+  try {localStorage.removeItem(modelKey(id));} catch {}
   if(![...sceneList.options].some(o=>recipeKey(o.value)===recipeKey(id)))sceneRecipes.delete(recipeKey(id));
   const next=sceneList.options[index]??sceneList.options[index-1];
   syncSceneUrl('');

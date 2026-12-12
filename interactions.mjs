@@ -5,6 +5,8 @@ import {driveStep, vehicleFrame, localToWorld, truckScale, bowTube, BOW_TUBE_RAD
 import {armPose,armCapsules,counterweightCorners} from './arm-geometry.mjs';
 import {MirrorObservation} from './engine.mjs';
 import {ServiceController} from './service.mjs';
+import {resolveModels} from './models.mjs';
+import {observeRtk} from './rtk.mjs';
 
 export const INTERACTIONS = Object.freeze([
   ['navigation','大闭环定位与行走调整',[]],
@@ -65,9 +67,9 @@ export function routeObstruction(vehicle,pose,mirrors) {
   return null;
 }
 
-function bowStop(mirrors,sensors,frame,pose,vehicle) {
+function bowStop(mirrors,sensors,frame,pose,vehicle,margin=0) {
   if (!mirrors.length) return null;
-  const scale=truckScale(vehicle), radius=BOW_TUBE_RADIUS*Math.max(scale.x,scale.y,scale.z);
+  const scale=truckScale(vehicle), radius=BOW_TUBE_RADIUS*Math.max(scale.x,scale.y,scale.z)+margin;
   for (const sensor of sensors) {
     const side=sensor.bowSide ?? sensor.id;
     if (side!=='left' && side!=='right') continue;
@@ -304,17 +306,23 @@ class SurfaceCoverage {
 export class CleaningTrial {
   constructor(scene,selection=[],{meters=0,pose,armMode='stowed',armExtensionM=0,observer}={}) {
     this.enabled=new Set(selection);
+    const models=resolveModels(scene.models);
+    this.models=Object.freeze(Object.fromEntries([...this.enabled].map(id=>[id,models[id]])));
+    this.useRtk=this.models.navigation?.model==='multipath';
+    this.rtk=null;
+    this.confirmations=new Map();
+    this.bowMarginM=(this.models.bow?.marginMm??0)/1000;
     this.routeEnd=routeLength(scene.route);
     const gate=scene.road?.continueAtM;
     this.nextScene=gate>meters && gate<this.routeEnd?scene:null;
     this.scene=this.nextScene?{...scene,mirrors:scene.mirrors.filter(m=>m.stationM<gate)}:scene;
     this.workMirrorIds=new Set(this.scene.mirrors.map(m=>m.id));
-    this.service=this.enabled.has('service')?new ServiceController(scene):null;
+    this.service=this.enabled.has('service')?new ServiceController(scene,this.models.service):null;
     for(const id of this.enabled)if(!INTERACTIONS.some(s=>s.id===id))throw new RangeError('未知交互项 '+id);
     this.end=this.nextScene?gate:this.routeEnd;
     this.finishAtExit=!!scene.road?.finishAtExit;
     this.meters=clamp(meters,0,this.end); this.pose={...routePose(scene.route,this.meters),...pose};
-    this.needsNearbyMirrors=['nextMirror','currentMirror','bow'].some(id=>this.enabled.has(id));
+    this.needsNearbyMirrors=this.useRtk||['nextMirror','currentMirror','bow'].some(id=>this.enabled.has(id));
     this.observation=this.enabled.has('nextMirror')||this.enabled.has('currentMirror')?
       (observer??new MirrorObservation(scene.sensors)):null;
     this.approachRejections=new Map();this.rejectionRows=null;
@@ -508,6 +516,44 @@ export class CleaningTrial {
     return {reason,rank:3};
   }
 
+  // Sample from the physical antenna. Never write a position fix into pose:
+  // all collision, coverage and lever-arm calculations stay in truth space.
+  sampleNavigation(near) {
+    const cfg=this.models.navigation,prev=this.rtk;
+    const obs=observeRtk(this.pose,near,cfg);
+    const {usable,visible}=obs;
+    const dx=usable?obs.dx:null,dy=usable?obs.dy:null;
+    const errorM=usable?Math.hypot(dx,dy):null;
+    const slow=visible<cfg.minSat;
+    this.rtk={...obs,dx,dy,errorM,
+      observedX:usable?this.pose.x+dx:null,observedY:usable?this.pose.y+dy:null,
+      peakErrorM:usable?Math.max(prev?.peakErrorM??0,errorM):prev?.peakErrorM??null,
+      epochs:(prev?.epochs??0)+1,echoEpochs:(prev?.echoEpochs??0)+Number(obs.echoes>0),
+      speedScale:!usable?0:slow?cfg.slowPct/100:1,
+      mode:!usable?'定位不可用 · 停车':slow?'可用星不足 · 降速':'定位可用'};
+    if(!usable) {
+      this.phase='等待定位恢复';this.speed=0;
+      this.contactReady=false;this.contactHeldS=0;
+      this.confirmations.clear();
+      this.waiting=['RTK · '+obs.reason+'，已停车。请检查天线位置与卫星截止仰角。'];
+    }
+    return usable;
+  }
+
+  confirmedMirrors(visible) {
+    const cfg=this.models.nextMirror;
+    if(cfg?.model!=='confirmed')return visible;
+    const streaks=new Map();
+    const confirmed=visible.filter(m=>{
+      if(Math.hypot(m.x-this.pose.x,m.y-this.pose.y)>cfg.rangeM)return false;
+      const count=(this.confirmations.get(m.id)??0)+1;
+      streaks.set(m.id,count);
+      return count>=cfg.frames;
+    });
+    this.confirmations=streaks;
+    return confirmed;
+  }
+
   acquire(visible,routeYaw) {
     let best=Infinity, reason=null;
     // Assigned mirrors may be visible across the boundary into the next
@@ -693,8 +739,9 @@ export class CleaningTrial {
     // throughout the slew. Evaluate once per loaded controller.
     this.slewInertiaKgM2??=vehicleMassProperties(this.scene.vehicle).slewInertiaKgM2;
     this.armTargetExtensionM=clamp(command,0,arm.strokeM);
+    const slideLimit=g.maxSlideSpeedMps*(this.models.telescope?.speedPct??100)/100;
     servoStep(this.slide,this.armTargetExtensionM,dt,g.slideMassKg,g.slideStiffnessNpm,g.slideDampingNsPm,
-      g.maxSlideForceN,creep?Math.min(g.contactSpeedMps,g.maxSlideSpeedMps):g.maxSlideSpeedMps,arm.strokeM);
+      g.maxSlideForceN,creep?Math.min(g.contactSpeedMps,slideLimit):slideLimit,arm.strokeM);
     servoStep(this.slew,angle,dt,this.slewInertiaKgM2,g.slewStiffnessNmPerRad,g.slewDampingNmsPerRad,
       g.maxSlewTorqueNm,g.maxSlewRateRadS,Math.PI/2);
     this.armExtensionM=this.slide.position;
@@ -728,8 +775,9 @@ export class CleaningTrial {
       // Account for chassis attitude about all three axes, including yaw
       // twist that a comparison of the roller axis alone cannot distinguish.
       const nx=dot(basis.n,frame.forward), ny=dot(basis.n,frame.left), nz=dot(basis.n,frame.up);
-      const desiredTilt=Math.atan2(Math.hypot(nx,ny),nz);
-      const desiredYaw=difference(Math.atan2(ny,nx),-side*Math.PI/2);
+      const sensor=this.models.brushParallel;
+      const desiredTilt=Math.atan2(Math.hypot(nx,ny),nz)+(sensor.tiltDeg??0)*Math.PI/180;
+      const desiredYaw=difference(Math.atan2(ny,nx),-side*Math.PI/2)+(sensor.yawDeg??0)*Math.PI/180;
       tilt=advance(tilt,clamp(desiredTilt,.01,Math.PI/2),.7*dt);
       headYaw=advance(headYaw,clamp(desiredYaw,-35*Math.PI/180,35*Math.PI/180),.7*dt);
     }
@@ -738,7 +786,8 @@ export class CleaningTrial {
     const readyToExtend=this.slew.position===Math.PI/2;
     const desiredGap=this.standoffReached?-contactDeflection:a.servo.approachGapM;
     if(readyToExtend && (this.feedExtension===null || this.enabled.has('armParallel'))) {
-      const pistonGap=ext=>dot(sub(localToWorld(armPose(v,this.armMode,ext,this.armControl).brushCenter,this.pose,frame),m),basis.n)-radius;
+      const bias=(this.models.armParallel?.biasMm??0)/1000;
+      const pistonGap=ext=>dot(sub(localToWorld(armPose(v,this.armMode,ext,this.armControl).brushCenter,this.pose,frame),m),basis.n)-radius+bias;
       let lo=0,hi=a.strokeM;
       if(pistonGap(lo)<=desiredGap)hi=0;
       else if(pistonGap(hi)>=desiredGap)lo=hi;
@@ -801,9 +850,15 @@ export class CleaningTrial {
     const steps=Math.ceil(dt/stepLimit);
     for(let i=0;i<steps&&!this.done;i++) {
       const seconds=dt/steps;
+      const phase=this.service?.phase;
+      if(this.useRtk && (phase==='outbound'||phase==='returning')) {
+        this.counts.navigation++;
+        if(!this.sampleNavigation(local))break;
+      }
       if(!this.service || !this.enabled.has('navigation'))this.tick(seconds,local,sensorMask);
       else if(this.service.tick(this,seconds)) {
         this.counts.service++;
+        this.confirmations.clear();
         this.active=local.filter(m=>Math.hypot(m.x-this.pose.x,m.y-this.pose.y)<=50);
         this.observation?.retain?.(new Set(this.active.map(m=>m.id)));
         this.current=null;
@@ -884,19 +939,28 @@ export class CleaningTrial {
     }
     const frame=on.has('bow') || on.has('telescope') ? vehicleFrame(this.pose) : null;
     this.active=this.needsNearbyMirrors?near.filter(m=>(m.x-this.pose.x)**2+(m.y-this.pose.y)**2<=2500):[];
-    const routeTarget=on.has('navigation')?routePose(scene.route,Math.min(this.end,this.meters+4)):null;
+    if(this.useRtk && !this.sampleNavigation(this.active))return;
+    const fix=this.rtk?{x:this.rtk.observedX,y:this.rtk.observedY}:this.pose;
+    const station=this.rtk?this.station(fix):this.meters;
+    const routeTarget=on.has('navigation')?routePose(scene.route,Math.min(this.end,station+4)):null;
     // Broad sensing uses exactly the same occupied leaf/frustum intersection
     // as the OctoMap view. Only reflective faces visible from this side can be acquired.
     const visible=this.observation?this.observation.sense(this.pose,this.active,sensorMask)
       .filter(m=>dot(sub(this.pose,m),face(m).n)>=-.1):[];
+    const candidates=this.confirmedMirrors(visible);
+    const range=this.models.currentMirror?.rangeM;
+    const workingMirrors=range===undefined?visible:visible.filter(m=>Math.hypot(this.pose.x-m.x,this.pose.y-m.y)<=range);
     const probes=on.has('bow')?scene.sensors.filter((_,i)=>sensorMask&(1<<i)):[];
-    if(probes.length)this.bowHit=bowStop(this.active,probes,frame,this.pose,vehicle);
-    if(on.has('nextMirror')&&this.target===null)this.acquire(visible,routeTarget?.yaw??this.pose.yaw);
+    if(probes.length)this.bowHit=bowStop(this.active,probes,frame,this.pose,vehicle,this.bowMarginM);
+    if(on.has('nextMirror')&&this.target===null)this.acquire(candidates,routeTarget?.yaw??this.pose.yaw);
     const m=this.active.find(m=>m.id===this.target);
-    let seen=this.target!==null?visible.find(m=>m.id===this.target):null;
+    // Long-range tracking still guides the approach. The short-range
+    // channel must independently see the glass before the arm can engage.
+    const tracked=this.target!==null?visible.find(m=>m.id===this.target):null;
+    let seen=this.target!==null?workingMirrors.find(m=>m.id===this.target):null;
     if(on.has('currentMirror')&&!on.has('nextMirror')) {
       let best=Infinity;
-      for(const row of visible) {
+      for(const row of workingMirrors) {
         if(!this.workMirrorIds.has(row.id))continue;
         if(this.completed.has(row.id))continue;
         const d=(row.x-this.pose.x)**2+(row.y-this.pose.y)**2;
@@ -912,7 +976,7 @@ export class CleaningTrial {
       if(this.stow(dt)){this.plan=null;this.target=null;}
       return;
     }
-    if(this.transfer && (!seen || this.bowHit || on.has('ground') && this.roughness==null))this.abortTransfer();
+    if(this.transfer && (!tracked || this.bowHit || on.has('ground') && this.roughness==null))this.abortTransfer();
     if(this.bowHit && this.plan?.stage!=='retract') {this.phase='双弓触发停车';this.speed=0;this.contactHeldS=0;this.contactReady=false;return;}
     if(this.plan?.stage==='retract') {
       this.phase='收回清洗臂';this.speed=0;
@@ -972,15 +1036,17 @@ export class CleaningTrial {
       this.stow(dt);
     }
     let nextPose=null;
-    const limit=on.has('ground')?1/(1+5*(this.roughness??0)):1;
+    const gain=this.models.ground?.gain??5;
+    const limit=(this.rtk?.speedScale??1)*(on.has('ground')?1/(1+gain*(this.roughness??0)):1);
     if(this.plan) {
       const p=this.plan;
-      this.lost=seen?0:this.lost+dt;
+      this.lost=tracked?0:this.lost+dt;
+      if(p.stage==='wash' && tracked && !seen)this.waiting.push('当前镜面超出作业回波距离，暂停贴镜');
       if(!m||this.lost>1.5||p.stage==='wash'&&!seen){
         this.phase='等待重新感知目标镜';this.speed=0;return;
       }
       if(this.completed.has(m.id)) {
-        if(this.startTransfer(m,visible,routeTarget))return;
+        if(this.startTransfer(m,candidates,routeTarget))return;
         this.phase='镜面洗完，准备收臂';p.stage='retract';this.speed=0;
         return;
       }
@@ -1024,7 +1090,7 @@ export class CleaningTrial {
       if(this.meters>=this.end-.03||Math.hypot(routeTarget.x-this.pose.x,routeTarget.y-this.pose.y)<.03) {
         this.phase=this.nextScene?'本段已结束，可沿当前镜道继续推演':'已到路段终点';this.done=true;this.speed=0;return;
       }
-      const heading=Math.atan2(routeTarget.y-this.pose.y,routeTarget.x-this.pose.x);
+      const heading=Math.atan2(routeTarget.y-fix.y,routeTarget.x-fix.x);
       const movement=driveStep(vehicle,this.speed,limit*1.8,dt);
       this.speed=movement.speedMps;
       const distance=Math.min(movement.distanceM,Math.hypot(routeTarget.x-this.pose.x,routeTarget.y-this.pose.y));
@@ -1053,7 +1119,7 @@ export class CleaningTrial {
         for(let i=1;i<=steps;i++) {
           const t=i/steps;
           const future={...this.pose,x:this.pose.x+t*dx,y:this.pose.y+t*dy,yaw:this.pose.yaw+t*dyaw};
-          this.bowHit=bowStop(this.active,probes,vehicleFrame(future),future,vehicle);
+          this.bowHit=bowStop(this.active,probes,vehicleFrame(future),future,vehicle,this.bowMarginM);
           if(this.bowHit) {
             if(this.plan) this.plan.position=dot(sub(this.pose,m),this.plan.tangent);
             if(this.transfer)this.abortTransfer();
@@ -1088,7 +1154,7 @@ export class CleaningTrial {
       const reason=record?.reason??(coverage>0?'本趟只完成部分镜面覆盖':'本趟未获取可行靠镜轨迹');
       return {id:m.id,reason,coverage,...(record?{meters:record.meters}:{})};
     }):[];
-    return {pose:{...this.pose},meters:this.meters,workSection:this.sectionAt()?.id??null,service:this.service?.snapshot()??null,armMode:this.armMode,armExtensionM:this.armExtensionM,
+    return {pose:{...this.pose},rtk:this.rtk,meters:this.meters,workSection:this.sectionAt()?.id??null,service:this.service?.snapshot()??null,armMode:this.armMode,armExtensionM:this.armExtensionM,
       armTargetExtensionM:this.armTargetExtensionM,armExtensionVelocityMps:this.slide.velocity,
       armDeployment:this.slew.position/(Math.PI/2),armMotionPhase:this.armMotionPhase,contactHeldS:this.contactHeldS,
       transfer:this.transfer?{fromId:this.transfer.fromId,toId:this.transfer.toId,stage:this.transfer.stage,
