@@ -19,6 +19,7 @@ PRIVATE_SITES = {
     'delingha.json': 'project-01-site-3',
     'delingha-aisle.json': 'project-01-site-3',
     'delingha-50mw.json': 'project-01-site-1',
+    'delingha-multi.json': 'project-01-site-1',
 }
 
 
@@ -66,7 +67,18 @@ def validate_dataset(name, doc):
         raise ValueError('Station outside the selected site or aisle: ' + name)
     if name == 'delingha.json':
         return
-    if (doc.get('scene_slice', {}).get('kind') != 'reviewed-single-aisle'
+    multi = name == 'delingha-multi.json'
+    if multi:
+        sections = fields.get('workSections', [])
+        lanes = {s['id'] for s in sections if s.get('kind') == 'wash'}
+        sources = {r['id'] for r in context.get('roads', []) if r.get('site_id') == site}
+        if (len(lanes) < 2 or not fields.get('finishAtExit')
+                or not any(s.get('kind') == 'transit' for s in sections)
+                or lanes != {m.get('workSection') for m in mirrors}
+                or any(not s.get('sourceIds') or not set(s['sourceIds']) <= sources for s in sections)
+                or sorted(s.get('kind') for s in stations) != ['battery', 'water']):
+            raise ValueError('Incomplete multi-aisle trial or service facilities')
+    if (doc.get('scene_slice', {}).get('kind') != ('multi-aisle' if multi else 'reviewed-single-aisle')
             or not road_id or len(roads) != 1 or roads[0].get('id') != road_id or not mirrors):
         raise ValueError('Expected one reviewed aisle and its mirrors: ' + name)
     if (not fields.get('cleaningPose') or not tower
@@ -76,13 +88,14 @@ def validate_dataset(name, doc):
         raise ValueError('Expected planned water and charge stops for the 10 MW aisle')
 
 
-def publish(source, private, revision, aisle=None, field50=None):
+def publish(source, private, revision, aisle=None, field50=None, multi=None):
     if not re.fullmatch(r'[0-9a-f]{12,40}', revision):
         raise ValueError('Invalid Git revision')
     private_files = {
         'delingha.json': private,
         'delingha-aisle.json': aisle or private.with_name('delingha-aisle.json'),
         'delingha-50mw.json': field50 or private.with_name('delingha-50mw.json'),
+        'delingha-multi.json': multi or private.with_name('delingha-multi.json'),
     }
     datasets = {name: path.read_bytes() for name, path in private_files.items()}
     for name, data in datasets.items():
@@ -147,8 +160,9 @@ if __name__ == '__main__':
     parser.add_argument('revision')
     parser.add_argument('--aisle',type=Path,help='Private field aisle export; defaults to delingha-aisle.json beside the frozen segment')
     parser.add_argument('--field50',type=Path,help='Private 50 MW aisle export; defaults to delingha-50mw.json beside the frozen segment')
+    parser.add_argument('--multi',type=Path,help='Private 50 MW linked wash routes and facility export')
     args = parser.parse_args()
     ROOT.mkdir(exist_ok=True)
     with (ROOT/'deploy.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        publish(args.source, args.private_dataset, args.revision, args.aisle, args.field50)
+        publish(args.source, args.private_dataset, args.revision, args.aisle, args.field50, args.multi)

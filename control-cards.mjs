@@ -19,10 +19,21 @@ const definitions = {
     ['battery','电量',({state,config})=>quantity(state?.service?.energyKWh??config.service?.initialEnergyKWh??(config.vehicle.battery?.initialSoc*config.vehicle.battery?.capacityKWh),config.vehicle.battery?.capacityKWh,'kWh')],
     ['water','余水',({state,config})=>quantity(state?.service?.waterL??config.service?.initialWaterL??config.vehicle.tank?.capacityL,config.vehicle.tank?.capacityL,'L')],
     ['destination','补给位',({state})=>state?.service?.stationLabel??'—'],
+    ['servicePhase','补给状态',({state})=>state?.service?.label??'待命'],
+    ['nozzle','横移 / 下探',({state})=>{
+      const service=state?.service;
+      return service?.kind==='water'?percent(service.nozzleAlignment)+' / '+percent(service.nozzleProgress):'—';
+    }],
+    ['waterFlow','注水流量',({state})=>(state?.service?.fillLPerS??0).toFixed(1)+' L/s'],
+    ['waterAdded','累计补水',({state})=>(state?.service?.waterAddedL??0).toFixed(1)+' L'],
     ['distance','剩余路程',({state})=>metres(state?.service?.remainingM,1)],
     ['completedStops','已补给',({state})=>(state?.service?.completedStops??0)+' 次']
   ],
   navigation: [
+    ['section','当前路段',({state,config})=>{
+      const section=config.road?.workSections?.find(s=>s.id===state?.workSection);
+      return section?.kind==='transit'?'换道通行':section?.ringId!=null?'第 '+section.ringId+' 环':section?.id??'—';
+    }],
     ['meters','路段里程',({state})=>metres(state?.meters??0,1)],
     ['heading','车辆航向',({pose})=>degrees(pose.yaw)],
     ['position','场景坐标',({pose})=>[pose.x,pose.y].map(n=>n.toFixed(1)).join(', ')+' m']

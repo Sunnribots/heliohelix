@@ -22,6 +22,12 @@ async function stageIntercept(page, releaseRoot) {
     if (url.pathname === '/favicon.ico') return req.respond({status:204});
     if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname) || req.method() !== 'GET') return req.abort();
     const name = decodeURIComponent(url.pathname.slice(base.pathname.length)) || 'index.html';
+    // Read installed legacy fixtures in place on ECS when they are not
+    // being changed by this candidate. Never expose them to a public build.
+    if(!publicDemo && process.env.READ_INSTALLED_FIELDS==='1' &&
+        ['delingha.json','delingha-aisle.json','delingha-50mw.json'].includes(name)) {
+      return req.respond({status:200,contentType:mime['.json'],body:fs.readFileSync('/opt/heliohelix/current/private/'+name)});
+    }
     const file = path.resolve(root, name);
     if (!file.startsWith(root + path.sep) || !mime[path.extname(file)] || !fs.existsSync(file))
       return req.respond({status:404,body:'Not found'});
@@ -123,7 +129,7 @@ async function load(page,ids) {
 
 // Synthetic change events exercise the activation guards independently of disabled form controls.
 async function verifyLocked(page,ids,provoke=false) {
-  for(const selector of ['#scene','#file','#interactionOptions input','#loadVehicle']) {
+  for(const selector of ['#scene','#file','#interactionOptions input','#loadVehicle','#deleteScene','#restoreScenes']) {
     assert.equal(await visible(page,selector),false,'Configuration leaked into the active scene: '+selector);
   }
   assert.equal(await visible(page,'#exitScene'),true);
@@ -160,7 +166,7 @@ async function selectModel(page,value) {
   await page.select('#scene',value);
   await page.waitForFunction(selected=>document.querySelector('#scene').value===selected &&
     !document.querySelector('#loadVehicle').disabled,{},value);
-  assert.equal(new URL(page.url()).searchParams.get('scene')??(publicDemo?'factory':'delingha-50mw'),value);
+  assert.equal(new URL(page.url()).searchParams.get('scene')??(publicDemo?'factory':'delingha-multi'),value);
 }
 
 async function openNode(page,id) {
@@ -289,6 +295,64 @@ async function runWash(page,ids,goal) {
   }
 }
 
+async function checkSceneList(page,fixture) {
+  const options=()=>page.$$eval('#scene option',nodes=>nodes.map(n=>n.value));
+  const selected=()=>page.$eval('#scene',el=>el.value);
+  const ready=()=>page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled);
+  const remove=async(cancel=false)=>{
+    const old=await selected();
+    await page.click('#deleteScene');
+    await page.waitForSelector('#deleteDialog[open]');
+    assert.match(await page.$eval('#deleteTitle',e=>e.textContent),/删除「.+」/);
+    if(cancel) {
+      await page.keyboard.press('Escape');
+      await page.waitForSelector('#deleteDialog',{hidden:true});
+      assert.equal(await selected(),old);
+      return;
+    }
+    await page.click('#confirmDelete');
+    await page.waitForFunction(id=>![...document.querySelector('#scene').options].some(o=>o.value===id),{},old);
+    if((await options()).length)await ready();
+  };
+  // The unsuccessful file read above must have left the valid import selected.
+  assert.equal(await selected(),'import');
+  await selectModel(page,'factory');
+  await page.select('#scene','import');
+  await ready();
+  assert.equal(new URL(page.url()).searchParams.has('scene'),false);
+  await remove();
+  assert.equal(await visible(page,'#restoreScenes'),false);
+  const builtin=await options();
+  await selectModel(page,'factory-service');
+  await remove(true);
+  await remove();
+  const link=new URL('?scene=factory-service&embed=1&facing=tower#view',base);
+  await page.goto(link.href,{waitUntil:'domcontentloaded'});
+  await ready();
+  assert.deepEqual(await options(),builtin.filter(id=>id!=='factory-service'));
+  assert.match(await page.$eval('#sceneNotice',e=>e.textContent),/已从此浏览器删除/);
+  assert.notEqual(new URL(page.url()).searchParams.get('scene'),'factory-service');
+  assert.equal(new URL(page.url()).searchParams.get('embed'),'1');
+  assert.equal(new URL(page.url()).hash,'#view');
+  for(const id of await options())await remove();
+  assert.equal(await visible(page,'#emptyScenes'),true);
+  assert.equal(await page.$eval('#loadVehicle',el=>el.disabled),true);
+  assert.equal(new URL(page.url()).searchParams.has('scene'),false);
+  assert.equal(new URL(page.url()).searchParams.has('facing'),false);
+  await (await page.$('#file')).uploadFile(fixture);
+  await ready();
+  assert.deepEqual(await options(),['import']);
+  await remove();
+  await page.click('#restoreScenes');
+  await ready();
+  assert.deepEqual(await options(),builtin);
+  assert.equal(await selected(),builtin[0]);
+  await page.reload({waitUntil:'domcontentloaded'});
+  await ready();
+  assert.deepEqual(await options(),builtin);
+  assert.equal(await visible(page,'#restoreScenes'),false);
+}
+
 async function exerciseConsole(page,temp,responses) {
   await page.waitForFunction(()=>document.querySelectorAll('#interactionOptions input:checked').length===8);
   assert.equal(await page.$('#canvas canvas'),null);
@@ -296,7 +360,7 @@ async function exerciseConsole(page,temp,responses) {
   if(publicDemo){
     assert.deepEqual(await page.$$eval('#scene option',opts=>opts.map(el=>el.value)),['factory','factory-small','factory-service','factory-side-change']);
     assert.match(await page.title(),/系统建模/);
-    assert.match(await page.$eval('#fieldEntry',el=>el.href),/scene=delingha-50mw/);
+    assert.match(await page.$eval('#fieldEntry',el=>el.href),/scene=delingha-multi/);
   }
   await load(page,modules);
   await verifyLocked(page,modules,true);
@@ -418,6 +482,7 @@ async function exerciseConsole(page,temp,responses) {
   await (await page.$('#file')).uploadFile(badFixture);
   await page.waitForFunction(()=>!document.querySelector('#message').hidden);
   assert.equal(await visible(page,'#workbench'),false);
+  if(publicDemo || process.env.STAGE_DIR)await checkSceneList(page,fixture);
 
   if(process.env.STAGE_DIR && !publicDemo) {
     await checkField50(page,responses);
@@ -469,7 +534,7 @@ async function exerciseConsole(page,temp,responses) {
     assert.ok(await page.$$eval('[data-node^="station:"]',nodes=>nodes.length)>=2);
     await unload(page);
   }
-  if(publicDemo)for(const name of ['delingha.json','delingha-aisle.json','delingha-50mw.json'])assert.ok(!responses.has(base.pathname+name));
+  if(publicDemo)for(const name of ['delingha.json','delingha-aisle.json','delingha-50mw.json','delingha-multi.json'])assert.ok(!responses.has(base.pathname+name));
 
   await page.setViewport({width:390,height:854,deviceScaleFactor:1,isMobile:true,hasTouch:true});
   await page.waitForSelector('#loadVehicle');
@@ -489,6 +554,19 @@ async function exerciseConsole(page,temp,responses) {
 async function checkField50(page,responses) {
   await page.goto(base.href,{waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled);
+  assert.equal(await page.$eval('#scene',el=>el.value),'delingha-multi');
+  assert.equal(responses.get(base.pathname+'delingha-multi.json'),200);
+  assert.match(await page.$eval('#mirrorFit',el=>el.textContent),/第 58 环.*第 59 环/);
+  if(process.env.MULTI_SETUP)await page.screenshot({path:process.env.MULTI_SETUP});
+  await load(page,[...modules,'service']);
+  assert.equal(await page.$eval('#trialRate',el=>el.value),'tour');
+  assert.equal(await page.$$eval('[data-node^="station:"]',els=>els.length),2);
+  assert.match(await page.$eval('#routeProgress',e=>e.textContent),/第 58 环.*第 59 环/);
+  if(!await visible(page,'#fieldMapCanvas'))await page.click('#fieldMapToggle');
+  await page.select('#fieldMapRange','route');
+  if(process.env.MULTI_SCREENSHOT)await page.screenshot({path:process.env.MULTI_SCREENSHOT});
+  await unload(page);
+  await selectModel(page,'delingha-50mw');
   assert.equal(responses.get(base.pathname+'delingha-50mw.json'),200);
   assert.equal(await page.$eval('#scene',el=>el.value),'delingha-50mw');
   assert.match(await page.$eval('#mirrorFit',el=>el.textContent),/18 面作业镜.*第 59 环.*实车 GPS 10 点/);

@@ -10,7 +10,7 @@ function path(points) {
 
 // Keep the source XY plane (east, north) for every road. Build each stroke
 // once so a vehicle update only moves the map underneath the cursor.
-function network(roads,route,roadId,tower,samples) {
+function network(roads,route,roadId,tower,samples,stations) {
   const layers=[new Path2D(),new Path2D(),new Path2D(),new Path2D()];
   const rings=new Map();
   const bounds={left:Infinity,right:-Infinity,top:-Infinity,bottom:Infinity};
@@ -20,8 +20,15 @@ function network(roads,route,roadId,tower,samples) {
     bounds.bottom=Math.min(bounds.bottom,p.y);
     bounds.top=Math.max(bounds.top,p.y);
   }
-  if(tower)include(tower);
   for(const p of route)include(p);
+  for(const s of stations) {
+    for(const p of s.access)include(p);
+    include(s.bay);
+  }
+  // A route overview should show the full supply journey but not zoom out
+  // to fit a distant tower or a long background road.
+  const workBounds={...bounds};
+  if(tower)include(tower);
   for(const p of samples)include(p);
   for(const road of roads) {
     for(const p of road.points)include(p);
@@ -39,7 +46,30 @@ function network(roads,route,roadId,tower,samples) {
     }
   }
   layers.push(path(route));
-  return {layers,rings,bounds};
+  return {layers,rings,bounds,workBounds};
+}
+
+// Split the drive at the controller's XY chainages, even when a section
+// begins between two source vertices. No shortcut across a curved exit.
+function sectionPaths(route,sections) {
+  const wash=new Path2D(),transit=new Path2D();
+  let index=0,meters=0;
+  const current=()=>sections[index]?.kind==='transit'?transit:wash;
+  current().moveTo(route[0].x,route[0].y);
+  for(let i=1;i<route.length;i++) {
+    const a=route[i-1],b=route[i],len=Math.hypot(b.x-a.x,b.y-a.y);
+    if(!len)continue;
+    while(sections[index+1]?.fromM<=meters+len) {
+      const t=(sections[index+1].fromM-meters)/len;
+      const x=a.x+(b.x-a.x)*t,y=a.y+(b.y-a.y)*t;
+      current().lineTo(x,y);
+      index++;
+      current().moveTo(x,y);
+    }
+    current().lineTo(b.x,b.y);
+    meters+=len;
+  }
+  return {wash,transit};
 }
 
 function projection(pose,bounds,width,height,radius) {
@@ -102,7 +132,9 @@ function towerPin(ctx,position,vehicle,w,h) {
   const dx=position.x-vehicle.x,dy=position.y-vehicle.y;
   const visible=position.x>17 && position.x<w-17 && position.y>12 && position.y<h-12;
   if(!visible) {
-    const k=Math.min((w/2-14)/Math.abs(dx),(h/2-14)/Math.abs(dy));
+    // Unlike the local follow view, the work overview is not car-centred.
+    const k=Math.min(1,dx?(dx>0?w-14-vehicle.x:vehicle.x-14)/Math.abs(dx):Infinity,
+      dy?(dy>0?h-14-vehicle.y:vehicle.y-14)/Math.abs(dy):Infinity);
     position={x:vehicle.x+dx*k,y:vehicle.y+dy*k};
     arrow(ctx,position.x,position.y,Math.atan2(dy,dx),trunk);
   } else {
@@ -114,6 +146,42 @@ function towerPin(ctx,position,vehicle,w,h) {
   const tx=position.x+(position.x<w/2?30:-30);
   label(ctx,'集热塔',tx,position.y,'#854515');
   return {...position,width:57,height:18};
+}
+
+function stationPins(ctx,stations,activeId,project,w,h,reserved) {
+  // Do not hide the vehicle when it pulls into a bay. If a badge is moved,
+  // attach a leader to the actual bay coordinate.
+  for(const station of stations) {
+    const p=project(station.bay);
+    if(p.x<0 || p.x>w || p.y<0 || p.y>h)continue;
+    const water=station.kind==='water',color=water?'#116795':'#935318';
+    const candidates=[[0,0],[0,-24],[0,24],[30,0],[-30,0],[30,-24],[-30,24],[-30,-24],[30,24]];
+    const pin=candidates.map(([dx,dy])=>({x:p.x+dx,y:p.y+dy})).find(({x,y})=>
+      x>=12 && x<=w-12 && y>=12 && y<=h-12 &&
+      !reserved.some(r=>Math.abs(x-r.x)<r.width && Math.abs(y-r.y)<r.height))??p;
+    ctx.beginPath();
+    ctx.moveTo(p.x,p.y);
+    ctx.lineTo(pin.x,pin.y);
+    ctx.strokeStyle=color;ctx.lineWidth=1.5;ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(pin.x,pin.y,station.id===activeId?11:9,0,2*Math.PI);
+    ctx.fillStyle=color;ctx.fill();
+    ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.stroke();
+    ctx.fillStyle='#fff';ctx.fillText(water?'水':'电',pin.x,pin.y);
+    reserved.push({...pin,width:23,height:20});
+  }
+}
+
+function serviceTitle(service) {
+  if(!service || service.phase==='work')return '';
+  if(service.phase==='returning')return '返回作业';
+  if(service.phase==='blocked')return '补给受阻';
+  if(!service.kind)return '准备补给';
+  const water=service.kind==='water';
+  if(service.phase==='outbound')return water?'去补水':'去充电';
+  if(service.phase==='filling')return '注水中';
+  if(service.phase==='charging')return '充电中';
+  return water?'补水位':'充电位';
 }
 
 function mirrors(ctx,items,project,scale) {
@@ -164,18 +232,24 @@ export class FieldMap {
     const {roads,tower,radiusM,gps}=config.fieldContext;
     this.tower=tower;
     this.samples=gps?.points??[];
-    this.fixes=config.fieldContext.sourcePoints??[];
+    this.multi=config.road.finishAtExit===true;
+    this.sections=this.multi?config.road.workSections??[]:[];
+    this.fixes=this.multi?[]:(config.fieldContext.sourcePoints??[]);
+    this.endpoints=this.multi?config.route:this.fixes;
+    if(this.multi)this.paths=sectionPaths(config.route,this.sections);
     this.continuation=new Path2D();
     for(const road of roads) {
-      if(road.ringId===config.road.ringId && road.kind==='ring' && road.planned)
+      if(!this.multi && road.ringId===config.road.ringId && road.kind==='ring' && road.planned)
         this.continuation.addPath(path(road.points));
     }
+    this.stations=(config.service?.stations??[]).filter(s=>s.enabled!==false && s.reachable!==false);
     this.spurs=new Path2D();
-    for(const station of config.service?.stations??[])this.spurs.addPath(path(station.access));
+    for(const station of this.stations)this.spurs.addPath(path(station.access));
     this.ringId=roads.find(r=>r.id===config.road.id)?.ringId??config.road.ringId;
-    this.network=network(roads,config.route,config.road.id,tower,this.samples);
+    this.network=network(roads,config.route,this.multi?null:config.road.id,tower,this.samples,this.stations);
     const panel=this.panel=document.createElement('section');
     panel.id='fieldMap';
+    panel.classList.toggle('multi',this.multi);
     panel.setAttribute('aria-label','镜场路网');
     panel.innerHTML=`<header>
       <strong></strong>
@@ -184,24 +258,32 @@ export class FieldMap {
       <button type="button" id="fieldMapToggle" aria-controls="fieldMapCanvas">收起</button>
     </header>
     <canvas id="fieldMapCanvas" role="img" aria-label="北向上。镜道旁标注环号，箭头指示车头，蓝色短线表示作业镜和正面朝向。"></canvas>
-    <footer>${gps?'<span class="map-active">DT 设计中心线</span><span class="map-gps">实车 GPS</span>':
+    <footer>${this.multi?'<span class="map-active">仿真作业路径</span><span class="map-transit">转场</span>':
+      gps?'<span class="map-active">DT 设计中心线</span>':
       '<span class="map-active map-detail">清洗插值线</span><span class="map-fix map-detail">DT 原始点</span>'}
-      ${config.service?.stations.length?'<span class="map-spur map-detail">规划补给线</span>':''}
+      ${gps?'<span class="map-gps">实车 GPS</span>':''}
+      ${this.multi && this.stations.some(s=>s.kind==='water')?'<span class="map-water">补水位</span>':''}
+      ${this.multi && this.stations.some(s=>s.kind==='battery')?'<span class="map-charge">充电位</span>':''}
+      ${this.stations.length?'<span class="map-spur map-detail">规划补给线</span>':''}
       <span>主干道</span><span class="map-planned">推算路段</span>
       <span class="map-mirror map-detail">作业镜</span><output></output></footer>`;
     parent.append(panel);
-    const heading=panel.querySelector('strong');
+    const heading=this.heading=panel.querySelector('strong');
     heading.textContent=this.ringId?'第 '+this.ringId+' 环':'周边路网';
     this.canvas=panel.querySelector('canvas');
+    const lineLabel=this.multi?'绿色线为仿真作业路径，蓝紫色虚线为转场。':
+      gps?'绿色线为 DT 设计中心线。':'绿色线为清洗插值线。';
+    this.canvas.setAttribute('aria-label',this.canvas.getAttribute('aria-label')+lineLabel);
     if(gps) {
       const details=gps.date+' 实车 GPS · '+this.samples.length+' 个采样点';
       panel.querySelector('.map-gps').title=details;
-      this.canvas.setAttribute('aria-label',this.canvas.getAttribute('aria-label')+'绿色线为 DT 设计中心线，紫红实点为'+details+'。');
+      this.canvas.setAttribute('aria-label',this.canvas.getAttribute('aria-label')+'紫红实点为'+details+'。');
     }
     this.readout=panel.querySelector('output');
     this.readout.title=tower?.evidence==='image_interpreted'?'塔位由本场影像判读':tower?.label??'';
     const range=this.range=panel.querySelector('select');
     for(const m of new Set([50,100,radiusM].filter(m=>m<=radiusM)))range.add(new Option(m+' m',m));
+    if(this.multi)range.add(new Option('作业总览','route'));
     range.add(new Option(tower?'含塔总览':'路网总览','0'));
     range.value=String(Math.min(100,radiusM));
     const toggle=panel.querySelector('#fieldMapToggle'),expand=panel.querySelector('#fieldMapExpand');
@@ -218,7 +300,7 @@ export class FieldMap {
     toggle.onclick=()=>collapse(!panel.classList.contains('collapsed'));
     expand.onclick=()=>resize(!panel.classList.contains('expanded'));
     range.onchange=()=>{
-      if(range.value==='0')resize(true);
+      if(range.value==='0' || range.value==='route')resize(true);
       this.render();
     };
     collapse(parent.clientWidth<630 || parent.clientHeight<430);
@@ -226,10 +308,18 @@ export class FieldMap {
     this.observer.observe(this.canvas);
     document.fonts?.ready.then(()=>this.render());
   }
-  update(pose,active) {
+  update(pose,active,meters=0,service=null) {
     if(!this.panel)return;
     this.pose=pose;
     this.active=active;
+    if(this.multi) {
+      const section=this.sections.findLast(s=>s.fromM<=meters);
+      this.stationId=service?.stationId;
+      this.ringId=section?.kind==='wash' && section.ringId!=null?String(section.ringId):null;
+      const phase=serviceTitle(service);
+      const title=phase || (this.ringId?'第 '+this.ringId+' 环':section?.kind==='transit'?'转场':'作业道');
+      if(title!==this.heading.textContent)this.heading.textContent=title;
+    }
     this.render();
   }
   render() {
@@ -241,8 +331,9 @@ export class FieldMap {
     const ctx=canvas.getContext('2d');
     ctx.setTransform(dpr,0,0,dpr,0,0);
     ctx.clearRect(0,0,w,h);
-    const {layers,rings,bounds}=this.network;
-    const {scale,dx,dy,project}=projection(this.pose,bounds,w,h,Number(this.range.value));
+    const {layers,rings,bounds,workBounds}=this.network;
+    const routeView=this.range.value==='route';
+    const {scale,dx,dy,project}=projection(this.pose,routeView?workBounds:bounds,w,h,routeView?0:Number(this.range.value));
     ctx.save();
     ctx.translate(dx,dy);ctx.scale(scale,-scale);
     ctx.lineJoin='round';
@@ -253,7 +344,10 @@ export class FieldMap {
     stroke(ctx,layers[3],trunk,2.6/scale);
     stroke(ctx,this.continuation,'#417062',2.1/scale,dash);
     stroke(ctx,this.spurs,'#885788',2/scale,dash);
-    stroke(ctx,layers[4],primary,3.2/scale);
+    if(this.multi) {
+      stroke(ctx,this.paths.wash,primary,3.2/scale);
+      stroke(ctx,this.paths.transit,'#5752af',3.2/scale,[7/scale,3/scale]);
+    } else stroke(ctx,layers[4],primary,3.2/scale);
     ctx.restore();
     // The design vertices lie on the green line. Suppress their white
     // circles when measured points are available at the same scale.
@@ -276,12 +370,16 @@ export class FieldMap {
       const text='距塔约 '+distance+' m';
       if(text!==this.readout.textContent)this.readout.textContent=text;
     }
-    if(this.panel.classList.contains('expanded') && this.fixes.length) {
-      for(const [fix,name] of [[this.fixes[0],'起点'],[this.fixes.at(-1),'终点']]) {
+    if(this.multi)stationPins(ctx,this.stations,this.stationId,project,w,h,reserved);
+    if(this.panel.classList.contains('expanded') && this.endpoints.length) {
+      for(const [fix,name] of [[this.endpoints[0],'起点'],[this.endpoints.at(-1),'终点']]) {
         const p=project(fix);
-        if(p.x<20||p.x>w-20||p.y<20||p.y>h-22)continue;
-        label(ctx,name,p.x,p.y+16,primary);
-        reserved.push({x:p.x,y:p.y+12,width:31,height:22});
+        if(p.x<20||p.x>w-20||p.y<8||p.y>h-8)continue;
+        const y=[p.y+18,p.y-18].find(y=>y>8 && y<h-8 &&
+          !reserved.some(r=>Math.abs(r.x-p.x)<r.width && Math.abs(r.y-y)<r.height));
+        if(y===undefined)continue;
+        label(ctx,name,p.x,y,primary);
+        reserved.push({x:p.x,y,width:31,height:19});
       }
     }
     numbers(ctx,rings,this.ringId,project,w,h,reserved);

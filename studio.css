@@ -50,6 +50,15 @@ main {max-width: 1850px; margin: auto; padding: 16px clamp(12px,2.15vw,38px) 24p
 .sources,.setup-actions,.trial-actions,.trial-heading,.stagebar,.views,.panel-heading,.row,.dock-head,.trial-bar,.dock-actions {display: flex; align-items: center; gap: 8px}
 .sources {padding: 14px 18px; border-bottom: 1px solid var(--line); flex-wrap: wrap}
 .sources>label:first-child {margin-right: 7px; font-size: 13px; font-weight: 600}
+#sceneNotice,#emptyScenes {flex-basis:100%}
+#deleteScene {color:#953828}
+#restoreScenes {color:var(--accent)}
+#deleteDialog {width:min(390px,92vw); border:1px solid var(--line); border-radius:9px; padding:20px; background:var(--panel); color:var(--ink); overflow-wrap:anywhere}
+#deleteDialog::backdrop {background:#10211e66}
+#deleteNote {margin:10px 0 18px; font-size:13px; line-height:1.6; color:var(--muted)}
+#deleteDialog form>div {display:flex; justify-content:flex-end; gap:8px}
+#confirmDelete {color:#fff; background:#9a3828; border-color:#9a3828}
+#confirmDelete:hover {background:#842b1d}
 .filebutton {position: relative; display: inline-flex}
 .filebutton input {position: absolute; width: 1px; height: 1px; overflow: hidden; opacity: 0}
 .setup summary {padding: 13px 18px; font-size: 15px; font-weight: 650}
@@ -174,3 +183,5 @@ main {max-width: 1850px; margin: auto; padding: 16px clamp(12px,2.15vw,38px) 24p
   .views {margin-left:0}
   #exitScene {margin-left:auto}
 }
+
+#routeProgress:not([hidden]) {display:block;margin:6px 0;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}

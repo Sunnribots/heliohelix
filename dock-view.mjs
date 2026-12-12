@@ -1,5 +1,6 @@
 import * as THREE from './vendor/three.module.min.js';
 import {stationSocket,shelterEnvelope} from './docking.mjs';
+import {waterInlet} from './truck.mjs';
 export {shelterEnvelope} from './docking.mjs';
 
 const finish=(color,metalness=.25)=>new THREE.MeshStandardMaterial({color,metalness,roughness:.64});
@@ -121,6 +122,55 @@ function waterPoint(parent,station,vehicle,sensors) {
   box(group,grey,.95,y,.76,.66,.78,1.52);
   cable(group,hose,[[.98,y-.38,1.10],[1.10,y-.49,.39],[1.38,y-.48,.37],[1.34,y-.40,1.15]],.054);
   label(group,station.label,0,y,2.45,3.2);
+  // The gantry is cantilevered from the pump cabinet so it does not add
+  // any ground obstacles outside the footprint used by the route planner.
+  const port=waterInlet(vehicle);
+  const {x,retractedHeightM:parkZ,alignmentTravelM:travel,insertionM, radiusM:r}=port;
+  const stroke=parkZ-port.z+insertionM, stages=3, overlap=.13;
+  const sleeveLength=stroke/stages+overlap, railZ=parkZ+sleeveLength+2.3*insertionM+.20;
+  group.userData.clearance={...size,clearHeight:railZ+.24};
+  const steel=finish(0xced8d7,.7),lamp=finish(0xd49b43);
+  const postX=.95;
+  box(group,grey,postX,y,(railZ+1.52)/2,.23,.23,railZ-1.52);
+  box(group,grey,(postX+x)/2,y,railZ,Math.abs(postX-x)+.28,.26,.26);
+  const startY=Math.max(y,port.y+travel);
+  box(group,teal,x,(startY+port.y)/2,railZ,.25,startY-port.y+.56,.26).name='water-gantry';
+  for(const end of [port.y-.25,startY+.25])box(group,paint,x,end,railZ,.29,.06,.34);
+  cable(group,teal,[[postX+.16,y,1.52],[postX+.16,y,railZ-.18],[postX,y,railZ+.18],
+    [x+.2,y,railZ+.18],[x,y,railZ]],.055);
+  const carriage=new THREE.Group();
+  carriage.name='water-carriage';group.add(carriage);
+  box(carriage,grey,0,0,railZ-.15,.44,.38,.17);
+  box(carriage,paint,0,0,railZ-.24,.37,.31,.065);
+  function pipe(parent,mat,radius,height,baseZ) {
+    const node=mesh(parent,new THREE.CylinderGeometry(radius,radius,height,24,1,true),mat,0,0,baseZ+height/2);
+    node.rotation.x=Math.PI/2;return node;
+  }
+  const sleeves=[];
+  for(let i=0;i<=stages;i++) {
+    const sleeve=new THREE.Group();sleeve.name='water-sleeve-'+i;carriage.add(sleeve);
+    const radius=r*(.97-.14*i);
+    pipe(sleeve,i===0?teal:steel,radius,sleeveLength,0);
+    pipe(sleeve,grey,radius+.008,.04,0);
+    sleeves.push(sleeve);
+  }
+  const nozzle=new THREE.Group();nozzle.name='water-nozzle-tip';carriage.add(nozzle);
+  pipe(nozzle,steel,port.nozzleRadiusM,1.72*insertionM,0);
+  pipe(nozzle,grey,r*.85,.22*insertionM,1.35*insertionM);
+  pipe(nozzle,lamp,r*.78,.60*insertionM,1.57*insertionM);
+  function update({nozzleAlignment=0,nozzleProgress=0,filling=false,phase}) {
+    carriage.position.set(x,port.y+travel*(1-nozzleAlignment),0);
+    const drop=stroke*nozzleProgress;
+    for(const [i,sleeve] of sleeves.entries()) {
+      sleeve.position.z=parkZ+2.3*insertionM-i*(drop+.18*insertionM)/stages;
+    }
+    nozzle.position.z=parkZ-drop;
+    const color=filling?0x1deaff:phase==='blocked'?0xdf5440:0xd49b43;
+    lamp.color.setHex(color);lamp.emissive.setHex(color);lamp.emissiveIntensity=filling ? .94 : .22;
+  }
+  const reset=()=>update({});
+  reset();
+  return {group,update,reset};
 }
 
 function accessRoad(parent,station,width,ground) {
@@ -149,7 +199,7 @@ export function buildServiceStations(scene,config,ground) {
   const views=new Map();
   for(const station of config.service?.stations??[]) {
     accessRoad(scene,station,config.road?.width??6,ground);
-    if(station.kind==='water')waterPoint(scene,station,config.vehicle,config.sensors);
+    if(station.kind==='water')views.set(station.id,waterPoint(scene,station,config.vehicle,config.sensors));
     else if(station.kind==='battery' && config.vehicle.chargePort) {
       const port=stationSocket(config.vehicle,station.bay,config.docking);
       views.set(station.id,new DockView(scene,{...station,port,vehicle:config.vehicle},config.sensors));

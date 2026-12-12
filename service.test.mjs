@@ -51,13 +51,75 @@ test('水电皆低先进入充电位，停稳接电、功率积分、最近水�
   assert.equal(water.service.waterL,0);
   assert.equal(water.service.stationId,'yard-water-2','从电池站按实际接入线和主道里程选择最近水位');
   assert.ok(distance(water.pose,scene.service.stations.find(v=>v.id===water.service.stationId).bay)<.04);
-  const filled=trial.confirmService();
+  assert.equal(water.service.nozzleProgress,1);
+  assert.equal(water.service.nozzleAlignment,1);
+  assert.equal(trial.advanceService(60).service.waterL,0,'插入后未开阀时不进水');
+  assert.equal(trial.confirmService().service.phase,'filling');
+  const some=trial.advanceService(3);
+  assert.equal(some.service.waterL,120);
+  assert.equal(some.service.fillSeconds,3);
+  assert.equal(some.service.fillLPerS,40);
+  const filled=trial.advanceService(1e6);
   assert.equal(filled.service.waterL,filled.service.waterCapacityL);
-  assert.equal(filled.service.completedStops,2);
-  assert.equal(trial.confirmService().service.completedStops,2);
+  assert.equal(filled.service.fillSeconds,filled.service.waterCapacityL/40);
+  assert.equal(filled.service.fillLPerS,0);
+  assert.equal(filled.service.phase,'lifting');
+  assert.equal(trial.confirmService().service.completedStops,1,'注满必须拔管归位后才能算完成');
+  const released=simulate(trial,s=>s.service.phase==='returning',checkMotion);
+  assert.equal(released.service.completedStops,2);
+  assert.equal(released.service.nozzleProgress,0);
+  assert.equal(released.service.nozzleAlignment,0);
+  assert.equal(distance(released.pose,water.pose),0);
   const restored=simulate(trial,atWork,checkMotion);
   assert.ok(distance(restored.pose,interrupted)<1e-6);
   assert.ok(restored.service.odometerM>80);
+});
+
+test('自动演练根据功率补电并撤枪，水站按横移、下降、注水、拔管、归位顺序连续运行',()=>{
+  const scene=createDemo();
+  scene.service={...scene.service,initialEnergyKWh:28,energyReserveKWh:28.8,chargeTargetSoc:.125,
+    initialWaterL:0,waterReserveL:5,fillLPerS:80,autoConfirm:true};
+  const trial=new CleaningTrial(scene,['navigation','service']);
+  const phases=new Set();
+  const restored=simulate(trial,s=>atWork(s) && s.service.completedStops===2,(s,p)=>{
+    const a=s.service,b=p.service;
+    assert.ok(!a.canConfirm,'自动模式无需人工接电或开阀');
+    if(a.kind==='water')phases.add(a.phase);
+    if(a.nozzleAlignment>0 || a.nozzleProgress>0)assert.equal(distance(s.pose,p.pose),0);
+    if(a.nozzleProgress>0)assert.equal(a.nozzleAlignment,1,'水平对准后方可下降');
+    assert.ok(Math.abs(a.nozzleAlignment-b.nozzleAlignment)<.05);
+    assert.ok(Math.abs(a.nozzleProgress-b.nozzleProgress)<.05);
+    if(a.waterL>b.waterL) {
+      assert.ok(b.filling && b.nozzleProgress===1);
+      assert.ok(a.waterL-b.waterL<=8);
+    }
+    if(a.completedStops===1 && b.completedStops===0)assert.ok(Math.abs(a.energyKWh-30)<1e-7);
+  });
+  assert.deepEqual([...phases],['outbound','align','centering','inserting','filling','lifting','parking','returning']);
+  assert.equal(restored.service.waterAddedL,scene.vehicle.tank.capacityL);
+  assert.equal(restored.service.fillSeconds,scene.vehicle.tank.capacityL/80);
+  assert.ok(restored.service.chargeSeconds>0);
+  assert.ok(distance(restored.pose,routePose(scene.route,0))<1e-6);
+});
+
+test('水管下探过程和注水时持续校验车顶口实际位置，失准立即停阀并保持停车',()=>{
+  for(const phase of ['inserting','filling']) {
+    const scene=createDemo();
+    scene.service={...scene.service,initialWaterL:0,autoConfirm:true};
+    const trial=new CleaningTrial(scene,['navigation','service']);
+    const parked=simulate(trial,s=>s.service.phase===phase && s.service.nozzleProgress>0);
+    const partial=phase==='filling'?trial.advanceService(.5):parked;
+    trial.pose={...trial.pose,roll:.02}; // A level body centre but a displaced tank mouth.
+    const fault=trial.step(.1,[]);
+    assert.equal(fault.service.phase,'blocked');
+    assert.equal(fault.service.filling,false);
+    assert.equal(fault.service.waterL,partial.service.waterL);
+    assert.equal(trial.advanceService(120).service.waterL,partial.service.waterL);
+    assert.equal(trial.confirmService().service.completedStops,0);
+    const stopped=trial.step(2,[]);
+    assert.equal(stopped.service.nozzleProgress,partial.service.nozzleProgress);
+    assert.deepEqual(stopped.pose,fault.pose);
+  }
 });
 
 test('清洗中途水低时保留未完镜的逐格覆盖，停稳收臂、原位续洗且只扣新覆盖的水',()=>{

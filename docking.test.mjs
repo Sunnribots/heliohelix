@@ -108,7 +108,8 @@ test('vehicle-sized drive-through nest and multiple water stations are attached 
   const stations=['battery','water','water'].map((kind,i)=>({id:kind+i,label:'试验位'+i,kind,
     bay:{x:i*28,y:9,z:.1*i,yaw:.34},access:[{x:i*28-12,y:7,z:0},{x:i*28,y:9,z:.1*i}]}));
   const views=buildServiceStations(scene,{...config,service:{stations}});
-  assert.equal(views.size,1);assert.equal(scene.children.filter(g=>g.name.startsWith('补水位')).length,2);
+  assert.deepEqual([...views.keys()],['battery0','water1','water2']);
+  assert.equal(scene.children.filter(g=>g.name.startsWith('补水位')).length,2);
   assert.equal(scene.children.filter(g=>g.name.startsWith('接入道路')).length,3);
   const dock=views.get('battery0'), group=dock.group,clear=group.userData.clearance;
   assert.ok(clear.length>=config.vehicle.length+4 && clear.vehicleTop>config.vehicle.height);

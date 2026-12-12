@@ -27,6 +27,15 @@ location = /heliohelix/delingha-50mw.json {
     add_header X-Content-Type-Options nosniff always;
 }
 
+location = /heliohelix/delingha-multi.json {
+    auth_request /_heliohelix_field50_access;
+    alias /opt/heliohelix/current/private/delingha-multi.json;
+    default_type application/json;
+    add_header X-HelioHelix-Version "@REVISION@" always;
+    add_header Cache-Control "private, no-store" always;
+    add_header X-Content-Type-Options nosniff always;
+}
+
 location ^~ /heliohelix/ {
     auth_request /_heliohelix_workspace_session;
     error_page 401 =401 /_heliohelix_signin;

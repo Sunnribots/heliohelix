@@ -12,11 +12,12 @@ import {ControlCards} from './control-cards.mjs';
 const el=id=>document.getElementById(id);
 const fmt=new Intl.NumberFormat('zh-CN');
 const publicDemo=document.body.dataset.edition==='public';
-const defaultScene=publicDemo?'factory':'delingha-50mw';
+const defaultScene=publicDemo?'factory':'delingha-multi';
 el('fieldEntry').hidden=!publicDemo;
 if(!publicDemo) {
   el('scene').prepend(
-    new Option('德令哈 50 MW · 清洗镜道','delingha-50mw'),
+    new Option('德令哈 50 MW · 跨环连续清洗','delingha-multi'),
+    new Option('德令哈 50 MW · 第 59 环 GPS 对照','delingha-50mw'),
     new Option('德令哈 10 MW · 第 39 环','delingha-aisle'),
     new Option('德令哈 10 MW · V31 规划线回放','delingha'));
 }
@@ -25,6 +26,13 @@ const cards=new ControlCards(el('controllerCards'));
 const viewFlags=['showCells','showFrustums','onlyOverlap','showRadius','showRoads','showFacing'];
 const sceneRecipes=new Map();
 const sceneFacings=new Map();
+const sceneList=el('scene');
+const builtins=[...sceneList.options];
+const removed=new Set();
+// Keep imported files in this tab only. Only built-in scene identifiers may
+// be saved in browser preferences, never a project snapshot or a file name.
+const importedFiles=new Map();
+const deletionKey=id=>'heliohelix.'+document.body.dataset.edition+'.removed.'+id;
 const recipeKey=source=>source==='factory-small'?'factory':source;
 const setupIntro='选择场景和交互后，加载清洗车辆。';
 const phases={idle:'待命',approach:'驶入维护位',align:'校正车位',settle:'停车确认',
@@ -54,7 +62,7 @@ function draw() {
     const service=trialState?.service;
     for(const [id,stationView] of view.stationViews) {
       if(service?.stationId!==id){stationView.reset();continue;}
-      stationView.update({phase:service.phase,plugged:service.phase==='charging',
+      stationView.update({...service,plugged:service.phase==='charging',
         powerKW:service.phase==='charging'?(service.powerKW??config.docking?.powerKW??0):0});
     }
   }
@@ -96,7 +104,7 @@ function measure(initialFrame) {
   recordActivity('加载',[...now].filter(id=>!activeIds.has(id)));
   recordActivity('卸载',[...activeIds].filter(id=>!now.has(id)));
   activeIds=now;
-  fieldMap.update(pose,frame.mirrors);
+  fieldMap.update(pose,frame.mirrors,trialState?.meters??0,trialState?.service);
   tree.update(frame,{pose,arm:view.armGeometry,meters:trialState?.meters??0,service:trialState?.service});
   inspect();
   draw();
@@ -140,6 +148,14 @@ function updateSetup() {
   const locked=!!config || loading;
   el('setupControls').hidden=!!config;
   for(const input of el('setupControls').querySelectorAll('input,select')) input.disabled=locked;
+  const empty=!sceneList.options.length;
+  sceneList.hidden=empty;
+  el('vehicleSetup').hidden=empty;
+  el('emptyScenes').hidden=!empty;
+  el('deleteScene').disabled=locked || preparing || empty;
+  el('restoreScenes').hidden=!removed.size;
+  el('restoreScenes').disabled=locked || preparing;
+  el('restoreScenes').textContent='恢复内置场景（'+removed.size+'）';
   el('mirrorFacing').disabled=locked || preparing || !facingDoc;
   el('loadVehicle').disabled=locked || !wasm || preparing || !pendingScene;
   const ids=picks();
@@ -155,7 +171,19 @@ function updateTrialPanel() {
   el('trialRun').closest('.trial-actions').hidden=!selectedIds.length;
   el('trialRun').disabled=!config || !selectedIds.length || !!dockState || !!s?.done;
   const preview=config?.road?.previewOnly;
-  el('trialTitle').textContent=preview?'规划线几何回放':'镜间清洗推演';
+  const multi=config?.road?.finishAtExit;
+  const section=config?.road?.workSections?.findLast(part=>part.fromM<=(s?.meters??0));
+  el('trialTitle').textContent=preview?'规划线几何回放':multi?
+    (section?.ringId?'第 '+section.ringId+' 环':'主干道转场'):'镜间清洗推演';
+  const progress=el('routeProgress');
+  progress.hidden=!multi;
+  if(multi) {
+    const done=new Set(s?.completedIds);
+    progress.textContent=config.road.workSections.filter(p=>p.kind==='wash').map(p=>{
+      const mirrors=config.mirrors.filter(m=>m.workSection===p.id);
+      return '第 '+p.ringId+' 环 '+mirrors.filter(m=>done.has(m.id)).length+'/'+mirrors.length;
+    }).join('　→　')+(s?.service?'　·　补给 '+s.service.completedStops+' 次':'');
+  }
   el('trialRun').textContent=trialTimer?'暂停推演':s && !s.done?'继续推演':preview?'运行几何回放':'运行镜道推演';
   el('trialReset').disabled=!s;
   const phase=dockState?'维护舱对接中':s?(trialTimer||s.done?s.phase:'已暂停 · '+s.phase):
@@ -183,14 +211,15 @@ function updateTrialPanel() {
   missed.hidden=!rows?.length;
   if(missed.hidden)missed.open=false;
   const service=s?.service;
-  const awaiting=service?.canConfirm===true, charging=service?.phase==='charging';
-  el('serviceActions').hidden=!awaiting && !charging;
+  const awaiting=service?.canConfirm===true, charging=service?.phase==='charging', filling=service?.phase==='filling';
+  el('serviceActions').hidden=!awaiting && !charging && !filling;
   el('serviceConfirm').hidden=!awaiting;
-  el('serviceConfirm').textContent=service?.kind==='water'?'人工补水完成':'人工接电';
-  el('serviceAdvance').hidden=!charging;
+  el('serviceConfirm').textContent=service?.kind==='water'?'人工确认注水':'人工接电';
+  el('serviceAdvance').hidden=!charging && !filling;
+  el('serviceAdvance').textContent=filling?'注水 60 仿真秒':'充电 10 仿真分钟';
   el('serviceDisconnect').hidden=!service?.canDisconnect;
-  el('servicePrompt').textContent=awaiting || charging ?
-    (service.stationLabel??'补给位')+' · '+(charging?'正在充电':service.kind==='water'?'已停稳，等待补水':'已对位停稳，等待接电'):'';
+  el('servicePrompt').textContent=awaiting || charging || filling ?
+    (service.stationLabel??'补给位')+' · '+(charging?'正在充电':filling?'正在注水 · '+service.waterL.toFixed(0)+' L':service.kind==='water'?'注水管已插入，等待开阀':'已对位停稳，等待接电'):'';
   cards.update({config,state:s,running:!!trialTimer,docking:!!dockState,pose:dockState?.pose??s?.pose??startPose,arm:view?.armGeometry});
 }
 function updateDockPanel() {
@@ -215,7 +244,14 @@ function stopTrialClock() {
 function tickTrial() {
   if(!trial || !trialState) return;
   const now=performance.now();
-  trialCarry+=Math.min(.35,(now-trialClock)/1000)*Number(el('trialRate').value);
+  // Accelerate long resource transfers but keep each manoeuvre observable.
+  // The controller integration interval stays fixed even at high playback rates.
+  const adaptive=el('trialRate').value==='tour';
+  const phase=trialState.service?.phase??'work';
+  const rate=!adaptive?Number(el('trialRate').value):['charging','filling'].includes(phase)?300:
+    ['centering','inserting','lifting','parking','align'].includes(phase)?1:
+    ['outbound','returning'].includes(phase)?(trialState.service.remainingM<14?3:60):8;
+  trialCarry+=Math.min(.35,(now-trialClock)/1000)*rate;
   trialClock=now;
   let changed=false;
   while(trialCarry>=.1 && !trialState.done) {
@@ -223,6 +259,7 @@ function tickTrial() {
     const neighbours=trial.needsNearbyMirrors?engine.near(x,y).values():[];
     trialState=trial.step(.1,neighbours);
     trialCarry-=.1;trialTime+=.1;changed=true;
+    if(adaptive && (trialState.service?.phase??'work')!==phase){trialCarry=0;break;}
   }
   if(trialState.done) stopTrialClock();
   if(changed){measure();updateTrialPanel();}
@@ -259,10 +296,12 @@ el('serviceDisconnect').onclick=()=>{
   measure();updateTrialPanel();
 };
 el('serviceAdvance').onclick=()=>{
-  if(trialState?.service?.phase!=='charging' || !trial)return;
-  const previous=trialState.service.chargeSeconds;
-  trialState=trial.advanceService(600);
-  trialTime+=trialState.service.chargeSeconds-previous;
+  const mode=trialState?.service?.phase;
+  if(!trial || !['charging','filling'].includes(mode))return;
+  const key=mode==='charging'?'chargeSeconds':'fillSeconds';
+  const previous=trialState.service[key];
+  trialState=trial.advanceService(mode==='charging'?600:60);
+  trialTime+=trialState.service[key]-previous;
   measure();updateTrialPanel();
 };
 function clearTrial() {
@@ -349,7 +388,8 @@ async function activate(next,ids) {
   cards.load(INTERACTIONS.filter(spec=>selectedIds.includes(spec.id)));
   el('resolution').value='all';
   for(const id of viewFlags) el(id).checked=el(id).defaultChecked;
-  el('trialRate').value='1';el('dockRate').value='1';
+  el('tourRate').hidden=!next.road?.finishAtExit;
+  el('trialRate').value=next.road?.finishAtExit?'tour':'1';el('dockRate').value='1';
   setSensors();
   const v=config.vehicle,driven=v.wheels.filter(w=>w.driven).length;
   let source=config.source;
@@ -387,9 +427,9 @@ function syncSceneUrl(source) {
   const url=new URL(location.href);
   // A local file cannot be restored from a link. Never leave another scene's
   // identifier in the address bar after switching to an import.
-  if(source==='import')url.searchParams.delete('scene');
+  if(!source || importedFiles.has(source))url.searchParams.delete('scene');
   else if(!publicDemo||source!=='factory'||url.searchParams.has('scene'))url.searchParams.set('scene',source);
-  if(source!=='import' && facingDoc)url.searchParams.set('facing',pendingScene.cleaningPose.facing);
+  if(source && !importedFiles.has(source) && facingDoc)url.searchParams.set('facing',pendingScene.cleaningPose.facing);
   else url.searchParams.delete('facing');
   if(url.href!==location.href)history.replaceState(history.state,'',url);
 }
@@ -402,7 +442,7 @@ function showFacingChoice() {
   if(!facingDoc)return;
   const facing=pendingScene.cleaningPose.facing;
   el('mirrorFacing').value=facing;
-  if(pendingSource!=='import')sceneFacings.set(pendingSource,facing);
+  sceneFacings.set(pendingSource,facing);
   const count=backToLane(pendingScene);
   const note=el('facingNote');
   note.dataset.blocked=String(count>0);
@@ -431,11 +471,11 @@ async function prepareScene(source,file,requestedFacing) {
   preparing=true;updateSetup();el('vehicleSetup').open=true;notify();
   try {
     let next,doc;
-    if(source==='import'){
-      if(!file) throw Error('请选择要加载的场景文件。');
+    file??=importedFiles.get(source);
+    if(file){
       if(file.size>64*1024*1024) throw Error('场景文件超过 64 MiB，请选择镜场或路段切片。');
       doc=JSON.parse(await file.text());
-    } else if(['delingha','delingha-aisle','delingha-50mw'].includes(source) && !publicDemo){
+    } else if(['delingha','delingha-aisle','delingha-50mw','delingha-multi'].includes(source) && !publicDemo){
       notify('正在读取德令哈中控冻结路段…');
       const response=await fetch('./'+source+'.json',{credentials:'same-origin',cache:'no-store'});
       if(response.status===401||response.status===403) throw Error('请先登录厂内工作台，并确认账户具有德令哈中控镜场的访问权限。');
@@ -457,11 +497,14 @@ async function prepareScene(source,file,requestedFacing) {
     if(adjustable && facing!==next.cleaningPose.facing && ['mixed','tower','road'].includes(facing)) {
       next=importScene(doc,{cleaningPose:{...next.cleaningPose,facing}});
     }
-    if(source==='import' && !el('scene').querySelector('option[value="import"]')) el('scene').add(new Option('导入的场景','import'));
-    const restored=source==='import'?undefined:sceneRecipes.get(recipeKey(source));
-    const withService=['factory-service','delingha-aisle'].includes(source) ||
+    const restored=sceneRecipes.get(recipeKey(source));
+    const withService=['factory-service','delingha-aisle','delingha-multi'].includes(source) ||
       source==='delingha-50mw' && next.service?.stations.length;
     configureOptions(restored??next.interactions??(withService?INTERACTIONS.map(spec=>spec.id):undefined),next);
+    if(file && !importedFiles.has(source)) {
+      importedFiles.set(source,file);
+      sceneList.add(new Option('导入 · '+file.name,source));
+    }
     pendingScene=next;pendingSource=source;el('scene').value=source;
     facingDoc=adjustable?doc:null;
     showFacingChoice();
@@ -471,11 +514,13 @@ async function prepareScene(source,file,requestedFacing) {
       el('mirrorFit').textContent=next.mirrors.length+' 面镜 · 沿线路中心里程每 '+spacingM+' m 一面 · 镜面 '+m.width.toFixed(2)+' × '+m.height.toFixed(2)+' m · 有效刷长 '+arm.brushLength.toFixed(2)+' m · 沿镜面高度上下各余 '+((arm.brushLength-m.height)/2).toFixed(2)+' m（模板配置）。';
       if(source==='factory-side-change') el('mirrorFit').append(' 按行车方向，0 至 80 m 路段在右侧作业，80 m 起在左侧作业。');
     } else if(source==='factory-service') {
-      el('mirrorFit').textContent='厂内补给演练 · 10 面镜。以较低水量和电量起步，到站停稳后由人工确认补给。';
+      el('mirrorFit').textContent='厂内补给演练 · 10 面镜。以较低水量和电量起步，停稳后人工确认接电或开阀，注水管自动对准并插入罐顶。';
     } else if(next.road?.previewOnly) {
       const label=source==='delingha'?'SOSSIM · DT V'+next.provenance.geometryRevision+' 规划线':next.name;
       el('mirrorFit').textContent=label+'。周边 '+(next.service?.obstacleMirrors?.length??0)+' 面镜仅用于感知与避障。回放不代表实车可通行。';
       if(source==='delingha')el('mirrorFit').append('清洗请选择「德令哈 50 MW 镜道」。');
+    } else if(source==='delingha-multi') {
+      el('mirrorFit').textContent=next.source+'。共 '+next.mirrors.length+' 面作业镜，使用南侧规划充电仓和补水仓各 1 处。默认低水电起步，到站自动确认，补给后续洗。';
     } else if(source==='delingha-aisle'||source==='delingha-50mw') {
       el('mirrorFit').textContent=next.name+' · '+next.mirrors.length+' 面作业镜 · '+next.source;
       if(!next.service?.stations.length)el('mirrorFit').append('。本段未配置补给支路及泊位。');
@@ -488,14 +533,85 @@ async function prepareScene(source,file,requestedFacing) {
     if(seq===sequence){preparing=false;updateSetup();}
   }
 }
-el('scene').onchange=event=>{
-  if(config || loading){el('scene').value=pendingSource;return;}
-  if(event.target.value==='import'){el('file').click();el('scene').value=pendingSource;return;}
+function sceneNotice(text='') {
+  el('sceneNotice').textContent=text;
+  el('sceneNotice').hidden=!text;
+}
+function saveRemoval(id,deleted) {
+  try {
+    if(deleted)localStorage.setItem(deletionKey(id),'1');
+    else localStorage.removeItem(deletionKey(id));
+  } catch {
+    sceneNotice('浏览器未能保存列表变更，本次操作仅在当前页面有效。');
+  }
+}
+function selectRemaining(preferred,requestedFacing) {
+  const available=[...sceneList.options].some(option=>option.value===preferred);
+  pendingSource=available?preferred:(sceneList.options[0]?.value??'');
+  sceneList.value=pendingSource;
+  pendingScene=null;
+  facingDoc=null;
+  el('facingRow').hidden=true;
+  el('mirrorFit').textContent='';
+  el('interactionOptions').replaceChildren();
+  if(pendingSource)return prepareScene(pendingSource,null,available?requestedFacing:null);
+  syncSceneUrl('');
+  notify();
+  updateSetup();
+}
+const deleteDialog=el('deleteDialog');
+el('deleteScene').onclick=()=>{
+  if(config || loading || preparing || !sceneList.value)return;
+  deleteDialog.dataset.scene=sceneList.value;
+  deleteDialog.returnValue='';
+  el('deleteTitle').textContent='删除「'+sceneList.selectedOptions[0].text+'」？';
+  el('deleteNote').textContent=importedFiles.has(sceneList.value)?
+    '将从当前列表移除。原文件会保留，之后可以重新导入。':
+    '仅从此浏览器的试验场景列表删除，可随时恢复。共享场景和镜场数据会保留。';
+  deleteDialog.showModal();
+};
+deleteDialog.onclose=()=>{
+  const id=deleteDialog.dataset.scene;
+  if(deleteDialog.returnValue!=='delete' || config || loading || preparing || sceneList.value!==id)return;
+  sceneNotice();
+  const index=sceneList.selectedIndex;
+  if(!importedFiles.delete(id)) {
+    removed.add(id);
+    saveRemoval(id,true);
+  }
+  sceneList.remove(index);
+  sceneFacings.delete(id);
+  if(![...sceneList.options].some(o=>recipeKey(o.value)===recipeKey(id)))sceneRecipes.delete(recipeKey(id));
+  const next=sceneList.options[index]??sceneList.options[index-1];
+  syncSceneUrl('');
+  selectRemaining(next?.value);
+  (next?sceneList:el('restoreScenes')).focus();
+};
+el('restoreScenes').onclick=()=>{
+  if(config || loading || preparing || !removed.size)return;
+  sceneNotice();
+  for(const id of removed)saveRemoval(id,false);
+  removed.clear();
+  sceneList.prepend(...builtins);
+  if(!pendingSource)selectRemaining(defaultScene);
+  else {
+    sceneList.value=pendingSource;
+    updateSetup();
+  }
+  sceneList.focus();
+};
+sceneList.onchange=event=>{
+  if(config || loading || !event.target.value){sceneList.value=pendingSource;return;}
+  sceneNotice();
   prepareScene(event.target.value);
 };
 el('file').onchange=event=>{
   const file=event.target.files[0];event.target.value='';
-  if(file && !config && !loading) prepareScene('import',file);
+  if(!file || config || loading)return;
+  sceneNotice();
+  let id='import';
+  for(let i=2;importedFiles.has(id);i++)id='import-'+i;
+  prepareScene(id,file);
 };
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden){stopTrialClock();if(config)updateTrialPanel();clearInterval(dockTimer);}
@@ -503,11 +619,15 @@ document.addEventListener('visibilitychange',()=>{
 });
 for(const id of [...viewFlags,'resolution']) el(id).onchange=draw;
 for(const button of document.querySelectorAll('[data-preset]')) button.onclick=()=>setPreset(button.dataset.preset);
-configureOptions();
 const params=new URLSearchParams(location.search),requested=params.get('scene');
-pendingSource=[...el('scene').options].some(o=>o.value===requested)?requested:defaultScene;
-el('scene').value=pendingSource;
-await prepareScene(pendingSource,null,params.get('facing'));
+try {
+  for(const option of builtins)if(localStorage.getItem(deletionKey(option.value))==='1') {
+    removed.add(option.value);
+    option.remove();
+  }
+} catch {} // Some embedded browsers disable local storage.
+if(removed.has(requested))sceneNotice('链接中的场景已从此浏览器删除。可点击「恢复内置场景」找回。');
+await selectRemaining(requested??defaultScene,params.get('facing'));
 try {
   const response=await fetch('./vendor/octomap.wasm');
   if(!response.ok) throw Error('三维内核加载失败（'+response.status+'）');

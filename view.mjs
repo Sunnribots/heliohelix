@@ -1,5 +1,5 @@
 import * as THREE from './vendor/three.module.min.js';
-import {truckScale,wheelTravel,bowTube,BOW_TUBE_RADIUS,CAB_REAR_X} from './truck.mjs';
+import {truckScale,wheelTravel,bowTube,BOW_TUBE_RADIUS,CAB_REAR_X,waterInlet} from './truck.mjs';
 import {armPose} from './arm-geometry.mjs';
 import {groundHeight} from './scene.mjs';
 import {buildServiceStations,shelterEnvelope} from './dock-view.mjs';
@@ -82,7 +82,8 @@ function contactShadow(parent, tex, w, d, x = 0, y = 0) {
   }), x, y, .018);
 }
 
-function waterTank(assembly,tank,p) {
+function waterTank(assembly,vehicle,p) {
+  const tank=vehicle.tank;
   const unit=new THREE.Group();
   unit.name='rear-water-tank';
   unit.position.set(tank.x,tank.y,tank.z);
@@ -105,8 +106,20 @@ function waterTank(assembly,tank,p) {
     for(const x of [-1.65,0,1.65]) rod(unit,p.steel,V(x,y*.55,.72),V(x,y*.55,1.055),.02);
     rod(unit,p.steel,V(-1.65,y*.55,1.055),V(1.65,y*.55,1.055),.025);
   }
-  rod(unit,p.steel,V(.86,0,.82),V(.86,0,.90),.25,22);
-  rod(unit,p.ivory,V(.86,0,.90),V(.86,0,.93),.28,22);
+  // Keep a round opening even on a tank with an anisotropic scale. The
+  // neck is hollow down to the barrel and the origin lies on its upper lip.
+  const port=waterInlet(vehicle), inlet=new THREE.Group();
+  inlet.name='tank-water-inlet';unit.add(inlet);
+  inlet.position.set(port.x-tank.x,port.y-tank.y,port.z-tank.z).divide(unit.scale);
+  inlet.scale.set(1,1,1).divide(unit.scale);
+  const r=port.radiusM,d=port.insertionM;
+  const neck=[[1.12,-5.7],[1.12,-.48],[1.36,-.48],[1.36,0],[1,0],[1,-1.35]];
+  const ring=mesh(inlet,new THREE.LatheGeometry(neck.map(([a,b])=>new THREE.Vector2(a*r,b*d)),40),p.steel);
+  ring.rotation.x=Math.PI/2;ring.name='inlet-neck';
+  mesh(inlet,new THREE.RingGeometry(r,r*1.36,40),p.amber,0,0,.001);
+  mesh(inlet,new THREE.CircleGeometry(r,40),p.inset,0,0,-1.35*d);
+  const gasket=mesh(inlet,new THREE.TorusGeometry(1.15*r,.085*r,6,40),p.trim,0,0,-.55*d);
+  gasket.name='inlet-gasket';
   // Access the front service area from the tank flank; keep the forward
   // dished head clear of the folded lift-cylinder sweep.
   for(const x of [1.31,1.73])
@@ -176,7 +189,7 @@ export function chassis(config, shadow) {
     box(body,p.tail,.075,.46,.15,-4.795,y,1.03);
     box(body,p.amber,.08,.14,.14,-4.80,y*1.18,1.03);
   }
-  waterTank(assembly,v.tank,p);
+  waterTank(assembly,v,p);
   // Full-width louvred pump / hose cabinet abuts the rear of the tank.
   box(body,p.ivory,.59,2.31,1.65,-4.44,0,2.19);
   for(const side of [-1,1]) {
@@ -898,7 +911,13 @@ export class YardView {
     const pose=this.pose;
     this.presetMode=mode; this.focusedStation=null; this.follow=true;
     this.target.set(pose.x,pose.y,(pose.z || 0)+.8);
-    if(mode==='vehicle' || mode==='side') {
+    if(this.inletFocus && (mode==='wash' || mode==='vehicle')) {
+      const port=waterInlet(this.config.vehicle), y=port.y+.28*port.alignmentTravelM;
+      this.target.set(pose.x+port.x*Math.cos(pose.yaw)-y*Math.sin(pose.yaw),
+        pose.y+port.x*Math.sin(pose.yaw)+y*Math.cos(pose.yaw),(pose.z??0)+(port.z+port.retractedHeightM)/2);
+      this.azimuth=pose.yaw+2.62;this.elevation=.43;
+      this.distance=Math.max(7.2,4.2/this.camera.aspect,4*(port.retractedHeightM-port.z));
+    } else if(mode==='vehicle' || mode==='side') {
       const length=this.config.vehicle.length;
       const aspect=this.container.clientWidth/Math.max(1,this.container.clientHeight);
       const breadth=Math.max(length,this.config.vehicle.width+3);
@@ -954,7 +973,7 @@ export class YardView {
     const isNest=station.kind==='battery', halfX=(isNest?dim.length+1:dim.vehicleLength+2)/2;
     const halfY=(isNest?dim.clearWidth+1:dim.vehicleWidth+4)/2, cs=Math.cos(bay.yaw),sn=Math.sin(bay.yaw);
     const extent=new THREE.Box3();
-    for(const x of [-halfX,halfX])for(const y of [-halfY,halfY])for(const z of [0,isNest?dim.clearHeight+1:3])
+    for(const x of [-halfX,halfX])for(const y of [-halfY,halfY])for(const z of [0,dim.clearHeight+1])
       extent.expandByPoint(V(bay.x+x*cs-y*sn,bay.y+x*sn+y*cs,(bay.z??0)+z));
     // Frame the last 14 m of the actual access line, including bends, together with the facility.
     let remaining=14; const roadHalf=(this.config.road?.width??6)/2;
@@ -1180,7 +1199,12 @@ export class YardView {
     }
     this.syncVoxels(frame.cells,options);
     this.workMeters=options.cleaning?.meters;
-    if(this.presetMode==='wash')this.preset('wash');
+    // Auto-frame the inlet during docking only in the follow cameras.
+    // Manual orbit, overhead and station overview keep their chosen framing.
+    const service=options.cleaning?.service,previousFocus=this.inletFocus;
+    this.inletFocus=service?.kind==='water' && (service.phase==='align'||service.phase==='centering'||
+      service.phase==='parking'||service.nozzleAlignment>0);
+    if(this.presetMode==='wash'||(this.presetMode==='vehicle'&&this.inletFocus!==previousFocus))this.preset(this.presetMode);
     else this.updateCamera();
   }
 

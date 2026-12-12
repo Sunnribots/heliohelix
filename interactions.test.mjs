@@ -128,6 +128,44 @@ test('双弓遇到非本段镜面也停车，屏蔽触碰侧后可以继续',()=
   assert.equal(resumed.bowHit,null);assert.notEqual(resumed.pose.x,before.x);
 });
 
+test('跨环行驶仅在作业段锁定任务，连接道路收臂，末镜完成后驶出',()=>{
+  const scene=createDemo('large',[{id:'first',fromM:0,mirrorSide:'right'},{id:'second',fromM:16,mirrorSide:'left'}]);
+  scene.mirrors=scene.mirrors.slice(0,2);
+  scene.road.finishAtExit=true;
+  scene.road.workSections=[
+    {kind:'wash',id:'first',fromM:0,mirrorSide:'right'},
+    {kind:'transit',id:'main',fromM:11,mirrorSide:'right'},
+    {kind:'wash',id:'second',fromM:16,mirrorSide:'left'},
+    {kind:'transit',id:'exit',fromM:28,mirrorSide:'left'}
+  ];
+  const engine=new Engine(scene),trial=new CleaningTrial(scene,all),visited=new Set();
+  let state=trial.snapshot();
+  for(let i=0;i<3000&&!state.done;i++) {
+    const previous=state;
+    state=advance(trial,engine,1);
+    visited.add(state.workSection);
+    if(['main','exit'].includes(state.workSection)) {
+      assert.equal(state.targetId,null);
+      assert.equal(state.armMode,'stowed');
+      assert.equal(previous.cleanedAreaM2,state.cleanedAreaM2);
+      if(state.workSection==='exit')assert.equal(state.completedIds.length,2);
+    }
+    if(state.targetId)assert.equal(scene.mirrors.find(m=>m.id===state.targetId).workSection,state.workSection);
+  }
+  assert.deepEqual([...visited],['first','main','second','exit']);
+  assert.ok(state.done && Math.abs(state.meters-trial.end)<.05);
+  assert.equal(state.transferCount,0);
+});
+
+test('平行返程段虽然更接近车辆也不能跨越掉头区跳换定位里程',()=>{
+  const scene=createDemo();
+  scene.road.finishAtExit=true;
+  scene.route=[{x:0,y:0},{x:15,y:0},{x:15,y:1},{x:0,y:1}];
+  const trial=new CleaningTrial(scene,['navigation']);
+  assert.equal(trial.station({x:8,y:.7},8),8);
+  assert.equal(trial.station({x:8,y:.2},23),23);
+});
+
 test('弓杆上端按实车模型外廓检测，控制步跨过镜面前停车',()=>{
   const scene=createDemo(), trial=new CleaningTrial(scene,['bow','navigation']);
   const old={...trial.pose};

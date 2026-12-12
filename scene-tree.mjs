@@ -150,7 +150,7 @@ export class SceneTree {
       ...(config.fieldContext?.sourcePoints?[
         ['数据来源',config.provenance.geometryRevision==null?'SOSSIM · DT':'SOSSIM · DT V'+config.provenance.geometryRevision],
         ...(config.road.ringId?[['环道编号','第 '+config.road.ringId+' 环']]:[]),
-        ['通道依据',design?'DT 按镜位设计的中心线':
+        ['通道依据',config.road.finishAtExit?'DT 设计环道，跨环转向按模型规划':design?'DT 按镜位设计的中心线':
           config.road.editorLink&&config.road.evidence==='operator_confirmed'?'人工编辑并复核的环道段':config.road.evidence],
         ...(gps?[
           ['原 DT 路段里程',metres(gps.fromM)+' 至 '+metres(gps.toM)],
@@ -159,7 +159,13 @@ export class SceneTree {
           ['最大横向偏差',metres(gps.maxOffsetM)],
           ['对照方式','紫红点为实车定位，偏差按点至原 DT 中心线的距离计算']
         ]:[]),
-        ['原始路径',config.fieldContext.sourcePoints.length+' 点 · '+metres(config.fieldContext.sourceLengthM)],
+        ...(config.road.finishAtExit?[
+          ['换环说明','沿 DT 西段经过南侧主干道路口，转入东段。接续曲线待实车核验'],
+          ['最小规划半径',metres(config.provenance.slice?.minRadiusM)],
+          ...config.road.workSections.map((s,i)=>[s.kind==='wash'?'第 '+s.ringId+' 环':'转场',
+            metres(s.fromM)+' 至 '+metres(config.road.workSections[i+1]?.fromM??routeLength(config.route))])
+        ]:[]),
+        [config.road.finishAtExit?'仿真路线':'原始路径',config.fieldContext.sourcePoints.length+' 点 · '+metres(config.fieldContext.sourceLengthM)],
         ['推演路径',(config.fieldContext.interpolated?'复核点间曲线插值 · ':design?'DT 设计中心线 · ':'')+metres(routeLength(config.route))],
         ...(config.provenance.slice?.connections?[
           ['起点接续',config.provenance.slice.connections.start],
@@ -176,7 +182,10 @@ export class SceneTree {
     if(config.fieldContext) {
       const {roads,tower}=config.fieldContext;
       this.node(environment,'network','周边路网与集热塔',()=>[
-        ['当前环道',config.road.ringId?'第 '+config.road.ringId+' 环':'—'],
+        ['当前环道',config.road.finishAtExit?()=>{
+          const s=config.road.workSections.findLast(p=>p.fromM<=this.telemetry.meters);
+          return s?.ringId?'第 '+s.ringId+' 环':'转场';
+        }:config.road.ringId?'第 '+config.road.ringId+' 环':'—'],
         ...(config.cleaningPose?[['朝向策略',facingLabels[config.cleaningPose.facing]]]:[]),
         ['切片路段',roads.length+' 段，含 '+roads.filter(r=>r.planned).length+' 段推算线'],
         ['线型',design?'绿色为 DT 设计中心线，虚线为推算线':'实线为复核或影像线，虚线为推算线'],
@@ -208,6 +217,8 @@ export class SceneTree {
             ['车巢净长 × 净宽',metres(nest.length)+' × '+metres(nest.clearWidth)],
             ['门净宽 × 净高',metres(nest.doorWidth)+' × '+metres(nest.clearHeight)]
           ]:[]),
+          ...(station.kind==='water'?[['注水位置','水箱顶部，停稳后降管'],['流量',(config.service.fillLPerS??40)+' L/s']]:
+            [['充电功率',(config.docking?.powerKW??0)+' kW']]),
           ['位置依据',station.evidence??'场景配置'],
           ['作业状态',()=>this.telemetry.service?.stationId===station.id?
             (this.telemetry.service.label??'已调度'):'空闲']

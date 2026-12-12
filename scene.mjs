@@ -170,6 +170,16 @@ function serviceOptions(service, route, mirrors=[]) {
       ...(typeof station.evidence==='string'?{evidence:station.evidence}:{})};
   });
   const config = {stations};
+  if (service.autoConfirm!==undefined) {
+    if(typeof service.autoConfirm!=='boolean')throw Error('自动补给确认需为布尔值');
+    config.autoConfirm=service.autoConfirm;
+  }
+  for(const key of ['fillLPerS','chargeTargetSoc']) {
+    if(service[key]===undefined)continue;
+    if(!Number.isFinite(service[key]) || service[key]<=0 || key==='chargeTargetSoc' && service[key]>1)
+      throw Error('补给参数 '+key+' 超出范围');
+    config[key]=service[key];
+  }
   if (service.obstacleMirrors !== undefined) {
     const mirrorIds = new Set(mirrors.map(m=>m.id));
     if (!Array.isArray(service.obstacleMirrors) || service.obstacleMirrors.length>1000 ||
@@ -526,7 +536,21 @@ export function importScene(doc, options = {}) {
   }
   const version = snapshot.baseline_id ?? snapshot.version?.version_id ?? snapshot.layout?.id ?? snapshot.geometry_revision ?? null;
   const section = slice?.mirrorSide && {id:'selected-field-aisle',fromM:0,mirrorSide:slice.mirrorSide};
-  if (section) validateWorkSections([section],route);
+  const workSections=config.workSections ?? (section?[section]:null);
+  if(config.finishAtExit===true && (!Array.isArray(workSections) || !workSections.some(p=>p?.kind==='wash')))
+    throw Error('连续作业需要清洗通道');
+  if(workSections) {
+    const ids=validateWorkSections(workSections,route);
+    for(const part of workSections) {
+      if(part.kind!=null && !['wash','transit'].includes(part.kind))throw Error('清洗任务路段类型无效');
+    }
+    for(const mirror of mirrors) {
+      const part=workSections.findLast(s=>s.fromM<=mirror.stationM);
+      if(mirror.workSection && (!ids.has(mirror.workSection) || part && (part.kind==='transit'||part.id!==mirror.workSection)))
+        throw Error('作业镜未分配到对应清洗通道');
+      if(part?.ringId!=null && mirror.alignment)mirror.alignment.ringId=String(part.ringId);
+    }
+  }
   return {schema: 'heliohelix.scene.v1', name: String(snapshot.project?.name || 'SOSSIM 镜场'),
     source: ['SOSSIM', snapshot.geometry_revision == null ? '' : 'DT V' + snapshot.geometry_revision,
       slice?.displayName ?? (road.key || road.id),slice?.source ?? '三维姿态为模板'].filter(Boolean).join(' · '),
@@ -536,7 +560,7 @@ export function importScene(doc, options = {}) {
     ...(pose?{cleaningPose:pose}:{}),
     road: {id: road.id, key: road.key, width: road.width_m, oneWay: road.one_way === true, role: road.role,
       siteId: field, editorLink:road.editor_link===true, ...(road.ring_id!=null?{ringId:String(road.ring_id)}:{}), surface: road.surface, evidence: road.evidence ?? null, from: road.from, to: road.to,
-      ...(preview?{previewOnly:true}:{}),...(section?{workSections:[section]}:{})},
+      ...(preview?{previewOnly:true}:{}),...(workSections?{workSections:workSections.map(s=>({...s}))}:{}),...(config.finishAtExit===true?{finishAtExit:true}:{})},
     provenance: {kind: 'sossim', baselineId: snapshot.baseline_id ?? null, snapshotId: snapshot.snapshot_id ?? null, slice: snapshot.scene_slice ?? null, geometryRevision: snapshot.geometry_revision ?? null,
       projectId: snapshot.project?.id ?? null, version, siteId: field, anchor: snapshot.anchor ?? null, origin,
       unpositioned: fieldRows.length - placed.length, positioned: placed.length, defaults: '未提供的三维参数采用双弓演示模板'}};

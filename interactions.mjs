@@ -4,7 +4,7 @@ import {routePose, routeLength, terrainPose, groundHeight} from './scene.mjs';
 import {driveStep, vehicleFrame, localToWorld, truckScale, bowTube, BOW_TUBE_RADIUS, vehicleMassProperties} from './truck.mjs';
 import {armPose,armCapsules,counterweightCorners} from './arm-geometry.mjs';
 import {MirrorObservation} from './engine.mjs';
-import {ServiceController} from './service.mjs';
+import {RoutePlanner,ServiceController} from './service.mjs';
 
 export const INTERACTIONS = Object.freeze([
   ['navigation','大闭环定位与行走调整',[]],
@@ -143,9 +143,11 @@ function approachPlan(vehicle,m,pose,routeYaw) {
 
 function pathAt(m,p,s) {
   const k=clamp((s-p.start)/p.runway,0,1), k2=k*k, k3=k2*k;
+  const finalSlope=p.washSlope??0;
   const lateral=p.initialLateral+(p.desired-p.initialLateral)*(3*k2-2*k3)
-    +p.initialSlope*p.runway*(k3-2*k2+k);
-  const slope=s>=p.entry?0:(p.desired-p.initialLateral)*(6*k-6*k2)/p.runway+p.initialSlope*(3*k2-4*k+1);
+    +p.initialSlope*p.runway*(k3-2*k2+k)+finalSlope*(p.runway*(k3-k2)+Math.max(0,s-p.entry));
+  const slope=s>=p.entry?finalSlope:(p.desired-p.initialLateral)*(6*k-6*k2)/p.runway+
+    p.initialSlope*(3*k2-4*k+1)+finalSlope*(3*k2-2*k);
   return {x:m.x+p.tangent.x*s+p.front.x*lateral, y:m.y+p.tangent.y*s+p.front.y*lateral,
     yaw:Math.atan2(p.tangent.y+p.front.y*slope,p.tangent.x+p.front.x*slope),slope};
 }
@@ -340,11 +342,25 @@ export class CleaningTrial {
       const p=pose, t=clamp(((p.x-s.a.x)*s.dx+(p.y-s.a.y)*s.dy)/(s.len*s.len),0,1);
       const distance=(p.x-s.a.x-s.dx*t)**2+(p.y-s.a.y-s.dy*t)**2;
       const station=s.station+t*s.len;
+      // Each 0.1 s drive tick moves at most 0.18 m. Do not switch onto a
+      // nearby return leg of a bend, even when the two segments overlap.
+      if(this.scene.road?.finishAtExit && Math.abs(station-reference)>2)continue;
       if(distance<best||distance===best&&Math.abs(station-reference)<Math.abs(at-reference)) {
         best=distance;at=station;
       }
     }
     return at;
+  }
+
+  sectionAt(meters=this.meters) {
+    return this.scene.road?.workSections?.findLast(s=>s.fromM<=meters)??null;
+  }
+
+  inWorkSection(m,section) {
+    if(!section)return true;
+    if(section.kind==='transit' || m.workSection && m.workSection!==section.id)return false;
+    if(section.kind==='wash' && Number.isFinite(m.stationM))return this.sectionAt(m.stationM)?.id===section.id;
+    return true;
   }
 
   canApproach(m,p) {
@@ -353,8 +369,8 @@ export class CleaningTrial {
     if(Math.abs(change)>Math.max(.4,p.runway*.55))return '剩余进镜距离不足以调整至作业横距';
     // |h''| bounds curvature |h''|/(1+h'²)^(3/2) over this cubic.
     // h'' is linear so its maximum absolute value occurs at an endpoint.
-    const first=6*change/(p.runway*p.runway)-4*p.initialSlope/p.runway;
-    const last=-6*change/(p.runway*p.runway)+2*p.initialSlope/p.runway;
+    const first=6*change/(p.runway*p.runway)-(4*p.initialSlope+2*(p.washSlope??0))/p.runway;
+    const last=-6*change/(p.runway*p.runway)+(2*p.initialSlope+4*(p.washSlope??0))/p.runway;
     if(Math.max(Math.abs(first),Math.abs(last))>1/radius)
       return '靠镜弯道过急，车辆最小转弯半径为 '+radius+' m';
     const background=this.active.filter(other=>!this.workMirrorIds.has(other.id));
@@ -385,9 +401,15 @@ export class CleaningTrial {
     return null;
   }
 
-  planApproach(m,heading) {
-    const p=approachPlan(this.scene.vehicle,m,this.pose,heading);
+  planApproach(m,heading,pose=this.pose) {
+    const p=approachPlan(this.scene.vehicle,m,pose,heading);
     if(typeof p==='string')return {reason:p,rank:p===passedEntry?1:2};
+    const section=this.sectionAt();
+    if(section?.kind==='wash') {
+      if(p.side!==(section.mirrorSide==='left'?1:-1))return {reason:'镜面位于本段作业侧以外',rank:2};
+      const end=this.station(pathAt(m,p,p.exit),this.meters+p.exit-p.start);
+      if(this.sectionAt(end)?.id!==section.id)return {reason:'清洗末端越过本作业段',rank:3};
+    }
     const reason=this.canApproach(m,p);
     if(!reason)return {plan:p};
     if(this.scene.provenance?.kind==='template' || !Number.isFinite(this.scene.road?.width))return {reason,rank:3};
@@ -414,7 +436,56 @@ export class CleaningTrial {
       const next={...p,desired};
       if(!this.canApproach(m,next))return {plan:next};
     }
+    // A long chassis can fit a curved lane with a small heading correction
+    // while the wrist and telescope keep the tool parallel to the glass.
+    // Check the entire swept approach and wash, with the same reach limits.
+    if(this.sectionAt()?.kind==='wash' && this.enabled.has('armParallel') && this.enabled.has('brushParallel')) {
+      for(const washSlope of [-.002,-.003,-.004,-.005]) {
+        const desired=p.maxOffset;
+        const next={...p,washSlope,desired,exit:p.exit+Math.abs(washSlope)*p.maxOffset};
+        if(desired+(next.exit-next.entry)*washSlope<p.minOffset)continue;
+        if(!this.canApproach(m,next))return {plan:next};
+      }
+    }
     return {reason,rank:3};
+  }
+
+  // A gap may be shorter than the run-in for the next lateral correction.
+  // With the arm parked, check the reverse path and a fresh approach.
+  // Never move on a rejected path. Acquire again from the changed pose.
+  prepareRunIn(visible,routeYaw) {
+    const section=this.sectionAt();
+    if(!this.scene.road?.finishAtExit || section?.kind!=='wash' ||
+       !this.enabled.has('navigation') || this.armMode!=='stowed')return;
+    const next=this.scene.mirrors.filter(m=>m.workSection===section.id && m.stationM>this.meters && !this.completed.has(m.id))
+      .sort((a,b)=>a.stationM-b.stationM)[0];
+    if(!next || next.stationM-this.meters>10 || !visible.some(m=>m.id===next.id) ||
+        this.planApproach(next,routeYaw).plan)return;
+    const {vehicle}=this.scene;
+    const limit=(this.scene.road.width-vehicle.transportWidth)/2;
+    const planner=this.manoeuvrePlanner??=new RoutePlanner(this.scene);
+    const backward=this.meters-section.fromM;
+    for(let d=1;d<=Math.min(9,backward,14-(next.stationM-this.meters));d+=.5) {
+      const center=planner.road(this.meters-d);
+      const straight={...this.pose,x:this.pose.x-d*Math.cos(this.pose.yaw),y:this.pose.y-d*Math.sin(this.pose.yaw)};
+      // On an outside row the fully extended arm may need the whole
+      // available lateral travel. Also test a parallel, offset run-in.
+      const side=section.mirrorSide==='right'?1:-1;
+      const edge=Math.max(0,limit-.06)*side;
+      const shifted=(offset,angle)=>({...center,x:center.x+offset*Math.sin(center.yaw),
+        y:center.y-offset*Math.cos(center.yaw),yaw:center.yaw-angle*side});
+      const candidates=[straight,center,shifted(edge,0)];
+      // A slight toe-in during the run-in lets the rear overhang follow
+      // the curved lane while the front wheels approach the outer edge.
+      for(const yaw of [.01,.015,.02])candidates.push(shifted(.85*edge,yaw));
+      for(const q of candidates) {
+        const path=planner.blend(this.pose,q,-1);
+        if(!path || path.some(p=>!bodyInsideLane(p,vehicle.length/2,limit,this.routeSegments)||!planner.clear(p)))continue;
+        if(!this.planApproach(next,routeYaw,q).plan)continue;
+        this.backoff=path.slice(1).reverse();
+        return;
+      }
+    }
   }
 
   acquire(visible,routeYaw) {
@@ -422,12 +493,11 @@ export class CleaningTrial {
     // Assigned mirrors may be visible across the boundary into the next
     // work section. Route station, measured along the configured direction
     // of travel, unlocks their acquisition. Observations remain unfiltered.
-    const sections=this.scene.road?.workSections;
-    const section=Array.isArray(sections) ? sections.findLast(row=>row?.id && Number.isFinite(row.fromM) && row.fromM<=this.meters) : null;
+    const section=this.sectionAt();
     for(const m of visible) {
       if(!this.workMirrorIds.has(m.id))continue;
       if(this.completed.has(m.id))continue;
-      if(section && m.workSection && m.workSection!==section.id)continue;
+      if(!this.inWorkSection(m,section))continue;
       const {plan,reason:rejected,rank}=this.planApproach(m,routeYaw);
       if(rejected){
         // A later observation from beyond the mirror does not explain why an earlier approach failed.
@@ -548,9 +618,8 @@ export class CleaningTrial {
     if(!first || !first.side || first.distance>reach || projections.some(p=>
       Math.abs(p.station-first.station)>2 && p.distance<first.distance+.50))return null;
     const station=Number.isFinite(m.stationM)?m.stationM:first.station;
-    const sections=road?.workSections;
-    const segment=Array.isArray(sections)?sections.findLast(row=>row.fromM<=station):null;
-    if(segment && (m.workSection && m.workSection!==segment.id ||
+    const segment=this.sectionAt(station);
+    if(segment && (!this.inWorkSection(m,segment) ||
       (segment.mirrorSide==='left'?1:-1)!==first.side))return null;
     return {station,side:first.side,section:m.workSection??segment?.id??null};
   }
@@ -741,7 +810,8 @@ export class CleaningTrial {
 
   advanceService(seconds) {
     if(!Number.isFinite(seconds)||seconds<0)throw new RangeError('补给仿真时长须为非负有限秒数');
-    this.service?.charge(seconds,this);
+    if(this.service?.phase==='filling')this.service.fill(seconds,this);
+    else this.service?.charge(seconds,this);
     if(this.service && this.service.phase!=='work')this.phase=this.service.snapshot().label;
     return this.snapshot();
   }
@@ -774,7 +844,7 @@ export class CleaningTrial {
       .filter(m=>dot(sub(this.pose,m),face(m).n)>=-.1):[];
     const probes=on.has('bow')?scene.sensors.filter((_,i)=>sensorMask&(1<<i)):[];
     if(probes.length)this.bowHit=bowStop(this.active,probes,frame,this.pose,vehicle);
-    if(on.has('nextMirror')&&this.target===null)this.acquire(visible,routeTarget?.yaw??this.pose.yaw);
+    if(!this.backoff&&on.has('nextMirror')&&this.target===null)this.acquire(visible,routeTarget?.yaw??this.pose.yaw);
     const m=this.active.find(m=>m.id===this.target);
     let seen=this.target!==null?visible.find(m=>m.id===this.target):null;
     if(on.has('currentMirror')&&!on.has('nextMirror')) {
@@ -787,13 +857,22 @@ export class CleaningTrial {
       }
     }
     this.current=on.has('currentMirror')?(seen?.id??null):null;
+    const section=this.sectionAt();
+    // Metres along the current leg gate actuation, not sensor observations.
+    // Even a visible neighbour is ineligible on a road connecting two rings.
+    if(section?.kind==='transit' && (this.plan || this.armMode!=='stowed')) {
+      this.speed=0;this.transfer=null;this.phase='转场前停车收臂';
+      if(this.stow(dt)){this.plan=null;this.target=null;}
+      return;
+    }
     if(this.transfer && (!seen || this.bowHit || on.has('ground') && this.roughness==null))this.abortTransfer();
     if(this.bowHit && this.plan?.stage!=='retract') {this.phase='双弓触发停车';this.speed=0;this.contactHeldS=0;this.contactReady=false;return;}
     if(this.plan?.stage==='retract') {
       this.phase='收回清洗臂';this.speed=0;
       if(this.stow(dt)){
+        if(this.completed.has(this.target))this.prepareRunIn(visible,routeTarget?.yaw??this.pose.yaw);
         this.target=null;this.plan=null;
-        if(this.completed.size===scene.mirrors.length){this.phase='本段镜面已洗完';this.done=true;}
+        if(this.completed.size===scene.mirrors.length && !scene.road?.finishAtExit){this.phase='本段镜面已洗完';this.done=true;}
       }
       return;
     }
@@ -834,7 +913,7 @@ export class CleaningTrial {
         return;
       }
     }
-    const working=seen && this.current!==null && on.has('telescope') && !this.completed.has(seen.id) &&
+    const working=seen && this.inWorkSection(seen,section) && this.current!==null && on.has('telescope') && !this.completed.has(seen.id) &&
       (!this.plan||this.plan.stage==='wash');
     if(working) {
       if(this.previousId!==seen.id) {
@@ -848,7 +927,16 @@ export class CleaningTrial {
     }
     let nextPose=null;
     const limit=on.has('ground')?1/(1+5*(this.roughness??0)):1;
-    if(this.plan) {
+    let retreat=false;
+    if(this.backoff) {
+      this.phase='收臂后退，调整下一面靠镜距离';
+      const q=this.backoff.at(-1),p=this.pose,dist=Math.hypot(q.x-p.x,q.y-p.y);
+      const ratio=Math.min(1,.55*dt/Math.max(dist,1e-9));
+      retreat=ratio===1;
+      this.speed=dist*ratio/dt;
+      nextPose={x:p.x+(q.x-p.x)*ratio,y:p.y+(q.y-p.y)*ratio,yaw:p.yaw+ratio*difference(q.yaw,p.yaw)};
+      if(routeObstruction(vehicle,nextPose,this.active)){this.speed=0;this.phase='后退净空不足，停车';return;}
+    } else if(this.plan) {
       const p=this.plan;
       this.lost=seen?0:this.lost+dt;
       if(!m||this.lost>1.5||p.stage==='wash'&&!seen){
@@ -906,7 +994,7 @@ export class CleaningTrial {
       const maxYaw=distance/(vehicle.drive.minTurnRadiusM??6);
       const yaw=this.pose.yaw+clamp(difference(heading,this.pose.yaw),-maxYaw,maxYaw);
       nextPose={x:this.pose.x+Math.cos(yaw)*distance,y:this.pose.y+Math.sin(yaw)*distance,yaw};
-      this.phase=on.has('nextMirror')?'沿线寻找下一面镜':'大闭环循迹';
+      this.phase=section?.kind==='transit'?'收臂沿连接道路行驶':on.has('nextMirror')?'沿线寻找下一面镜':'大闭环循迹';
     } else {
       this.phase=working?'当前镜面作业':on.has('nextMirror')?'等待可接近的镜面':'原位交互';this.speed=0;
     }
@@ -937,6 +1025,10 @@ export class CleaningTrial {
         }
       }
       this.pose={...this.pose,x:nextPose.x,y:nextPose.y,yaw:nextPose.yaw};
+      if(retreat) {
+        this.backoff.pop();
+        if(!this.backoff.length){this.backoff=null;this.speed=0;}
+      }
       this.meters=this.station();
       this.pose.z=routePose(scene.route,this.meters).z;
       if(on.has('ground')){
@@ -963,7 +1055,7 @@ export class CleaningTrial {
       const reason=record?.reason??(coverage>0?'本趟只完成部分镜面覆盖':'本趟未获取可行靠镜轨迹');
       return {id:m.id,reason,coverage,...(record?{meters:record.meters}:{})};
     }):[];
-    return {pose:{...this.pose},meters:this.meters,service:this.service?.snapshot()??null,armMode:this.armMode,armExtensionM:this.armExtensionM,
+    return {pose:{...this.pose},meters:this.meters,workSection:this.sectionAt()?.id??null,service:this.service?.snapshot()??null,armMode:this.armMode,armExtensionM:this.armExtensionM,
       armTargetExtensionM:this.armTargetExtensionM,armExtensionVelocityMps:this.slide.velocity,
       armDeployment:this.slew.position/(Math.PI/2),armMotionPhase:this.armMotionPhase,contactHeldS:this.contactHeldS,
       transfer:this.transfer?{fromId:this.transfer.fromId,toId:this.transfer.toId,stage:this.transfer.stage,

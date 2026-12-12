@@ -1,4 +1,4 @@
-import {armPose,DEFAULT_COUNTERWEIGHT} from './arm-geometry.mjs';
+import {armPose,armCapsules,counterweightCorners,DEFAULT_COUNTERWEIGHT} from './arm-geometry.mjs';
 
 // All positions are in metres in the vehicle frame (+X forwards, +Y left).
 // Proportions follow the wheel-truck photographs; dimensions and energy ratings are template values.
@@ -30,6 +30,35 @@ function bounds(value, keys, label) {
 
 export function truckScale(v) {
   return {x:v.length/TRUCK_SIZE.length,y:v.width/TRUCK_SIZE.width,z:v.height/TRUCK_SIZE.height};
+}
+
+// Rim centre in body coordinates. The vertical neck sits outboard of the
+// left handrail, leaving the centreline free for the folded boom and brush.
+export function waterInlet(vehicle) {
+  const t=vehicle.tank,sx=t.length/4.38,sy=t.width/2.28,sz=t.height/1.68;
+  const x=t.x+.84*sx,y=t.y+.79*sy,z=t.z+.96*sz;
+  const scale=Math.min(sx,sy,1),radiusM=.15*scale,insertionM=.12*sz;
+  const arm=vehicle.arm && armPose(vehicle,'stowed');
+  let top=Math.max(t.z+1.08*sz,4.08*vehicle.height/TRUCK_SIZE.height),clear=true;
+  // Conservative horizontal clearance for the entire descent column,
+  // including the outer sleeve, socket alignment tolerance and guide ring.
+  const reach=radiusM+.05;
+  if(arm) {
+    for(const [a,b,r] of armCapsules(arm)) {
+      top=Math.max(top,a.z+r,b.z+r);
+      const dx=b.x-a.x,dy=b.y-a.y;
+      const f=Math.min(1,Math.max(0,((x-a.x)*dx+(y-a.y)*dy)/(dx*dx+dy*dy || 1)));
+      if(Math.hypot(x-a.x-f*dx,y-a.y-f*dy)<r+reach)clear=false;
+    }
+    if(arm.counterweight) {
+      const corners=counterweightCorners(arm.counterweight);
+      top=Math.max(top,...corners.map(p=>p.z));
+      if(['x','y'].every(k=>Math.min(...corners.map(p=>p[k]))-reach<=(k==='x'?x:y) &&
+                          Math.max(...corners.map(p=>p[k]))+reach>=(k==='x'?x:y)))clear=false;
+    }
+  }
+  return {x,y,z,radiusM,nozzleRadiusM:.062*scale,insertionM,clear,
+    retractedHeightM:Math.max(5.05,top+.45),alignmentTravelM:1.40*sy};
 }
 
 // Right-handed vehicle frame. Positive pitch raises the nose, positive roll the left side.

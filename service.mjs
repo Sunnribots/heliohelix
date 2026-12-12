@@ -2,15 +2,21 @@
 // Mirror footprints used for route clearance are map metadata, not OctoMap loads.
 import {routePose,routeLength} from './scene.mjs';
 import {DockingTrial,parkingAlignment,shelterEnvelope} from './docking.mjs';
+import {localToWorld,waterInlet} from './truck.mjs';
 
 const rad=a=>Math.atan2(Math.sin(a),Math.cos(a));
 const span=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
 const lerp=(a,b,t)=>a+(b-a)*t;
-const poseAt=(a,b,t)=>({x:lerp(a.x,b.x,t),y:lerp(a.y,b.y,t),z:lerp(a.z??0,b.z??0,t),yaw:rad(a.yaw+rad(b.yaw-a.yaw)*t)});
+const poseAt=(a,b,t)=>({x:lerp(a.x,b.x,t),y:lerp(a.y,b.y,t),z:lerp(a.z??0,b.z??0,t),yaw:rad(a.yaw+rad(b.yaw-a.yaw)*t),
+  pitch:lerp(a.pitch??0,b.pitch??0,t),roll:lerp(a.roll??0,b.roll??0,t)});
 const routeMeters=path=>path.reduce((m,p,i)=>m+(i?span(path[i-1],p):0),0);
-const labels={work:'作业中',stow:'停车收回清洗臂',outbound:'沿路驶往补给位',align:'补给位停车对准',awaiting:'等待人工作业',charging:'充电中',returning:'沿路返回作业断点',blocked:'补给受阻'};
+const labels={work:'作业中',stow:'停车收回清洗臂',outbound:'沿路驶往补给位',align:'补给位停车对准',
+  centering:'上方注水管横移对准',inserting:'注水管下降插入',awaiting:'等待人工确认',filling:'顶部注水中',
+  lifting:'关闭水阀并拔管',parking:'注水管横移归位',charging:'充电中',returning:'沿路返回作业断点',blocked:'补给受阻'};
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 const speedMps=1.4;
+// Template gantry speeds, in m/s. Stroke comes from the same inlet geometry as the 3D model.
+const traverseMps=.45, plungeMps=.35;
 
 export class RoutePlanner {
   constructor(scene) {
@@ -161,6 +167,18 @@ export class RoutePlanner {
     const from=origin?.roadStationM;
     const anchor=origin?this.spur(origin):null;
     if(origin&&!anchor)return null;
+    // Both bays may share a feeder. Reverse only to the actual split,
+    // then follow the other spur without revisiting the working aisle.
+    if(anchor && from===to) {
+      let common=0;
+      while(common<Math.min(anchor.length,spur.length) && span(anchor[common],spur[common])<1e-6 &&
+          Math.abs(rad(anchor[common].yaw-spur[common].yaw))<1e-6)common++;
+      if(common>1) {
+        const path=[...anchor.slice(common-1).reverse(),...spur.slice(common)];
+        if(path.every(p=>this.clear(p)))return {path,distance:routeMeters(path),station};
+        return null;
+      }
+    }
     const offsets=origin?[0]:span(onRoad,pose)<.05?[0]:[-7,7,-12,12,-18,18];
     for(const offset of offsets) {
       const at=origin?from:clamp(meters+offset,0,this.end);
@@ -189,6 +207,13 @@ export class ServiceController {
       this.waterCapacityL>0&&this.waterReserveL>=this.waterCapacityL ||
       this.energyCapacityKWh>0&&this.energyReserveKWh>=this.energyCapacityKWh)throw Error('补给初始资源或低水电阈值超出车载容量');
     this.waterRate=c.waterLPerM2??.8;this.washRate=c.washKWhPerM2??.012;
+    this.autoConfirm=c.autoConfirm===true;
+    this.fillRate=c.fillLPerS??40;
+    this.chargeTargetSoc=c.chargeTargetSoc??1;
+    if(!Number.isFinite(this.fillRate)||this.fillRate<=0 || !Number.isFinite(this.chargeTargetSoc)||
+      this.chargeTargetSoc<=0||this.chargeTargetSoc>1)throw Error('注水流量或自动充电目标无效');
+    this.inlet=vehicle.tank?waterInlet(vehicle):null;
+    this.nozzleAlignment=0;this.nozzleProgress=0;this.waterAddedL=0;
     this.driveRate=(c.driveKWhPerKm??1.5)/1000;this.auxRate=(c.auxKW??.75)/3600;
     this.phase='work';this.completedStops=0;this.chargeSeconds=0;this.odometerM=0;
     this.station=null;this.kind=null;this.reason=null;this.checkpoint=null;
@@ -237,6 +262,10 @@ export class ServiceController {
   dispatch(origin=null) {
     this.planner??=new RoutePlanner(this.scene);
     const need=this.demand();
+    if(need==='water' && !this.inlet?.clear) {
+      this.block('水箱注水口上方缺少收臂净空，无法下探注水管');
+      return;
+    }
     let route=this.choose(need,origin);
     if(need==='water' && this.energyCapacityKWh && route &&
       this.energyKWh < this.energyReserveKWh+this.estimate(route.distance+route.home.distance)) {
@@ -272,7 +301,9 @@ export class ServiceController {
     }
     this.remainingM=Math.max(0,this.remainingM-travel);
     this.use(travel,0,travel/speedMps);trial.speed=dt>0?travel/dt:0;
-    trial.meters=trial.station(trial.pose,trial.meters);
+    // A remote water point can project onto a future wash lane. Keep task
+    // progress at the break while the service odometer tracks the detour.
+    trial.meters=this.scene.road?.finishAtExit?this.checkpoint.meters:trial.station(trial.pose,trial.meters);
     if(this.cursor>=this.path.length) {
       trial.speed=0;this.remainingM=0;
       if(this.phase==='returning') {
@@ -294,9 +325,45 @@ export class ServiceController {
     const bay=this.station.bay;
     const c=this.scene.docking;
     if(this.kind==='battery')return parkingAlignment(this.scene.vehicle,trial.pose,bay,c,trial.speed).aligned;
-    const positionError=Math.hypot(trial.pose.x-bay.x,trial.pose.y-bay.y,(trial.pose.z??0)-(bay.z??0));
-    return positionError<=(c?.positionToleranceM??.035) && Math.abs(rad(trial.pose.yaw-bay.yaw))<=(c?.headingToleranceRad??Math.PI/120) &&
+    if(!this.inlet || trial.armMode!=='stowed')return false;
+    // Compare the tank mouth, not just the body origin. A small heading error
+    // at the front axle can put the vertical pipe outside a rear-mounted inlet.
+    const desired=localToWorld(this.inlet,bay),actual=localToWorld(this.inlet,trial.pose);
+    const tolerance=Math.min(c?.positionToleranceM??.035,.035,this.inlet.radiusM-this.inlet.nozzleRadiusM);
+    return Math.hypot(actual.x-desired.x,actual.y-desired.y,actual.z-desired.z)<=tolerance &&
+      Math.abs(rad(trial.pose.yaw-bay.yaw))<=(c?.headingToleranceRad??Math.PI/120) &&
       Math.abs(trial.speed)<=(c?.stoppedMps??.01);
+  }
+  moveNozzle(trial,dt) {
+    if(!this.aligned(trial)){this.block('注水口偏移，水阀关闭，车辆保持停车');return;}
+    const {retractedHeightM,z,insertionM,alignmentTravelM}=this.inlet;
+    const reach=retractedHeightM-z+insertionM;
+    const slide=dt*traverseMps/alignmentTravelM, plunge=dt*plungeMps/reach;
+    if(this.phase==='centering') {
+      this.nozzleAlignment=Math.min(1,this.nozzleAlignment+slide);
+      if(this.nozzleAlignment===1)this.phase='inserting';
+    } else if(this.phase==='inserting') {
+      this.nozzleProgress=Math.min(1,this.nozzleProgress+plunge);
+      if(this.nozzleProgress===1)this.phase='awaiting';
+    } else if(this.phase==='lifting') {
+      this.nozzleProgress=Math.max(0,this.nozzleProgress-plunge);
+      if(!this.nozzleProgress)this.phase='parking';
+    } else if(this.phase==='parking') {
+      this.nozzleAlignment=Math.max(0,this.nozzleAlignment-slide);
+      if(!this.nozzleAlignment)this.finishStop();
+    }
+  }
+  inserted(trial) {
+    return this.nozzleAlignment===1 && this.nozzleProgress===1 && this.aligned(trial);
+  }
+  fill(seconds,trial) {
+    if(this.phase!=='filling')return;
+    if(!this.inserted(trial)){this.block('注水对接失效，水阀关闭，车辆保持停车');return;}
+    const remaining=this.waterCapacityL-this.waterL;
+    const amount=Math.min(remaining,seconds*this.fillRate);
+    this.waterAddedL+=amount;
+    this.waterL=amount===remaining ? this.waterCapacityL : this.waterL+amount;
+    if(this.waterL===this.waterCapacityL)this.phase='lifting';
   }
   finishStop() {
     const from=this.station;
@@ -308,16 +375,25 @@ export class ServiceController {
   }
   charge(seconds,trial) {
     if(this.phase!=='charging'||!this.dock)return;
-    const before=this.dock.snapshot(),result=this.dock.step(seconds,{pose:trial.pose,speedMps:trial.speed});
     const rate=this.dock.config.powerKW*this.dock.config.efficiency/3600;
+    const before=this.dock.snapshot();
+    // A partial automatic top-up must still cover the selected return path.
+    const target=Math.min(this.energyCapacityKWh,Math.max(this.energyCapacityKWh*this.chargeTargetSoc,
+      this.chargeStartKWh+.01,this.disconnectReserve+.01));
+    if(this.autoConfirm)seconds=Math.min(seconds,Math.max(0,target-before.storedKWh)/rate);
+    const result=this.dock.step(seconds,{pose:trial.pose,speedMps:trial.speed});
     this.chargeSeconds+=Math.max(0,result.storedKWh-before.storedKWh)/rate;
     this.energyKWh=result.storedKWh;
     if(result.phase==='full'){this.dock.disconnect();this.finishStop();}
     else if(result.phase==='fault')this.block('充电连接中断，车辆保持停车');
+    else if(this.autoConfirm && this.energyKWh>=target-1e-9)this.disconnect(trial);
   }
   confirm(trial) {
     if(this.phase!=='awaiting'||!this.aligned(trial))return;
-    if(this.kind==='water'){this.waterL=this.waterCapacityL;this.finishStop();return;}
+    if(this.kind==='water'){
+      if(this.inserted(trial))this.phase='filling';
+      return;
+    }
     if(this.dock?.snapshot().phase!=='awaiting-connection')return;
     const connected=this.dock.confirmConnection();
     if(connected.phase==='fault'){this.block('充电连接未建立');return;}
@@ -345,7 +421,8 @@ export class ServiceController {
   tick(trial,dt) {
     if(this.phase==='work') {
       const need=this.demand();
-      if(!need || trial.completed.size>0 && trial.completed.size===trial.scene.mirrors.length)return false;
+      if(!need || trial.completed.size>0 && trial.completed.size===trial.scene.mirrors.length &&
+        !(need==='battery' && this.scene.road?.finishAtExit))return false;
       this.checkpoint={pose:{...trial.pose},meters:trial.meters};this.kind=need;
       this.phase='stow';trial.speed=0;trial.transfer=null;
     }
@@ -360,11 +437,17 @@ export class ServiceController {
         if(s.phase==='awaiting-connection')this.phase='awaiting';
         else if(s.phase==='fault')this.block('电口位置或朝向无法对准');
       } else {
-        this.settled=this.aligned(trial)?this.settled+dt:0;
-        if(this.settled>=(this.scene.docking?.settleSeconds??.75))this.phase='awaiting';
+        if(!this.aligned(trial))this.block('水箱顶部注水口与泊位未对准');
+        else {
+          this.settled+=dt;
+          if(this.settled>=(this.scene.docking?.settleSeconds??.75))this.phase='centering';
+        }
       }
     } else if(this.phase==='awaiting' && !this.aligned(trial))this.block('停车对位失效，请重新对接');
     else if(this.phase==='charging')this.charge(dt,trial);
+    else if(this.phase==='filling')this.fill(dt,trial);
+    else if(this.kind==='water' && ['centering','inserting','lifting','parking'].includes(this.phase))this.moveNozzle(trial,dt);
+    if(this.phase==='awaiting' && this.autoConfirm)this.confirm(trial);
     trial.phase=labels[this.phase];trial.waiting=this.reason?[this.reason]:[];
     trial.gap=null;trial.angle=null;trial.contactHeldS=0;trial.contactReady=false;
     return true;
@@ -374,7 +457,9 @@ export class ServiceController {
       stationId:this.station?.id??null,stationLabel:this.station?.label??this.station?.id??null,
       waterL:this.waterL,waterCapacityL:this.waterCapacityL,energyKWh:this.energyKWh,energyCapacityKWh:this.energyCapacityKWh,
       waterReserveL:this.waterReserveL,energyReserveKWh:this.energyReserveKWh,
-      canConfirm:this.phase==='awaiting',canDisconnect:this.canDisconnect(),remainingM:this.remainingM,completedStops:this.completedStops,
+      autoConfirm:this.autoConfirm,canConfirm:this.phase==='awaiting',canDisconnect:this.canDisconnect(),remainingM:this.remainingM,completedStops:this.completedStops,
+      nozzleAlignment:this.nozzleAlignment,nozzleProgress:this.nozzleProgress,filling:this.phase==='filling',
+      fillLPerS:this.phase==='filling'?this.fillRate:0,fillSeconds:this.waterAddedL/this.fillRate,waterAddedL:this.waterAddedL,
       chargeSeconds:this.chargeSeconds,odometerM:this.odometerM,powerKW:this.dock?.snapshot().powerKW??0,
       lastStop:this.lastStop?{...this.lastStop}:null};
   }

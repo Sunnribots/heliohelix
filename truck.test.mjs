@@ -1,8 +1,45 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createDemo,importScene} from './scene.mjs';
-import {driveStep,wheelTravel,vehicleMassProperties} from './truck.mjs';
+import {driveStep,wheelTravel,vehicleMassProperties,waterInlet,localToWorld} from './truck.mjs';
 import {armPose,DEFAULT_COUNTERWEIGHT} from './arm-geometry.mjs';
+import {Box3,Scene,Vector3} from './vendor/three.module.min.js';
+import {chassis,workingArm} from './view.mjs';
+import {buildServiceStations} from './dock-view.mjs';
+
+test('垂直注水口与收纳臂相互避让，横移、下探和复位均按泊位坐标更新',()=>{
+  const original=createDemo();
+  for(const config of [original,importScene(original,{vehicle:{tank:{length:3.88,width:2.15,height:1.54}}})]) {
+    const vehicle=config.vehicle,port=waterInlet(vehicle);
+    const body=chassis(config,null),arm=workingArm(armPose(vehicle)),scene=new Scene();
+    body.add(arm);scene.add(body);
+    const mouth=body.getObjectByName('tank-water-inlet');
+    assert.ok(port.clear && port.radiusM>port.nozzleRadiusM+.035);
+    assert.ok(port.z>vehicle.tank.z+vehicle.tank.height/2);
+    const bounds=new Box3().setFromObject(arm,true);
+    assert.ok(bounds.max.y+.04<new Box3().setFromObject(mouth,true).min.y);
+    assert.ok(port.retractedHeightM>bounds.max.z+.1);
+    assert.equal(waterInlet({...vehicle,arm:{...vehicle.arm,mountY:port.y}}).clear,false);
+    const bay={x:10,y:21,z:1.5,yaw:.91};
+    body.position.set(bay.x,bay.y,bay.z);body.rotation.z=bay.yaw;
+    const station={id:'water',kind:'water',label:'顶部注水',bay};
+    const view=buildServiceStations(scene,{...config,service:{stations:[station]}}).get(station.id);
+    const tip=view.group.getObjectByName('water-nozzle-tip');
+    const expected=p=>new Vector3().copy(localToWorld(p,bay));
+    const check=(node,p)=>assert.ok(node.getWorldPosition(new Vector3()).distanceTo(expected(p))<1e-7);
+    const home={...port,y:port.y+port.alignmentTravelM,z:port.retractedHeightM};
+    check(mouth,port);check(tip,home);
+    for(const f of [.2,.7,1]) {
+      view.update({nozzleAlignment:f});
+      check(tip,{...home,y:home.y-port.alignmentTravelM*f});
+    }
+    for(const f of [.25,.8,1,.5,0]) {
+      view.update({nozzleAlignment:1,nozzleProgress:f,filling:f===1});
+      check(tip,{...port,z:home.z*(1-f)+(port.z-port.insertionM)*f});
+    }
+    view.reset();check(tip,home);check(mouth,port);
+  }
+});
 
 test('three driven axles, paired frame packs and the side port share the truck model',()=>{
   const v=createDemo().vehicle;
