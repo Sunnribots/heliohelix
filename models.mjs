@@ -3,6 +3,10 @@
 const field=(key,label,unit,min,max,step,value,hint)=>({key,label,unit,min,max,step,default:value,hint});
 const choice=(id,label,description,fields=[])=>({id,label,description,fields});
 const model=(sensor,domain,feedback,...options)=>({sensor,domain,feedback,options});
+const cornerFields=()=>[
+  field('minCorners','确认所需角点','个',1,4,1,2,'同一角的多条回波只计一次'),
+  field('rangeBiasMm','测距零偏','mm',-100,100,1,0,'正值表示测得距离偏远')
+];
 
 export const MODEL_SPECS=Object.freeze({
   navigation:model('车顶 GNSS / RTK 天线','车身 50 m 内的有限镜面与示例卫星方向。天线坐标以车体原点为基准。','大闭环用定位观测修正循迹航向。靠镜及补给沿规划轨迹限速，定位无解时停车。',
@@ -18,10 +22,24 @@ export const MODEL_SPECS=Object.freeze({
       field('minSat','正常行驶最少可用星','颗',4,19,1,6,'低于此数时降速，无解时停车'),
       field('slowPct','降速后速度比例','%',5,95,1,50)
     ])),
-  nextMirror:model('前向与侧向探测器','启用传感器的视锥与 50 m 内已注册镜面体素相交。','确认同段目标，规划靠镜轨迹与相邻镜面接续。',
+  nextMirror:model('前向与侧向探测器','在车身周围 50 m 内，按启用传感器的视锥和镜面体素筛选目标。','按同段目标规划靠镜轨迹。角点模式用回波测距和已知安装偏移估算镜心与横距。',
     choice('instant','单帧识别','一帧有效观测即可参与选镜。'),
     choice('confirmed','连续回波确认','只将连续可见且在指定距离内的目标交给选镜控制器。',[
       field('frames','连续确认帧数','帧',2,20,1,3),field('rangeM','车心到镜心上限','m',3,50,.1,16)
+    ]),
+    choice('lidar','激光雷达','在正面、背面和左右侧边的四角贴漫反射胶带。侧贴法线垂直于镜面法线。按投影面积与角采样间隔估算可见回波，尺寸设为 0 可停用对应贴片。',[
+      field('frontMm','正面方贴边长','mm',0,500,1,200),
+      field('backMm','背面方贴边长','mm',0,500,1,200),
+      field('sideMm','侧贴高度','mm',0,500,1,200),
+      field('sideWidthMm','侧贴宽度','mm',0,100,1,100,'沿镜框厚度'),
+      field('resolutionDeg','角采样间隔','°',.01,2,.01,.3,'水平与垂直采用相同步长'),
+      field('minSamples','最小预计采样点数','点',1,100,1,1,'每块贴片单独判断'),
+      ...cornerFields()
+    ]),
+    choice('mmwave','毫米波雷达','四角各装一组全向角反射器。按理想全向响应和相对量程门限模拟，受视场及镜框遮挡限制。实际方向图与量程需现场标定。',[
+      field('diameterMm','反射器外径','mm',20,300,1,120),
+      field('referenceRangeM','参考检出距离','m',.1,50,.1,20,'以 120 mm 同类反射器为基准，受传感器量程限制'),
+      ...cornerFields()
     ])),
   currentMirror:model('镜面测距传感器','已注册的感知域与正面可见的任务镜。','确认当前镜号，为清洗臂提供作业许可。失去镜面观测时禁止继续贴镜。',
     choice('all','多传感器融合','使用参与感知的全部视锥。'),
@@ -53,9 +71,9 @@ export const MODEL_SPECS=Object.freeze({
     choice('offset','法向角度偏差','作业调姿时叠加偏航与倾角观测偏差，接触判据保持不变。',[
       field('yawDeg','偏航偏差','°',-3,3,.1,.3),field('tiltDeg','倾角偏差','°',-3,3,.1,0)
     ])),
-  service:model('电池电量与水箱液位','车辆剩余库存和场景内可达补给位。','低于储备阈值触发收臂、返站与断点续洗。',
-    choice('scene','场景储备阈值','按场景中配置的电量与水量阈值调度。'),
-    choice('percent','按容量触发','按电池与水箱容量比例设置调度阈值。保留实际消耗和路径可达性检查。',[
+  service:model('电池电量与水箱液位','车辆剩余库存和场景内可达补给位。','入道前估算整道耗水、用电及储备。余量不足先补给，作业中不按储备阈值返站。',
+    choice('scene','场景储备阈值','用场景的水电储备量加上整道预计用量判断能否进镜道。'),
+    choice('percent','按容量留储备','按电池与水箱容量比例留出储备，再加上整道预计用量。补给时校核往返电量与道路。',[
       field('energyPct','电量储备','%',1,80,1,15),field('waterPct','水量储备','%',1,80,1,8)
     ]))
 });

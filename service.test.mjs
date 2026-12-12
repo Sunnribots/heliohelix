@@ -131,30 +131,32 @@ test('水管下探过程和注水时持续校验车顶口实际位置，失准�
   }
 });
 
-test('清洗中途水低时保留未完镜的逐格覆盖，停稳收臂、原位续洗且只扣新覆盖的水',()=>{
+test('初始余水高于储备但不足整道，出发前先补水，只扣实际刷洗的水',()=>{
   const scene=createDemo();
   scene.mirrors=scene.mirrors.slice(0,2);
   scene.service={...scene.service,initialWaterL:3,waterReserveL:2,initialEnergyKWh:180,waterLPerM2:1};
   const trial=new CleaningTrial(scene,all);
   const cut=simulate(trial,s=>!!s.service.kind);
-  assert.ok(cut.cleanedAreaM2>0 && cut.cleanedAreaM2<scene.mirrors[0].width*scene.mirrors[0].height);
+  assert.equal(cut.cleanedAreaM2,0);
+  assert.equal(cut.meters,0);
   assert.deepEqual(cut.completedIds,[]);
-  assert.ok(Math.abs(cut.service.waterL-(3-cut.cleanedAreaM2))<1e-7);
-  const partial=cut.cleanedAreaM2;
+  assert.equal(cut.service.waterL,3);
+  assert.equal(cut.service.budget.mirrors,2);
+  assert.ok(cut.service.budget.requiredWaterL>3);
   const parked=simulate(trial,awaiting,(s,p)=>{
-    assert.equal(s.cleanedAreaM2,partial);
+    assert.equal(s.cleanedAreaM2,0);
     if(distance(s.pose,p.pose)>1e-8)assert.ok(s.armMode==='stowed' && s.armExtensionM===0 && s.armDeployment===0);
   });
   assert.equal(parked.service.stationId,'yard-water-1');
   trial.confirmService();
   const resumed=simulate(trial,atWork);
   assert.ok(distance(resumed.pose,cut.pose)<1e-6);
-  assert.equal(resumed.cleanedAreaM2,partial);
+  assert.equal(resumed.cleanedAreaM2,0);
   const end=simulate(trial,s=>s.done);
   const total=scene.mirrors.reduce((n,m)=>n+m.width*m.height,0);
   assert.deepEqual(end.completedIds,scene.mirrors.map(m=>m.id));
   assert.ok(Math.abs(end.cleanedAreaM2-total)<1e-8);
-  assert.ok(Math.abs(end.service.waterL-(scene.vehicle.tank.capacityL-total+partial))<1e-6);
+  assert.ok(Math.abs(end.service.waterL-(scene.vehicle.tank.capacityL-total))<1e-6);
 });
 
 test('不可达水位不参与最近站选择；无回路、无站和无电时原地待援',()=>{
@@ -230,20 +232,26 @@ test('偏置充电桩按真实车电口终点驶入和向前驶出，人工确�
 });
 
 
-test('第二面镜清洗中断后沿主干道重新驶入作业环道，恢复断点并续洗',()=>{
-  const scene=createDemo();
+test('水量仅够第一道，整面收臂后经主干道补给，返回接续第二道',()=>{
+  const scene=createDemo('large',[{id:'a',fromM:0,mirrorSide:'right'},{id:'b',fromM:16,mirrorSide:'right'}]);
   scene.mirrors=scene.mirrors.slice(0,2);
   scene.service={...scene.service,initialWaterL:24,waterReserveL:2,waterLPerM2:1,autoConfirm:true,fillLPerS:100};
   const trial=new CleaningTrial(scene,all);
   const cut=simulate(trial,s=>!!s.service.kind);
   assert.deepEqual(cut.completedIds,[scene.mirrors[0].id]);
+  assert.equal(cut.service.budget.section,'b');
+  assert.equal(cut.cleanedAreaM2,scene.mirrors[0].width*scene.mirrors[0].height);
+  assert.equal(cut.armMode,'stowed');
+  assert.equal(cut.targetId,null);
   const legs=new Set();
   const resumed=simulate(trial,atWork,(s,p)=>{
     if(s.service.phase==='returning')legs.add(s.service.legLabel);
     assert.equal(s.cleanedAreaM2,cut.cleanedAreaM2);
     assert.equal(s.meters,cut.meters);
   });
-  assert.deepEqual([...legs],['前进驶出补给位','沿主干道行驶','重新驶入作业环道','回到清洗断点']);
+  // This aligned section end is already on the centreline, so the final
+  // lateral blend has zero length. Check the returned pose below.
+  assert.deepEqual([...legs],['前进驶出补给位','沿主干道行驶','重新驶入作业环道']);
   assert.ok(distance(resumed.pose,cut.pose)<1e-6);
   assert.ok(Math.cos(resumed.pose.yaw-cut.pose.yaw)>1-1e-8);
   assert.equal(resumed.service.completedStops,1);
@@ -295,4 +303,74 @@ test('无可达水位时保持停车，恢复通行后可从原断点或充电�
     const parked=simulate(trial,awaiting);
     assert.equal(parked.service.stationId,batteryFirst?'yard-water-2':'yard-water-1');
   }
+});
+
+test('两道水电都充足时不因单面换镜而调度，预算与实际库存分开记账',()=>{
+  const scene=createDemo('large',[{id:'a',fromM:0,mirrorSide:'right'},{id:'b',fromM:16,mirrorSide:'right'}]);
+  scene.mirrors=scene.mirrors.slice(0,2);
+  const trial=new CleaningTrial(scene,all),start=trial.snapshot().service;
+  const budgets=new Set();
+  const end=simulate(trial,s=>s.done,s=>{
+    assert.equal(s.service.phase,'work');
+    budgets.add(s.service.budget.section);
+    assert.ok(Math.abs(start.waterL-s.service.waterL-(scene.service.waterLPerM2??.8)*s.cleanedAreaM2)<1e-6);
+  });
+  assert.equal(end.completedIds.length,2);
+  assert.equal(end.service.completedStops,0);
+  assert.deepEqual([...budgets],['a','b']);
+});
+
+test('整道超过满载能力时不发车，不反复返站，纯行驶不预扣洗镜水量',()=>{
+  for(const resource of [{waterLPerM2:80},{washKWhPerM2:2}]) {
+    const scene=createDemo();
+    Object.assign(scene.service,resource,{initialWaterL:9000,initialEnergyKWh:220});
+    const trial=new CleaningTrial(scene,all);
+    const s=trial.step(.3,scene.mirrors);
+    assert.equal(s.service.phase,'blocked');
+    assert.match(s.service.reason,/满载/);
+    assert.equal(s.meters,0);
+    assert.equal(s.service.completedStops,0);
+    const drive=new CleaningTrial(scene,['navigation','service']).step(.2,[]);
+    assert.ok(drive.meters>0);
+    assert.equal(drive.service.budget.waterL,0);
+    assert.equal(drive.service.waterL,9000);
+  }
+});
+
+test('低电但未触及储备时预充，过低的目标电量也须覆盖整道及返程',()=>{
+  const scene=createDemo();
+  scene.mirrors=scene.mirrors.slice(0,2);
+  Object.assign(scene.service,{initialEnergyKWh:29,chargeTargetSoc:.121,autoConfirm:true});
+  const trial=new CleaningTrial(scene,all);
+  const first=trial.step(.1,scene.mirrors);
+  assert.equal(first.service.kind,'battery');
+  assert.ok(first.service.energyKWh>first.service.energyReserveKWh);
+  assert.ok(first.service.energyKWh<first.service.budget.requiredEnergyKWh);
+  const atBay=simulate(trial,s=>s.service.phase==='charging');
+  assert.ok(atBay.service.energyKWh<atBay.service.budget.requiredEnergyKWh);
+  trial.advanceService(1200);
+  const arrived=simulate(trial,atWork);
+  assert.ok(arrived.service.energyKWh>=arrived.service.budget.requiredEnergyKWh);
+  const end=simulate(trial,s=>s.done);
+  assert.equal(end.service.completedStops,1);
+  assert.equal(end.completedIds.length,2);
+  assert.ok(end.service.energyKWh>=end.service.energyReserveKWh);
+});
+
+test('入道后意外跌入储备不弃洗，若物理库存耗尽则原地停机',()=>{
+  const scene=createDemo(),trial=new CleaningTrial(scene,all);
+  simulate(trial,s=>s.cleanedAreaM2>1);
+  trial.service.waterL=100;
+  const s=simulate(trial,s=>s.completedIds.length===1);
+  assert.equal(s.service.phase,'work');
+  assert.equal(s.service.completedStops,0);
+  trial.service.waterL=0;
+  const engine=new Engine(scene);
+  let state=s;
+  for(let i=0;i<900 && state.service.phase==='work';i++)
+    state=trial.step(.1,engine.near(state.pose.x,state.pose.y).values());
+  assert.equal(state.service.phase,'blocked');
+  assert.match(state.service.reason,/耗尽/);
+  assert.equal(state.service.stationId,null);
+  assert.deepEqual(trial.step(1,[]).pose,state.pose);
 });

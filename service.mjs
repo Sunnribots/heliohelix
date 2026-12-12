@@ -12,7 +12,7 @@ const poseAt=(a,b,t)=>({x:lerp(a.x,b.x,t),y:lerp(a.y,b.y,t),z:lerp(a.z??0,b.z??0
 const routeMeters=path=>path.reduce((m,p,i)=>m+(i?span(path[i-1],p):0),0);
 const labels={work:'作业中',stow:'停车收回清洗臂',outbound:'沿路驶往补给位',align:'补给位停车对准',
   centering:'上方注水管横移对准',inserting:'注水管下降插入',awaiting:'等待人工确认',filling:'顶部注水中',
-  lifting:'关闭水阀并拔管',parking:'注水管横移归位',charging:'充电中',returning:'沿路返回作业断点',blocked:'补给受阻'};
+  lifting:'关闭水阀并拔管',parking:'注水管横移归位',charging:'充电中',returning:'沿路返回镜道接续点',blocked:'补给受阻'};
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 const speedMps=1.4;
 // Template gantry speeds, in m/s. Stroke comes from the same inlet geometry as the 3D model.
@@ -232,8 +232,8 @@ export class RoutePlanner {
       const blend=returning?this.blend(road,pose,1):this.blend(pose,road,1);
       if(!blend)continue;
       const result=this.itinerary(returning?
-        [...this.departure(corridor),['重新驶入作业环道',this.aisle(at,join)],['回到清洗断点',blend]]:
-        [['驶离清洗断点',blend],['沿作业环道前往出口',this.aisle(join,at)],['沿补给通道进站',corridor]]);
+        [...this.departure(corridor),['重新驶入作业环道',this.aisle(at,join)],['回到镜道接续点',blend]]:
+        [['驶离镜道接续点',blend],['沿作业环道前往出口',this.aisle(join,at)],['沿补给通道进站',corridor]]);
       if(result)return result;
     }
     return null;
@@ -297,14 +297,77 @@ export class ServiceController {
     this.station=null;this.kind=null;this.reason=null;this.checkpoint=null;
     this.settled=0;this.remainingM=0;this.dock=null;this.lastStop=null;
   }
+  // A demo pause inside a ring is not an exit. Budget the entire mapped
+  // section, including its continuation, without loading remote mirror meshes.
+  prepare(trial) {
+    const sections=this.scene.road?.workSections??[{id:this.scene.road?.id??'作业道',fromM:0}];
+    this.lanes=sections.map((part,i)=>({
+      ...part,end:sections[i+1]?.fromM??trial.routeEnd,mirrors:[]
+    })).filter(s=>s.kind!=='transit' && s.end>trial.meters);
+    if(!this.lanes.length)this.lanes=[{id:'通行段',end:trial.routeEnd,mirrors:[]}];
+    const washing=trial.enabled.has('currentMirror') && trial.enabled.has('telescope') && this.scene.vehicle.arm;
+    if(washing)for(const m of this.scene.mirrors) {
+      const lane=m.workSection?this.lanes.find(s=>s.id===m.workSection):
+        this.lanes.find(s=>!Number.isFinite(m.stationM)||m.stationM<s.end);
+      if(lane)lane.mirrors.push(m);
+    }
+    this.serviceSpeed=speedMps*(trial.models.navigation?.slowPct??100)/100;
+    this.laneIndex=0;
+    this.forecast(trial);
+  }
+  forecast(trial) {
+    const lane=this.lanes[this.laneIndex];
+    const rows=lane.mirrors.filter(m=>!trial.completed.has(m.id));
+    const area=rows.reduce((sum,m)=>sum+m.width*m.height*(1-(trial.surfaces.get(m.id)?.fraction??0)),0);
+    // Include the connector, a 10% allowance for lateral travel, travel at
+    // brush speed and a full cycle allowance per mirror. Actual use is metered.
+    const distance=Math.max(0,lane.end-trial.meters)*1.10;
+    const speedScale=this.serviceSpeed/speedMps,arm=this.scene.vehicle.arm;
+    const cycleS=rows.length?35+2*arm.strokeM/(arm.servo.maxSlideSpeedMps*(trial.models.telescope?.speedPct??100)/100):0;
+    const seconds=distance/((rows.length ? .52 : 1.8)*speedScale)+rows.length*cycleS;
+    const waterL=area*this.waterRate;
+    const energyKWh=area*this.washRate+distance*this.driveRate+seconds*this.auxRate;
+    this.requiredWater=this.waterReserveL+waterL;
+    this.requiredEnergy=this.energyReserveKWh+energyKWh;
+    this.budget={section:lane.id,label:lane.ringId!=null?'第 '+lane.ringId+' 环':lane.id,
+      mirrors:rows.length,areaM2:area,distanceM:distance,seconds,waterL,energyKWh,
+      requiredWaterL:this.requiredWater,requiredEnergyKWh:this.requiredEnergy,admitted:false};
+  }
+  admission(trial) {
+    if(this.budget.admitted) {
+      if(this.cellDemand || this.energyCapacityKWh && this.energyKWh<=1e-12) {
+        this.block('镜道内资源异常耗尽，停车等待处理');
+        return;
+      }
+      const lane=this.lanes[this.laneIndex];
+      if(trial.plan || trial.transfer || trial.armMode!=='stowed' || !this.lanes[this.laneIndex+1])return;
+      // As soon as the last brush is stowed, decide before passing the
+      // junction. Never divert on the basis of a reserve crossing mid-wash.
+      if(trial.meters<lane.end && !(lane.mirrors.length && lane.mirrors.every(m=>trial.completed.has(m.id))))return;
+      this.laneIndex++;
+      this.forecast(trial);
+    }
+    if(this.waterCapacityL && this.requiredWater>this.waterCapacityL+1e-8 ||
+       this.energyCapacityKWh && this.requiredEnergy>this.energyCapacityKWh+1e-8) {
+      this.block('满载水电也不足以完成'+this.budget.label+'并保留储备，请调整镜道任务或车辆配置');
+      return;
+    }
+    const need=this.demand();
+    if(!need){this.budget.admitted=true;return;}
+    this.checkpoint={pose:{...trial.pose},meters:trial.meters};
+    this.kind=need;this.phase='stow';trial.speed=0;
+  }
   use(distance,area,seconds) {
     this.odometerM+=distance;
     this.waterL=Math.max(0,this.waterL-area*this.waterRate);
     this.energyKWh=Math.max(0,this.energyKWh-distance*this.driveRate-area*this.washRate-seconds*this.auxRate);
   }
+  needsWater() {
+    return this.waterCapacityL>0 && (this.waterL+1e-8<this.requiredWater || this.waterL<=this.waterReserveL);
+  }
   demand() {
-    if(this.energyCapacityKWh>0 && (this.energyKWh<=this.energyReserveKWh||this.cellDemand==='battery'))return 'battery';
-    if(this.waterCapacityL>0 && (this.waterL<=this.waterReserveL||this.cellDemand==='water'))return 'water';
+    if(this.energyCapacityKWh>0 && this.energyKWh+1e-8<this.requiredEnergy)return 'battery';
+    if(this.needsWater())return 'water';
     return null;
   }
   coverageLimit(cellArea) {
@@ -317,7 +380,7 @@ export class ServiceController {
   }
   block(reason) {this.phase='blocked';this.reason=reason;}
   estimate(distance) {
-    return distance*(this.driveRate+this.auxRate/speedMps);
+    return distance*(this.driveRate+this.auxRate/this.serviceSpeed);
   }
   choose(kind,origin=null,available=this.energyKWh) {
     let best=null;
@@ -330,7 +393,7 @@ export class ServiceController {
         // both the run to the station and the independently planned return.
         const needed=route.distance+(kind==='battery'?0:route.home.distance);
         if(this.estimate(needed)>available+1e-9 ||
-           this.estimate(route.home.distance)>this.energyCapacityKWh)continue;
+           this.estimate(route.home.distance)+this.requiredEnergy>this.energyCapacityKWh+1e-8)continue;
       }
       best=route;
     }
@@ -350,12 +413,11 @@ export class ServiceController {
       this.block('水箱注水口上方缺少收臂净空，无法下探注水管');
       return;
     }
-    let route=this.choose(need,origin,this.energyKWh-(need==='water'?this.energyReserveKWh:0));
+    let route=this.choose(need,origin,this.energyKWh-(need==='water'?this.requiredEnergy:0));
     if(!route && need==='water' && this.energyCapacityKWh) {
-      const water=this.choose('water',origin);
+      // Preserve the next lane's allocation through both legs of a water stop.
       if(origin?.kind!=='battery' && this.energyKWh<this.energyCapacityKWh-1e-8 &&
-          (water || this.choose('water',origin,this.energyCapacityKWh)))route=this.choose('battery',origin);
-      route??=water;
+          this.choose('water',origin,this.energyCapacityKWh-this.requiredEnergy))route=this.choose('battery',origin);
     }
     if(!route) {
       this.kind=need;this.station=null;
@@ -504,11 +566,11 @@ export class ServiceController {
     if(connected.phase==='fault'){this.block('充电连接未建立');return;}
     this.chargeStartKWh=this.energyKWh;
     let remaining=this.home.distance;
-    if(this.waterL<=this.waterReserveL || this.cellDemand==='water') {
-      const water=this.choose('water',this.station,this.energyCapacityKWh-this.energyReserveKWh);
+    if(this.needsWater()) {
+      const water=this.choose('water',this.station,this.energyCapacityKWh-this.requiredEnergy);
       if(water)remaining=water.distance+water.home.distance;
     }
-    this.disconnectReserve=this.energyReserveKWh+this.estimate(remaining);
+    this.disconnectReserve=this.requiredEnergy+this.estimate(remaining);
     this.phase='charging';
   }
   canDisconnect() {
@@ -521,11 +583,9 @@ export class ServiceController {
   }
   tick(trial,dt) {
     if(this.phase==='work') {
-      const need=this.demand();
-      if(!need || trial.completed.size>0 && trial.completed.size===trial.scene.mirrors.length &&
-        !(need==='battery' && this.scene.road?.finishAtExit))return false;
-      this.checkpoint={pose:{...trial.pose},meters:trial.meters};this.kind=need;
-      this.phase='stow';trial.speed=0;trial.transfer=null;
+      this.admission(trial);
+      if(this.phase==='work')return false;
+      trial.speed=0;
     }
     if(this.phase==='stow') {
       trial.speed=0;
@@ -557,6 +617,7 @@ export class ServiceController {
     const legLabel=this.phase==='outbound'||this.phase==='returning'?
       this.legs.find(leg=>leg.end>=this.cursor)?.label:null;
     return {phase:this.phase,label:labels[this.phase],legLabel,reason:this.reason,kind:this.kind,
+      budget:this.budget?{...this.budget}:null,
       canRetry:this.phase==='blocked' && !!this.retryContext,
       stationId:this.station?.id??null,stationLabel:this.station?.label??this.station?.id??null,
       waterL:this.waterL,waterCapacityL:this.waterCapacityL,energyKWh:this.energyKWh,energyCapacityKWh:this.energyCapacityKWh,

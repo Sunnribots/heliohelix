@@ -6,6 +6,7 @@ const path = require('node:path');
 
 const publicDemo=process.env.HELIOHELIX_PUBLIC==='1';
 const echoOnly=process.env.HELIOHELIX_ECHO==='1';
+const cornerOnly=process.env.HELIOHELIX_CORNERS==='1';
 const viewportOnly=process.env.HELIOHELIX_VIEWPORT==='1';
 const base = new URL(publicDemo ? (process.env.HELIOHELIX_PUBLIC_URL || 'https://heliohelix.sunnribot.com/') : 'https://8.141.17.78/heliohelix/');
 const toolRoot = process.env.BROWSER_TOOLS || process.env.MFOSOSS_BROWSER_TOOLS || '/opt/mfososs/diagnostics/browser-tools';
@@ -28,7 +29,7 @@ async function stageIntercept(page, releaseRoot) {
     // being changed by this candidate. Never expose them to a public build.
     if(!publicDemo && process.env.READ_INSTALLED_FIELDS==='1' &&
         (['delingha.json','delingha-aisle.json','delingha-50mw.json'].includes(name) ||
-          ((echoOnly||viewportOnly) && name==='delingha-multi.json' && !fs.existsSync(path.join(root,name))))) {
+          ((echoOnly||viewportOnly||cornerOnly) && name==='delingha-multi.json' && !fs.existsSync(path.join(root,name))))) {
       return req.respond({status:200,contentType:mime['.json'],body:fs.readFileSync('/opt/heliohelix/current/private/'+name)});
     }
     const file = path.resolve(root, name);
@@ -88,12 +89,12 @@ async function main() {
     page.on('response',r => responses.set(new URL(r.url()).pathname,r.status()));
     page.on('requestfailed',r => {if (r.resourceType() !== 'image') failed.push(r.url()+': '+r.failure()?.errorText);});
     if (process.env.STAGE_DIR) await stageIntercept(page,process.env.STAGE_DIR);
-    await page.setViewport({width:viewportOnly?1512:880,height:854,deviceScaleFactor:1});
+    await page.setViewport({width:viewportOnly||cornerOnly?1512:880,height:854,deviceScaleFactor:1});
     const start=new URL(base);
-    if(!publicDemo)start.search=(echoOnly||viewportOnly)?'?scene=delingha-multi&facing=tower':'?scene=factory';
+    if(!publicDemo)start.search=(echoOnly||viewportOnly||cornerOnly)?'?scene=delingha-multi&facing=tower':'?scene=factory';
     const response=await page.goto(start.href,{waitUntil:'domcontentloaded'});
     assert.equal(response.status(),200);
-    const result=viewportOnly?await exerciseViewport(page,responses):
+    const result=cornerOnly?await exerciseCorners(page):viewportOnly?await exerciseViewport(page,responses):
       echoOnly?await exerciseEcho(page,responses):await exerciseConsole(page,temp,responses);
     assert.deepEqual(faults,[]);
     assert.deepEqual(failed,[]);
@@ -596,6 +597,49 @@ async function exerciseViewport(page,responses) {
   return {scene,tools:ids.length,subset,paused,layouts};
 }
 
+// Exercise both measured approaches through the same dialog an operator uses.
+async function exerciseCorners(page) {
+  const ids=[...modules,'service'];
+  await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled);
+  await choose(page,ids);
+  await load(page,ids);
+  const value=key=>page.$eval('[data-metric="'+key+'"]',el=>el.textContent);
+  const result={};
+  for(const model of ['lidar','mmwave']) {
+    await showController(page,'nextMirror');
+    await page.click(card('nextMirror')+' button[data-model-for]');
+    await page.waitForSelector('#modelDialog[open]');
+    const initial=await page.$eval('#modelChoice',el=>el.value);
+    await page.select('#modelChoice',model);
+    const keys=model==='lidar'?['frontMm','backMm','sideMm','sideWidthMm']:['diameterMm','referenceRangeM'];
+    for(const key of keys)assert.ok(await visible(page,'[data-parameter="'+key+'"]'));
+    if(model==='lidar' && process.env.TAPE_SCREENSHOT)await page.screenshot({path:process.env.TAPE_SCREENSHOT});
+    await page.click(initial===model?'#modelCancel':'#modelSave');
+    await page.waitForSelector('#modelDialog',{hidden:true});
+    assert.equal(await page.$eval(tool('nextMirror')+' small',el=>el.dataset.model),model);
+    await page.select('#trialRate','1');
+    await page.click('#trialRun');
+    await page.waitForFunction(()=>parseFloat(document.querySelector('[data-metric="lockAhead"]').textContent)>0);
+    await page.click('#trialRun');
+    const ahead=parseFloat(await value('lockAhead'));
+    assert.ok(ahead>(publicDemo?5:10));
+    if(model==='lidar' && !publicDemo)assert.ok(parseFloat(await value('lockSide'))>0);
+    assert.equal(await visible(page,'[data-metric="cornerFaces"]'),model==='lidar');
+    assert.equal(await visible(page,'[data-metric="cornerOmni"]'),model==='mmwave');
+    assert.ok(parseFloat(await value('cornerLateral'))>0);
+    const capture=process.env[model.toUpperCase()+'_SCREENSHOT'];
+    if(capture)await page.screenshot({path:capture});
+    await showController(page,'service');
+    assert.equal(await value('admission'),'已放行');
+    if(!publicDemo)assert.match(await value('lane'),/58 环.*5 面/);
+    result[model]={ahead,lateral:await value('cornerLateral'),corners:await value('cornerCount'),lane:await value('lane'),need:await value('required')};
+    if(model==='lidar' && process.env.BUDGET_SCREENSHOT)await page.screenshot({path:process.env.BUDGET_SCREENSHOT});
+    await page.click('#trialReset');
+  }
+  await unload(page);
+  return result;
+}
+
 // HELIOHELIX_ECHO=1 covers model selection and the first GNSS epochs without
 // driving the entire service route. Exercise the same UI as the full test.
 async function exerciseEcho(page,responses) {
@@ -978,7 +1022,7 @@ async function checkSupplyMap(page) {
     if(details['位置依据'].includes('候选'))candidates++;
     assert.ok(parseFloat(details['进站距离'])>0 && parseFloat(details['出站至汇入口'])>0);
     assert.ok(parseFloat(details['汇入作业线'])>=0);
-    assert.match(details['返程路线'],/向前驶出.*清洗断点/);
+    assert.match(details['返程路线'],/向前驶出.*镜道接续点/);
     await page.click('#stationFocus');
     assert.equal(await page.$eval('#fieldMapRange',el=>el.value),'route');
     assert.equal(await page.$eval('#fieldMap strong',el=>el.textContent),label);
@@ -1014,14 +1058,16 @@ async function checkSupplyReturn(page) {
         if(trace.legs.length) {
           const [x,y]=position();
           if(Math.hypot(x-origin[0],y-origin[1])>.2 || checkpoint!==metric('meters') ||
-              text('routeProgress').includes('清洗断点'))trace.error='Failed to resume at checkpoint';
+              text('routeProgress').includes('镜道接续点'))trace.error='Failed to resume at checkpoint';
           trace.resumed=true;
         }
         return;
       }
+      if(text('trialCompleted')!=='5 / 16 面' || !metric('lane').includes('第 59 环'))
+        trace.error='Service must start between rings';
       checkpoint??=metric('meters');
       origin??=position();
-      if(metric('meters')!==checkpoint || !text('routeProgress').includes('清洗断点 '+checkpoint))
+      if(metric('meters')!==checkpoint || !text('routeProgress').includes('镜道接续点 '+checkpoint))
         trace.error='Task chainage drifted during supply';
       if(stage!=='outbound' && stage!=='returning')return;
       const leg=metric('serviceLeg');

@@ -18,6 +18,23 @@ const definitions = {
   service: [
     ['battery','电量',({state,config})=>quantity(state?.service?.energyKWh??config.service?.initialEnergyKWh??(config.vehicle.battery?.initialSoc*config.vehicle.battery?.capacityKWh),config.vehicle.battery?.capacityKWh,'kWh')],
     ['water','余水',({state,config})=>quantity(state?.service?.waterL??config.service?.initialWaterL??config.vehicle.tank?.capacityL,config.vehicle.tank?.capacityL,'L')],
+    ['lane','核算镜道',({state})=>{
+      const b=state?.service?.budget;
+      return b?b.label+' · '+b.mirrors+' 面':'待起步';
+    }],
+    ['estimate','预计消耗',({state})=>{
+      const b=state?.service?.budget;
+      return b?b.waterL.toFixed(1)+' L / '+b.energyKWh.toFixed(2)+' kWh':'—';
+    }],
+    ['required','入道最低水电',({state})=>{
+      const b=state?.service?.budget;
+      return b?b.requiredWaterL.toFixed(1)+' L / '+b.requiredEnergyKWh.toFixed(2)+' kWh':'—';
+    }],
+    ['admission','入道决策',({state})=>{
+      const s=state?.service;
+      return !s?.budget?'—':s.phase==='blocked'?'停车等待':s.budget.admitted?'已放行':
+        s.phase==='returning'?'返程后复核':s.kind==='battery'?'先充电':s.kind==='water'?'先补水':'待核算';
+    }],
     ['destination','补给位',({state})=>state?.service?.stationLabel??'—'],
     ['servicePhase','补给状态',({state})=>state?.service?.label??'待命'],
     ['serviceLeg','补给路段',({state})=>state?.service?.legLabel||'—'],
@@ -38,6 +55,7 @@ const definitions = {
     }],
     ['meters','作业里程',({state})=>metres(state?.meters??0,1)],
     ['heading','车辆航向',({pose})=>degrees(pose.yaw)],
+    ['steering','前轮等效转角',({state})=>degrees(state?.steering?.frontRad??0)],
     ['position','场景坐标',({pose})=>[pose.x,pose.y].map(n=>n.toFixed(1)).join(', ')+' m']
   ],
   nextMirror: [
@@ -84,6 +102,19 @@ const definitions = {
 };
 
 const errorMm=n=>Number.isFinite(n)?(1000*n).toFixed(1)+' mm':'—';
+const cornerFields=[
+  ['echoMirror','回波镜号',({state})=>state?.cornerEcho?.mirrorId??'—'],
+  ['cornerCount','有效角点 / 门限',({state,config})=>(state?.cornerEcho?.corners??0)+' / '+config.models.nextMirror.minCorners],
+  ['cornerFaces','正 / 背 / 侧回波',({state})=>{
+    const e=state?.cornerEcho;
+    return e?[e.front,e.back,e.side].join(' / ')+' 条':'—';
+  },'lidar'],
+  ['cornerOmni','全向反射回波',({state})=>(state?.cornerEcho?.omni??0)+' 条','mmwave'],
+  ['cornerRange','最近角标距离',({state})=>metres(state?.cornerEcho?.rangeM)],
+  ['cornerLateral','镜面横距',({state})=>metres(state?.cornerEcho?.lateralM,3)],
+  ['lockAhead','锁定时前向距离',({state})=>metres(state?.cornerLock?.aheadM)],
+  ['lockSide','锁定时侧贴回波',({state})=>state?.cornerLock?state.cornerLock.side+' 条':'—','lidar']
+];
 const rtkFields=[
   ['echoes','镜面回波',({state})=>state?.rtk?state.rtk.echoes+' 条':'—'],
   ['errorM','水平误差',({state})=>errorMm(state?.rtk?.errorM)],
@@ -148,6 +179,7 @@ export class ControlCards {
     article.hidden=this.container.hidden=true;
     tool.setAttribute('aria-expanded','false');
     this.active=null;
+    this.onActiveChange?.();
     if(restoreFocus)tool.focus({preventScroll:true});
   }
 
@@ -160,6 +192,7 @@ export class ControlCards {
     this.container.hidden=card.article.hidden=false;
     card.article.scrollTop=0;
     card.tool.setAttribute('aria-expanded','true');
+    this.onActiveChange?.();
   }
   load(specs) {
     this.reset();
@@ -179,17 +212,20 @@ export class ControlCards {
       header.append(this.models.button(spec,true));
       article.append(header,this.models.summary(spec));
       if(spec.id==='navigation')metrics.push(...rtkFields);
+      if(spec.id==='nextMirror')metrics.push(...cornerFields);
       const close=element('button','×');
       close.className='close';
       close.type='button';
       close.setAttribute('aria-label','关闭交互卡片');
       close.onclick=()=>this.close(true);
       header.append(close);
-      const fields=metrics.map(([key,label,read],index)=>{
+      const fields=metrics.map(([key,label,read,model],index)=>{
         const row=element('div'), value=element('dd');
         value.dataset.metric=key;
         row.append(element('dt',label),value); list.append(row);
-        return {value,read,rtkOnly:index>=definitions[spec.id].length};
+        const only=index<definitions[spec.id].length?null:
+          spec.id==='navigation'?['multipath']:model?[model]:['lidar','mmwave'];
+        return {value,read,only};
       });
       const footer=element('footer'), count=element('output','0');
       count.dataset.count='';
@@ -203,7 +239,6 @@ export class ControlCards {
   update(context) {
     const {state,running,docking}=context;
     this.models.update(state);
-    const useRtk=context.config.models.navigation.model==='multipath';
     for(const {spec,fields,status,count,missing} of this.cards) {
       const iterations=state?.counts[spec.id]??0;
       let label='待命';
@@ -214,10 +249,12 @@ export class ControlCards {
       else if(state) label='运行中';
       if(status.textContent!==label)status.textContent=label;
       count.textContent=String(iterations);
-      for(const {value,read,rtkOnly} of fields) {
-        if(rtkOnly) {
-          value.parentElement.hidden=!useRtk;
-          if(!useRtk)continue;
+      const model=context.config.models[spec.id].model;
+      for(const {value,read,only} of fields) {
+        if(only) {
+          const visible=only.includes(model);
+          if(value.parentElement.hidden===visible)value.parentElement.hidden=!visible;
+          if(!visible)continue;
         }
         const next=read(context);
         if(value.textContent!==next) value.textContent=next;

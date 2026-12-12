@@ -42,7 +42,10 @@ const models=new ModelDialog({
     }
     // The geometry, enabled controllers and camera stay loaded. Only a new
     // trial may consume the new snapshot, never an in-progress CleaningTrial.
-    if(config)config={...config,models:selected};
+    if(config) {
+      config={...config,models:selected};
+      if(id==='nextMirror')view.setCornerModel(selected.nextMirror);
+    }
     sceneModels.set(pendingSource,selected);
     // Only numeric controller settings for built-in scenes are persisted.
     // Imported configurations never leave the current tab.
@@ -60,6 +63,12 @@ const cards=new ControlCards(el('controllerCards'),models,el('controllerTools'),
   tree.closeInspector();
 });
 tree.onOpen=()=>cards.close();
+cards.onActiveChange=drawCornerEcho;
+
+function drawCornerEcho() {
+  const echo=cards.active?.spec.id==='nextMirror'?trialState?.cornerEcho:null;
+  view?.syncCornerEcho(echo,displaySensorMask);
+}
 const sceneInfo=el('sceneInfo');
 document.addEventListener('pointerdown',e=>{
   if(sceneInfo.open && !sceneInfo.contains(e.target))sceneInfo.open=false;
@@ -124,6 +133,7 @@ function draw() {
     }
   }
   view.update(shown,{...flags,follow:true,sensorMask:displaySensorMask,cleaning:trialState});
+  drawCornerEcho();
 }
 function inspect() {
   if(!selectedVoxel) {
@@ -252,7 +262,7 @@ function updateTrialPanel() {
       return '第 '+p.ringId+' 环 '+mirrors.filter(m=>done.has(m.id)).length+'/'+mirrors.length;
     }).filter(Boolean);
     let summary=parts.join('　→　')+(service?'　·　补给 '+service.completedStops+' 次':'');
-    if(onDetour)summary+='　·　清洗断点 '+s.meters.toFixed(1)+' m';
+    if(onDetour)summary+='　·　镜道接续点 '+s.meters.toFixed(1)+' m';
     if(s?.done && s.canContinue)summary+='　·　点击「继续推演」沿当前环道接续清洗 '+(config.mirrors.length-tasks.length)+' 面';
     if(summary!==progress.textContent)progress.textContent=summary;
   }
@@ -298,7 +308,7 @@ function updateTrialPanel() {
   const prompt=el('servicePrompt');
   if(moving) {
     const station=service.stationLabel??'补给位';
-    const journey=service.phase==='returning'?'从'+station+'返回清洗断点':'前往'+station;
+    const journey=service.phase==='returning'?'从'+station+'返回镜道接续点':'前往'+station;
     prompt.setAttribute('aria-live','off');
     prompt.textContent=journey+(Number.isFinite(service.remainingM)?' · 剩余 '+service.remainingM.toFixed(1)+' m':'');
   } else {
@@ -504,6 +514,7 @@ async function activate(next,ids) {
   el('workbench').hidden=false;
   el('setupControls').hidden=true;
   view=new YardView(el('canvas'),config);
+  view.setCornerModel(selectedIds.includes('nextMirror')?config.models.nextMirror:null);
   view.onPick=cell=>{
     selectedVoxel=cell?.key??null;
     inspect();
@@ -663,7 +674,7 @@ async function prepareScene(source,file,requestedFacing) {
       el('mirrorFit').textContent=next.mirrors.length+' 面镜 · 沿线路中心里程每 '+spacingM+' m 一面 · 镜面 '+m.width.toFixed(2)+' × '+m.height.toFixed(2)+' m · 有效刷长 '+arm.brushLength.toFixed(2)+' m · 沿镜面高度上下各余 '+((arm.brushLength-m.height)/2).toFixed(2)+' m（模板配置）。';
       if(source==='factory-side-change') el('mirrorFit').append(' 按行车方向，0 至 80 m 路段在右侧作业，80 m 起在左侧作业。');
     } else if(source==='factory-service') {
-      el('mirrorFit').textContent='厂内补给演练 · 10 面镜。以较低水量和电量起步，停稳后人工确认接电或开阀，注水管自动对准并插入罐顶。';
+      el('mirrorFit').textContent='厂内补给演练 · 10 面镜。整道水电不足时先补给，停稳后人工确认接电或开阀，注水管自动对准并插入罐顶。';
     } else if(next.road?.previewOnly) {
       const label=source==='delingha'?'SOSSIM · DT V'+next.provenance.geometryRevision+' 规划线':next.name;
       el('mirrorFit').textContent=label+'。周边 '+(next.service?.obstacleMirrors?.length??0)+' 面镜仅用于感知与避障。回放不代表实车可通行。';
@@ -671,7 +682,7 @@ async function prepareScene(source,file,requestedFacing) {
     } else if(source==='delingha-multi') {
       const {mirrorsInSlice,extraMirrors}=next.provenance.slice;
       const continuation=extraMirrors?'，完成后可点击「继续推演」沿第 59 环再洗 '+extraMirrors+' 面':'';
-      el('mirrorFit').textContent=multiSource(next)+'。首段 '+mirrorsInSlice+' 面作业镜'+continuation+'。默认低水电起步，到站自动确认，补给后向前驶出，经主干道重入作业环道，回到断点续洗。';
+      el('mirrorFit').textContent=multiSource(next)+'。首段 '+mirrorsInSlice+' 面作业镜'+continuation+'。入道前核算整道水电，包含续洗段。余量不足时收臂返站，到站自动确认，补给后经主干道返回接续点。';
     } else if(source==='delingha-aisle'||source==='delingha-50mw') {
       el('mirrorFit').textContent=next.name+' · '+next.mirrors.length+' 面作业镜 · '+next.source;
       if(!next.service?.stations.length)el('mirrorFit').append('。本段未配置补给支路及泊位。');

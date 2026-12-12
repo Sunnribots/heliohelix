@@ -3,6 +3,7 @@ import {truckScale,wheelTravel,bowTube,BOW_TUBE_RADIUS,CAB_REAR_X,waterInlet} fr
 import {armPose} from './arm-geometry.mjs';
 import {groundHeight} from './scene.mjs';
 import {buildServiceStations,shelterEnvelope} from './dock-view.mjs';
+import {markers} from './corner-echo.mjs';
 
 const TAU = 2 * Math.PI;
 const Z = new THREE.Vector3(0, 0, 1);
@@ -752,8 +753,55 @@ function mirrorNode(m, cache,footZ) {
     }
     group.add(arrow);
   }
-  group.userData={washed,face,width:w,height:h,arrow};
+  group.userData={washed,face,width:w,height:h,arrow,panel,mirror:m};
   return group;
+}
+
+// Keep targets in the same rotating panel frame used by the receiver. Each
+// admitted mirror adds at most one draw call, including its four brackets.
+function fitCornerTargets({userData:data},settings,cache) {
+  if(data.targets) {
+    data.panel.remove(data.targets);
+    data.targets.dispose();
+    data.targets=null;
+  }
+  if(!settings)return;
+  const points=markers(data.mirror,settings);
+  if(!points.length)return;
+  const radar=settings.model==='mmwave';
+  const targets=radar
+    ? new THREE.InstancedMesh(cache.disk,cache.reflector,4*points.length)
+    : new THREE.InstancedMesh(cache.unitCube,cache.tape,points.length);
+  targets.name=radar?'mmwave-corner-reflectors':'lidar-corner-tape';
+  const matrix=new THREE.Matrix4(),scale=new THREE.Vector3(),color=new THREE.Color();
+  let index=0;
+  const part=tint=>{
+    targets.setMatrixAt(index,matrix);
+    if(tint!==undefined)targets.setColorAt(index,color.setHex(tint));
+    index++;
+  };
+  for(const {x,y,z,width,height,depth} of points) {
+    if(!radar) {
+      matrix.makeScale(width,height,depth).setPosition(x,y,z);
+      part();
+      continue;
+    }
+    // Three perpendicular metal discs form eight open trihedral corners.
+    const d=width;
+    scale.set(d,.045*d,d);
+    matrix.makeRotationZ(Math.PI/2).scale(scale).setPosition(x,y,z);
+    part(0xc3f0ff);
+    matrix.makeRotationX(Math.PI/4).scale(scale).setPosition(x,y,z);
+    part(0xf8fbff);
+    matrix.makeRotationX(-Math.PI/4).scale(scale).setPosition(x,y,z);
+    part(0x79c3dd);
+    const edge=Math.sign(x)*data.width/2;
+    scale.set(.14*d,Math.abs(x-edge),.14*d);
+    matrix.makeRotationZ(Math.PI/2).scale(scale).setPosition((x+edge)/2,y,z);
+    part(0x3b5058);
+  }
+  data.panel.add(targets);
+  data.targets=targets;
 }
 
 function disposeTree(root, keep = new Set()) {
@@ -854,6 +902,8 @@ export class YardView {
     const post=new THREE.CylinderGeometry(.115,.14,1,10);
     post.rotateX(Math.PI/2);
     this.mirrorAssets={
+      tape:new THREE.MeshStandardMaterial({color:0xffcd35,roughness:.92,emissive:0x402300}),
+      disk:new THREE.CylinderGeometry(.5,.5,1,16),reflector:material(0xffffff,.38,.3),
       washedFace:material(0x83c5d8,.52,.19),targetFace:material(0xafb4aa,.26,.44),swath:new THREE.PlaneGeometry(1,1),
       face:material(0x759caa,.20,.37),frame:material(0x66797a,.42),foot:material(0x9b9c91),
       edge:new THREE.MeshBasicMaterial({color:0x72e1ec}),direction:new THREE.MeshBasicMaterial({color:0x186f7e}),
@@ -1104,6 +1154,48 @@ export class YardView {
     this.onPick(null);
   }
 
+  setCornerModel(settings) {
+    const next=settings?.model==='lidar'||settings?.model==='mmwave'?settings:null;
+    if(this.cornerModel===next)return;
+    this.cornerModel=next;
+    for(const node of this.mirrors.values())fitCornerTargets(node,next,this.mirrorAssets);
+    this.scheduleRender();
+  }
+
+  // Only the selected mirror's received paths are drawn. The display mask
+  // never changes the observations used by the controller.
+  syncCornerEcho(echo,mask) {
+    if(!echo?.returns.length || !this.mirrors.has(echo.mirrorId)) {
+      if(this.echoLines?.visible){this.echoLines.visible=false;this.scheduleRender();}
+      return;
+    }
+    if(!this.echoLines) {
+      // At most 12 tags per panel and one segment per tag/receiver pair.
+      const geometry=new THREE.BufferGeometry(),capacity=12*this.config.sensors.length*2;
+      for(const key of ['position','color'])geometry.setAttribute(key,
+        new THREE.BufferAttribute(new Float32Array(capacity*3),3).setUsage(THREE.DynamicDrawUsage));
+      this.echoLines=new THREE.LineSegments(geometry,new THREE.LineBasicMaterial({
+        vertexColors:true,transparent:true,opacity:.88,depthWrite:false
+      }));
+      this.echoLines.frustumCulled=false;
+      this.scene.add(this.echoLines);
+    }
+    const {geometry}=this.echoLines,{position,color}=geometry.attributes;
+    let n=0;
+    for(const ray of echo.returns) {
+      if(!(mask & (1<<ray.sensorIndex)))continue;
+      const tint=this.sensorColors[ray.sensorIndex];
+      for(const p of [ray.origin,ray.point]) {
+        position.setXYZ(n,p.x,p.y,p.z);
+        color.setXYZ(n++,tint.r,tint.g,tint.b);
+      }
+    }
+    this.echoLines.visible=n>0;
+    geometry.setDrawRange(0,n);
+    position.needsUpdate=color.needsUpdate=true;
+    this.scheduleRender();
+  }
+
   syncMirrors(items,cleaning) {
     const ids=new Set(items.map(m=>m.id));
     for(const [id,node] of this.mirrors) if(!ids.has(id)) {
@@ -1113,6 +1205,7 @@ export class YardView {
     }
     for (const m of items) if(!this.mirrors.has(m.id)) {
       const node=mirrorNode(m,this.mirrorAssets,groundHeight(this.config,m.x,m.y)??0);
+      fitCornerTargets(node,this.cornerModel,this.mirrorAssets);
       this.mirrors.set(m.id,node);
       this.mirrorGroup.add(node);
     }
@@ -1181,10 +1274,18 @@ export class YardView {
       this.target.z+=(next.z||0)-(previous.z||0);
     }
     this.pose={...next};
+    // A reset teleports to the original pose, it is not a reverse journey.
+    if(this.hadTrial && !options.cleaning) {
+      this.lastWheelPose=null;
+      for(const {knuckle,spin} of this.vehicle.userData.wheelNodes) {
+        knuckle.rotation.z=0;spin.rotation.y=0;
+      }
+    }
+    this.hadTrial=!!options.cleaning;
     if(this.lastWheelPose && (next.x!==this.lastWheelPose.x || next.y!==this.lastWheelPose.y || next.yaw!==this.lastWheelPose.yaw)) {
       const motion=wheelTravel(this.config.vehicle,this.lastWheelPose,next);
       this.vehicle.userData.wheelNodes.forEach(({knuckle,spin},i)=>{
-        knuckle.rotation.z=motion[i].steer;
+        knuckle.rotation.z=options.cleaning?.steering?.wheelRad[i]??motion[i].steer;
         spin.rotation.y=(spin.rotation.y+motion[i].deltaAngle)%TAU;
         knuckle.userData.driveShare=motion[i].driveShare;
       });

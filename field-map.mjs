@@ -208,7 +208,7 @@ function checkpointPin(ctx,{x,y},w,h,reserved) {
   if(ty===undefined)return;
   ctx.beginPath();ctx.arc(x,y,4,0,2*Math.PI);
   ctx.fillStyle=primary;ctx.fill();ctx.strokeStyle='white';ctx.lineWidth=1.5;ctx.stroke();
-  label(ctx,'断点',x,ty,primary);
+  label(ctx,'接续点',x,ty,primary);
   reserved.push({x,y:ty,width:28,height:17},{x,y,width:16,height:12});
 }
 

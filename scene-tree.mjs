@@ -225,7 +225,7 @@ export class SceneTree {
           ...(station.exit?.length?[
             ['出站至汇入口',metres(routeLength(station.exit))],
             ['汇入作业线',metres(station.returnStationM)],
-            ['返程路线','从泊位向前驶出，经规划路线汇入作业线，沿线回到清洗断点']
+            ['返程路线','从泊位向前驶出，经规划路线汇入作业线，沿线回到镜道接续点']
           ]:[]),
           ...(station.kind==='battery'?[
             ['车巢净长 × 净宽',metres(nest.length)+' × '+metres(nest.clearWidth)],

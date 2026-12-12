@@ -273,10 +273,11 @@ function makeSlice(snapshot) {
     geometry:{roads:[{id:roadId,key:'南侧跨环作业',site_id:siteId,points:route,evidence:'planned_transition',role:'aisle',
       width_m:4,enabled:true,one_way:false,surface:'unpaved'}],mirrors:tasks},
     heliohelix:{roadId,mirrorDefaults:shape,workSections,continueAtM,finishAtExit:true,docking:{powerKW},
+      models:{nextMirror:{model:'lidar'}},
       cleaningPose:{interpolateRing:false,tilt:shape.tilt,facing:'tower'},
       fieldContext:{radiusM:150,roads,tower:{...tower,site_id:siteId}},
       vehicle:{arm:{brushFit:{mirrorId:tasks[0].id,edgeMarginM:.10}}},
-      service:{stations,obstacleMirrors,initialWaterL:540,waterReserveL:500,initialEnergyKWh:30,energyReserveKWh:28.8,
+      service:{stations,obstacleMirrors,initialWaterL:610,waterReserveL:500,initialEnergyKWh:33,energyReserveKWh:28.8,
         autoConfirm:true,fillLPerS,chargeTargetSoc:.20}}};
 }
 function readSlice() {

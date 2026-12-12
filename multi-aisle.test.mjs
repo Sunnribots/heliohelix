@@ -48,7 +48,7 @@ test('暂停续行保留当前状态，分段停车需显式放行，终点不�
 });
 
 // Site coordinates remain on the protected ECS and never enter Git.
-test('50 MW 连续两道、恢复断点、收臂换环，驶到出口', {skip:!process.env.HELIO_MULTI_FIELD},()=>{
+test('50 MW 洗完第 58 环再补给，预算包含第 59 环续洗段，收臂换环后驶到出口', {skip:!process.env.HELIO_MULTI_FIELD},()=>{
   const doc=JSON.parse(readFileSync(process.env.HELIO_MULTI_FIELD));
   const scene=importScene(doc),planner=new RoutePlanner(scene),engine=new Engine(scene);
   const {stations}=scene.service;
@@ -78,6 +78,18 @@ test('50 MW 连续两道、恢复断点、收臂换环，驶到出口', {skip:!p
     s=trial.step(.1,engine.near(x,y).values());
     const state=s.service,dist=Math.hypot(s.pose.x-x,s.pose.y-y);
     assert.ok(dist<=.2,'出现车辆位姿跳变');
+    for(const [i,angle] of s.steering.wheelRad.entries()) {
+      const bound=Math.min(dist*20,2.4)*Math.PI/180;
+      assert.ok(Math.abs(angle-prev.steering.wheelRad[i])<=bound+1e-8,'轮角变化超过滚动或时间限幅');
+    }
+    if(ticks===0) {
+      assert.equal(state.budget.mirrors,5);
+      assert.ok(Math.abs(state.budget.waterL-81.2)<1e-8);
+      if(trial.models.nextMirror.model==='lidar') {
+        assert.ok(s.cornerLock.aheadM>10);
+        assert.ok(s.cornerLock.side>0);
+      }
+    }
     assert.notEqual(state.phase,'blocked',state.reason);
     const projection=(s.pose.x-x)*Math.cos(prev.pose.yaw)+(s.pose.y-y)*Math.sin(prev.pose.yaw);
     if(projection< -1e-7) {
@@ -88,7 +100,19 @@ test('50 MW 连续两道、恢复断点、收臂换环，驶到出口', {skip:!p
     if(state.phase==='work'&&prev.service.phase==='work')assert.ok(s.meters>=prev.meters-1e-7);
     if(dist>.001)assert.ok(Math.cos(s.pose.yaw-prev.pose.yaw)>.99,'车头方向跳变');
     if(state.phase!=='work') {
-      checkpoint??=prev;
+      if(!checkpoint) {
+        assert.equal(prev.completedIds.length,5);
+        assert.ok(Math.abs(prev.cleanedAreaM2-5*5.8*3.5)<1e-7);
+        assert.equal(prev.targetId,null);
+        assert.equal(prev.armMode,'stowed');
+        assert.equal(prev.workSection,scene.road.workSections[0].id);
+        assert.ok(prev.service.waterL>prev.service.waterReserveL && prev.service.energyKWh>prev.service.energyReserveKWh);
+        assert.ok(prev.service.waterL<state.budget.requiredWaterL && prev.service.energyKWh<state.budget.requiredEnergyKWh);
+        assert.equal(state.budget.mirrors,18);
+        assert.equal(state.budget.admitted,false);
+        console.log('进下一镜道前补给',prev.meters,prev.service.waterL,prev.service.energyKWh,state.budget);
+        checkpoint=prev;
+      }
       stages.add(state.phase);
       assert.equal(s.meters,checkpoint.meters);
       if(state.phase==='filling') {
@@ -135,6 +159,7 @@ test('50 MW 连续两道、恢复断点、收臂换环，驶到出口', {skip:!p
   assert.ok(s.done && Math.abs(s.meters-routeLength(scene.route))<.05);
   assert.ok(s.meters>stop.meters && !s.canContinue);
   assert.equal(s.completedIds.length,scene.mirrors.length);
+  assert.equal(s.service.completedStops,2);
   assert.equal(s.missed.length,0);
   assert.deepEqual(trial.resume(),s);
   // Remove the proposed western connection. Keep the same initial stocks,
@@ -146,7 +171,7 @@ test('50 MW 连续两道、恢复断点、收臂换环，驶到出口', {skip:!p
   for(let i=0;i<2000&&state.service.phase!=='blocked';i++)
     state=blocked.step(.1,engine2.near(state.pose.x,state.pose.y).values());
   assert.equal(state.service.phase,'blocked');
-  assert.equal(state.completedIds.length,2);
+  assert.equal(state.completedIds.length,5);
   const retry=blocked.resume();
   assert.deepEqual(retry.pose,state.pose);
   assert.equal(retry.service.phase,'blocked');
