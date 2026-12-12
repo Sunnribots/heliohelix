@@ -17,7 +17,7 @@ function simulate(trial,until,observe=()=>{},limit=5000) {
       const a=previous.pose,b=state.pose;
       assert.ok(previous.service.legLabel);
       assert.equal(state.meters,previous.meters,'离开作业线时保持清洗进度');
-      assert.ok(distance(a,b)<=.141,'不得跨步跳转');
+      assert.ok(distance(a,b)<=trial.scene.vehicle.drive.cruiseMps*.1+1e-6,'不得跨步跳转');
       assert.ok((b.x-a.x)*Math.cos(a.yaw)+(b.y-a.y)*Math.sin(a.yaw)>=-1e-8,'补给通道全程前行');
       assert.ok(Math.cos(b.yaw-a.yaw)>.999,'不得在转弯和接缝处翻转车头');
     }
@@ -30,6 +30,26 @@ function simulate(trial,until,observe=()=>{},limit=5000) {
 }
 const awaiting=s=>s.service.phase==='awaiting';
 const atWork=s=>s.service.phase==='work';
+
+test('空驶预算采用配置车速，补给在直道提速，弯道和进站保持低速',()=>{
+  const scene=createDemo();
+  scene.vehicle.drive.cruiseMps=2.6;
+  scene.service={...scene.service,initialEnergyKWh:28,energyReserveKWh:28.8};
+  const trial=new CleaningTrial(scene,['navigation','service']);
+  const {budget}=trial.snapshot().service;
+  const limit=scene.vehicle.drive.cruiseMps*(trial.models.navigation?.slowPct??100)/100;
+  assert.equal(budget.mirrors,0);
+  assert.ok(Math.abs(budget.seconds-budget.distanceM/limit)<1e-6);
+  let peak=0,turned=false,docked=false;
+  simulate(trial,awaiting,(s,prev)=>{
+    if(prev.service.phase!=='outbound')return;
+    const speed=distance(s.pose,prev.pose)/.1;
+    peak=Math.max(peak,speed);
+    if(Math.abs(s.pose.yaw-prev.pose.yaw)>.004){turned=true;assert.ok(speed<=1.401);}
+    if(prev.service.remainingM<8){docked=true;assert.ok(speed<=1.401);}
+  });
+  assert.ok(turned && docked && peak>1.8 && peak<=2.601);
+});
 
 test('短距泊位观测在站位坐标系内量化，量程外无回波',()=>{
   const bay={x:150,y:-20,z:2,yaw:Math.PI/2};
@@ -66,7 +86,7 @@ test('水电皆低先进入充电位，停稳接电、功率积分、最近水�
   const trial=new CleaningTrial(scene,all),interrupted={...trial.pose};
   assert.equal(trial.confirmService().service.energyKWh,28);
   const checkMotion=(s,previous)=>{
-    assert.ok(distance(s.pose,previous.pose)<=.141,'单步车辆不能瞬移');
+    assert.ok(distance(s.pose,previous.pose)<=scene.vehicle.drive.cruiseMps*.1+1e-6,'单步车辆不能瞬移');
     assert.equal(s.cleanedAreaM2,0,'补给期间不刷镜');
     if(['outbound','returning'].includes(s.service.phase))assert.equal(s.armMode,'stowed');
   };
@@ -244,7 +264,7 @@ test('偏置充电桩按真实车电口终点驶入和向前驶出，人工确�
     stationPort:{...socket,x:socket.x+.25,yaw:socket.yaw+Math.PI}};
   const battery=scene.service.stations.find(s=>s.kind==='battery'),trial=new CleaningTrial(scene,['navigation','service']);
   const initial={...trial.pose};
-  const check=(s,prior)=>assert.ok(distance(s.pose,prior.pose)<.141);
+  const check=(s,prior)=>assert.ok(distance(s.pose,prior.pose)<=scene.vehicle.drive.cruiseMps*.1+1e-6);
   const parked=simulate(trial,awaiting,check);
   assert.ok(Math.abs(distance(parked.pose,battery.bay)-.25)<1e-5);
   const measured={...trial.pose};

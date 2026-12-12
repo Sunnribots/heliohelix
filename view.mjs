@@ -884,6 +884,23 @@ export class YardView {
     canvas.style.cssText='display:block;width:100%;height:100%;touch-action:none;cursor:grab;';
     canvas.setAttribute('aria-label','厂内三维场景，可拖动旋转、滚轮缩放，按住 Shift 拖动平移');
     container.append(canvas);
+    // Numbers belong to the source work order. Only admitted meshes can
+    // supply projected positions, and the annotation pool never enters WebGL.
+    this.mirrorLabels=document.createElement('div');
+    this.mirrorLabels.className='mirror-labels';
+    this.mirrorLabels.setAttribute('aria-hidden','true');
+    container.append(this.mirrorLabels);
+    this.mirrorNumbers=new Map();
+    this.lastInLane=new Map();
+    const washed=new Set(config.mission?.washed),done=new Set(config.mission?.completedIds);
+    config.mirrors.forEach((m,i)=>{
+      const lane=m.workSection??config.road?.workSections?.findLast(s=>s.fromM<=m.stationM)?.id??config.road?.id??'作业镜道';
+      const prior=this.mirrorNumbers.get(this.lastInLane.get(lane));
+      this.mirrorNumbers.set(m.id,{number:i+1,lane,stationM:m.stationM,done:done.has(m.id)||washed.has(lane)});
+      // Imported orders can be out of station order. Keep their numbering
+      // but mark the last physical panel in each lane.
+      if(!Number.isFinite(prior?.stationM) || m.stationM>=prior.stationM)this.lastInLane.set(lane,m.id);
+    });
     const light=new THREE.DirectionalLight(night?0x9dc4ff:0xfff3d6,night ? .60 : 2.0);
     light.position.set(-30,-45,65);
     const skylight=night ? new THREE.HemisphereLight(0x92b6f2,0x536480,.72)
@@ -1325,6 +1342,10 @@ export class YardView {
     const enabled=options.sensorMask ?? ((1 << this.config.sensors.length)-1);
     this.frustums.children.forEach((coverage,i)=>{coverage.visible=Boolean(enabled & (1 << i));});
     this.mirrorGroup.visible=options.showMirrors!==false;
+    this.mirrorLabels.hidden=!this.mirrorGroup.visible || options.showMirrorLabels===false;
+    this.activeMirror=options.cleaning?.targetId;
+    this.doneMirrors=new Set(options.cleaning?.completedIds);
+    this.missedMirrors=new Set(options.cleaning?.missed?.map(row=>row.id));
     this.syncMirrors(frame.mirrors,options.cleaning);
     if(this.contextLines) {
       this.contextLines.visible=options.showRoads!==false;
@@ -1341,11 +1362,55 @@ export class YardView {
     else this.updateCamera();
   }
 
+  drawMirrorLabels() {
+    const layer=this.mirrorLabels;
+    if(layer.hidden)return;
+    const w=this.container.clientWidth,h=this.container.clientHeight;
+    const candidates=[],placed=[];
+    for(const [id,node] of this.mirrors) {
+      const meta=this.mirrorNumbers.get(id),{mirror,panel}=node.userData;
+      if(!meta || mirror.background)continue;
+      const distance=Math.hypot(this.pose.x-mirror.x,this.pose.y-mirror.y);
+      if(distance>50)continue;
+      const p=V(0,mirror.height/2,0).applyMatrix4(panel.matrixWorld).project(this.camera);
+      if(p.z< -1 || p.z>1)continue;
+      const x=Math.round((p.x+1)*w/2),y=Math.round((1-p.y)*h/2)-7;
+      const last=this.lastInLane.get(meta.lane)===id,number=String(meta.number).padStart(2,'0');
+      const half=(last?53:39)+Math.max(0,number.length-2)*4;
+      if(x<half || x>w-half || y<24 || y>h-7)continue;
+      const passed=this.workMeters>meta.stationM+mirror.width/2;
+      const state=meta.done || this.doneMirrors?.has(id)?'done':this.missedMirrors?.has(id)?'missed':
+        id===this.activeMirror?'active':passed?'missed':'pending';
+      const priority=state==='active'?0:last?1:state==='missed'?2:3;
+      candidates.push({id,x,y,half,state,last,number,priority,distance});
+    }
+    candidates.sort((a,b)=>a.priority-b.priority || a.distance-b.distance);
+    for(const row of candidates) {
+      const {id,x,y,half,state,last,number}=row;
+      if(placed.some(p=>Math.abs(x-p.x)<half+p.half && Math.abs(y-p.y)<32))continue;
+      const label=layer.children[placed.length]??layer.appendChild(document.createElement('span'));
+      const text=number+' · '+(state==='active'?'当前':state==='done'?'已洗':state==='missed'?'未洗':'待洗')+(last?' 末面':'');
+      if(label.textContent!==text) {
+        label.textContent=text;
+        label.dataset.mirrorId=id;
+        label.dataset.state=state;
+        label.dataset.last=String(last);
+      }
+      label.style.left=x+'px';label.style.top=y+'px';
+      placed.push(row);
+      if(placed.length>=(w<700?3:5))break;
+    }
+    while(layer.childElementCount>placed.length)layer.lastElementChild.remove();
+  }
+
   scheduleRender() {
     if(this.raf || this.disposed) return;
     this.raf=requestAnimationFrame(()=>{
       this.raf=0;
-      if(!this.disposed) this.renderer.render(this.scene,this.camera);
+      if(!this.disposed) {
+        this.renderer.render(this.scene,this.camera);
+        this.drawMirrorLabels();
+      }
     });
   }
 
@@ -1364,6 +1429,7 @@ export class YardView {
     this.renderer.dispose();
     this.renderer.forceContextLoss();
     this.renderer.domElement.remove();
+    this.mirrorLabels.remove();
     this.mirrors.clear();
     this.stationViews.clear(); this.focusedStation=null;
     this.scene.clear();

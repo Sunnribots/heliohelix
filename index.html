@@ -45,6 +45,14 @@
           </select>
           <p id="facingNote" role="status"></p>
         </div>
+        <div id="strokeRow" hidden>
+          <label for="strokeMode">小臂行程</label>
+          <select id="strokeMode" aria-describedby="strokeNote">
+            <option value="standard">原车模型 · 1.20 m</option>
+            <option value="long">长行程试验 · 1.80 m</option>
+          </select>
+          <p id="strokeNote"></p>
+        </div>
         <div id="periodRow">
           <label for="period">作业时段</label>
           <select id="period" aria-describedby="periodNote" disabled>
@@ -122,7 +130,7 @@
           <section id="layerTools" class="float-panel" aria-labelledby="layersTitle" hidden>
             <header class="panel-heading"><h2 id="layersTitle">图层与分辨率</h2><button id="layersClose" class="close" aria-label="关闭图层设置">×</button></header>
             <label class="row" for="resolution">体素边长<select id="resolution"><option value="all">自适应 · 全部</option><option value="0.5">0.5 m</option><option value="1">1 m</option><option value="2">2 m</option></select></label>
-            <div class="checks"><label><input id="showCells" type="checkbox">体素场</label><label><input id="showFrustums" type="checkbox">传感器视锥</label><label><input id="onlyOverlap" type="checkbox" checked>只看干涉</label><label><input id="showRadius" type="checkbox" checked>50 m 边界</label></div>
+            <div class="checks"><label><input id="showCells" type="checkbox">体素场</label><label><input id="showFrustums" type="checkbox">传感器视锥</label><label><input id="onlyOverlap" type="checkbox" checked>只看干涉</label><label><input id="showRadius" type="checkbox" checked>50 m 边界</label><label><input id="showMirrorLabels" type="checkbox" checked>作业镜编号</label></div>
             <div class="checks" id="fieldLayers" hidden><label><input id="showRoads" type="checkbox" checked>周边路网</label><label><input id="showFacing" type="checkbox" checked>作业镜朝向</label></div>
             <div id="sensors" class="sensorlist"></div>
             <div class="key"><span><i class="overlap-key"></i>多域重叠</span><span><i class="mirror-key"></i>镜面相交</span><span><i class="arm-key"></i>臂刷与镜面同格</span></div>

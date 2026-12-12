@@ -64,10 +64,10 @@ main {max-width: 1850px; margin: auto; padding: 16px clamp(12px,2.15vw,38px) 24p
 .setup summary {padding: 13px 18px; font-size: 15px; font-weight: 650}
 .setup summary span {margin-left: 8px; color: var(--muted); font-size: 12px; font-weight: 400}
 .setup-body {padding: 0 18px 18px}
-#scene,#mirrorFacing,#period,#departureMode,#missionMode {max-width:100%}
-#facingRow,#periodRow,#departureRow,#missionRow {display:flex; align-items:center; flex-wrap:wrap; gap:7px 12px; margin-top:10px}
-#facingRow label,#periodRow label,#departureRow label,#missionRow>label,#washedLabel {font-size:13px; font-weight:600}
-#facingNote,#periodNote,#departureNote,#missionNote {flex:1 1 320px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+#scene,#strokeMode,#mirrorFacing,#period,#departureMode,#missionMode {max-width:100%}
+#strokeRow,#facingRow,#periodRow,#departureRow,#missionRow {display:flex; align-items:center; flex-wrap:wrap; gap:7px 12px; margin-top:10px}
+#strokeRow label,#facingRow label,#periodRow label,#departureRow label,#missionRow>label,#washedLabel {font-size:13px; font-weight:600}
+#strokeNote,#facingNote,#periodNote,#departureNote,#missionNote {flex:1 1 320px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 #facingNote[data-blocked="true"],#missionNote[data-blocked="true"] {color:#864818}
 #washedRow {display:flex;flex:1 0 100%;align-items:baseline;gap:12px;min-width:0}
 #washedLabel {flex:none}
@@ -128,6 +128,15 @@ main:has(#workbench:not([hidden])) {max-width:none;flex:1;padding:0}
 }
 #canvas {position:absolute;inset:0;overflow:hidden;background:#d2e2e1}
 #canvas canvas {display:block;width:100%;height:100%;touch-action:none}
+.mirror-labels {position:absolute;inset:0;pointer-events:none;user-select:none;overflow:hidden}
+.mirror-labels span {position:absolute;top:0;left:0;white-space:nowrap;transform:translate(-50%,-100%);
+  font-size:12px;font-weight:600;font-variant-numeric:tabular-nums;line-height:20px;padding:0 7px;
+  color:#f8fcff;background:#243d4bed;border:1px solid #fff9;border-radius:6px;box-shadow:0 1px 4px #10252142}
+.mirror-labels span::after {content:"";position:absolute;left:50%;top:100%;height:6px;border-left:1px solid #fff}
+.mirror-labels [data-state="active"] {color:#33240b;background:#ffd478;border-color:#764d06}
+.mirror-labels [data-state="done"] {background:#156046f5;color:white}
+.mirror-labels [data-state="missed"] {background:#a03620;color:white}
+.mirror-labels [data-last="true"] {box-shadow:inset 3px 0 #ffac71,0 1px 4px #10252142}
 #toolRail,.float-panel,.controller-card,.trial-status,.trial-actions {
   border:var(--rim);border-radius:12px;box-shadow:var(--lift);background:var(--surface);
   font-variant-numeric:tabular-nums;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#b4c5b9 transparent

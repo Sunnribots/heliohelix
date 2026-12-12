@@ -613,7 +613,7 @@ test('朝塔密排环道提前调整横距，连续正向刷洗且不越出通�
     state=advance(trial,engine,1);
     const dx=state.pose.x-x,dy=state.pose.y-y;
     assert.ok(dx*Math.cos(yaw)+dy*Math.sin(yaw)>=-1e-8,'车身纵向位移不可为负');
-    assert.ok(Math.hypot(dx,dy)<=.181,'不可跳变车位');
+    assert.ok(Math.hypot(dx,dy)<=scene.vehicle.drive.cruiseMps*.1+.001,'不可跳变车位');
     if(trial.plan?.stage!=='wash')continue;
     bending ||= trial.plan.washBend>0;
     for(const d of [-scene.vehicle.length/2,0,scene.vehicle.length/2]) {

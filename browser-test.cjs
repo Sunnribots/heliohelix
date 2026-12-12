@@ -8,7 +8,8 @@ const publicDemo=process.env.HELIOHELIX_PUBLIC==='1';
 const echoOnly=process.env.HELIOHELIX_ECHO==='1';
 const entryOnly=process.env.HELIOHELIX_ENTRY==='1';
 const missionOnly=process.env.HELIOHELIX_MISSION==='1';
-const lightOnly=missionOnly || process.env.HELIOHELIX_LIGHT==='1';
+const singleOnly=process.env.HELIOHELIX_SINGLE==='1' && !publicDemo;
+const lightOnly=missionOnly || singleOnly || process.env.HELIOHELIX_LIGHT==='1';
 const cornerOnly=lightOnly || entryOnly || process.env.HELIOHELIX_CORNERS==='1';
 // Keep the same layout but reduce software WebGL work for repeated ECS checks.
 const cornerScale=cornerOnly && !Object.keys(process.env).some(k=>k.endsWith('_SCREENSHOT')) ? .5:1;
@@ -80,6 +81,49 @@ async function inspectCanvas(page) {
   return result;
 }
 
+async function exerciseSingle(page) {
+  await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled);
+  assert.equal(await page.$eval('#strokeMode',el=>el.value),'long');
+  await page.select('#strokeMode','standard');
+  assert.equal(new URL(page.url()).searchParams.has('arm'),false);
+  await page.select('#strokeMode','long');
+  assert.equal(new URL(page.url()).searchParams.get('arm'),'long');
+  await checkSensorDefaults(page);
+  await choose(page,modules);
+  await load(page,modules);
+  assert.ok(await page.$eval('#strokeMode',el=>el.disabled));
+  assert.match(await page.$eval('#source',el=>el.textContent),/1\.80 m/);
+  await page.click('#washView');
+  await page.waitForSelector('.mirror-labels span',{visible:true});
+  await page.click('#layersToggle');
+  await page.click('#showMirrorLabels');
+  assert.ok(await page.$eval('.mirror-labels',el=>el.hidden));
+  await page.click('#showMirrorLabels');
+  await page.click('#layersClose');
+  for(let i=0;i<=18;i++){
+    await page.click('#trialSeek');
+    await page.waitForFunction(()=>!document.querySelector('#trialResume').hidden &&
+      parseFloat(document.querySelector('#trialTime').textContent)>0,{polling:250,timeout:90000});
+    const stage=await page.evaluate(()=>{
+      const text=id=>document.getElementById(id).textContent;
+      return {completed:parseInt(text('trialCompleted')),time:text('trialTime'),phase:text('trialPhase'),
+        labels:Array.from(document.querySelectorAll('.mirror-labels span'),el=>el.textContent)};
+    });
+    console.log(JSON.stringify(stage));
+    assert.equal(stage.completed,i);
+    if(i<18)assert.match(stage.phase,/已到擦镜位/);
+    if(i===17 || i===18){
+      const label='.mirror-labels [data-last="true"][data-state="'+(i===17?'active':'done')+'"]';
+      await page.waitForSelector(label,{visible:true,timeout:5000});
+      assert.match(await page.$eval(label,el=>el.textContent),/18 .*末面/);
+      await page.setViewport({width:1512,height:854,deviceScaleFactor:1});
+      await page.screenshot({path:path.resolve('..',i===17?'aisle.png':'terminal.png')});
+    }
+  }
+  assert.ok(await page.$eval('#missedMirrors',el=>el.hidden));
+  return {checked:18};
+}
+
 async function main() {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(),'heliohelix-browser-'));
   let browser;
@@ -103,10 +147,11 @@ async function main() {
     const start=new URL(base);
     if(!publicDemo)start.search=(echoOnly||viewportOnly||cornerOnly)?'?scene=delingha-multi&facing=tower':'?scene=factory';
     if(missionOnly && !publicDemo){start.searchParams.set('task','find');start.searchParams.set('washed','west-58');}
+    if(singleOnly)start.search='?scene=delingha-50mw&facing=tower&arm=long';
     if(!lightOnly)start.searchParams.set('task','continuous');
     const response=await page.goto(start.href,{waitUntil:'domcontentloaded'});
     assert.equal(response.status(),200);
-    const result=lightOnly?await exerciseLight(page,responses):entryOnly?await exerciseEntry(page):cornerOnly?await exerciseCorners(page,temp):viewportOnly?await exerciseViewport(page,responses):
+    const result=singleOnly?await exerciseSingle(page):lightOnly?await exerciseLight(page,responses):entryOnly?await exerciseEntry(page):cornerOnly?await exerciseCorners(page,temp):viewportOnly?await exerciseViewport(page,responses):
       echoOnly?await exerciseEcho(page,responses):await exerciseConsole(page,temp,responses);
     assert.deepEqual(faults,[]);
     assert.deepEqual(failed,[]);

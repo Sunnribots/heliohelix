@@ -593,7 +593,11 @@ export function importScene(doc, options = {}) {
     if(supply.service?.obstacleMirrors)supply.service.obstacleMirrors=aligned.obstacles;
   }
   const version = snapshot.baseline_id ?? snapshot.version?.version_id ?? snapshot.layout?.id ?? snapshot.geometry_revision ?? null;
-  const section = slice?.mirrorSide && {id:'selected-field-aisle',fromM:0,mirrorSide:slice.mirrorSide};
+  // A cropped ring has the same swept wash constraints as a multi-ring
+  // job. Preserve free-form and preview sections that have no ring task.
+  const ringTask=slice?.kind==='reviewed-single-aisle' && road.ring_id!=null && !!pose;
+  const section = slice?.mirrorSide && {id:'selected-field-aisle',fromM:0,mirrorSide:slice.mirrorSide,
+    ...(ringTask?{kind:'wash',ringId:String(road.ring_id)}:{})};
   const workSections=config.workSections ?? (section?[section]:null);
   const gate=config.continueAtM;
   validateContinueAt(gate,config.finishAtExit,route,mirrors);

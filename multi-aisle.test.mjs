@@ -95,13 +95,16 @@ for(const mode of ['normal','exercise'])test('50 MW 换环直达下一擦镜位 
     const prev=s,{x,y,yaw}=s.pose;
     s=trial.step(.1,engine.near(x,y).values());
     const dx=s.pose.x-x,dy=s.pose.y-y,d=Math.hypot(dx,dy);
-    assert.ok(d<.2 && dx*Math.cos(yaw)+dy*Math.sin(yaw)>=-1e-7,'禁止跳位或倒车');
+    assert.ok(d<=scene.vehicle.drive.cruiseMps*.1+.001 && dx*Math.cos(yaw)+dy*Math.sin(yaw)>=-1e-7,'禁止跳位或倒车');
     for(const [k,angle] of s.steering.wheelRad.entries())
       assert.ok(Math.abs(angle-prev.steering.wheelRad[k])<=Math.min(d*20,2.4)*Math.PI/180+1e-8);
     assert.notEqual(s.service.phase,'blocked');
     if(s.completedIds.length===5) {
       last??=s;
-      if(s.phase==='沿镜面清洗')next??=s;
+      // The tick that completes the last panel can still say "washing".
+      // Measure until the first contact pass on the next ring.
+      if(s.workSection===scene.road.workSections[2].id && s.phase==='沿镜面清洗' &&
+         s.targetId && !s.completedIds.includes(s.targetId))next??=s;
     }
     if(s.service.phase!=='work') {
       assert.equal(s.completedIds.length,5);
@@ -121,10 +124,11 @@ for(const mode of ['normal','exercise'])test('50 MW 换环直达下一擦镜位 
     if(s.continuation==='extend')s=trial.resume();
   }
   assert.ok(s.done && s.completedIds.length===23 && !s.missed.length);
+  assert.deepEqual(s.completedIds,scene.mirrors.map(m=>m.id),'两条镜道均需按工单洗至末面');
   assert.equal(s.service.completedStops,low?2:0);
   if(low)assert.ok(returnM<230 && join>last.meters);
   const gapM=next.service.odometerM-last.service.odometerM;
-  assert.ok(gapM<(low?460:50));
+  assert.ok(gapM>0 && gapM<(low?460:50),'换环至下一擦镜位行驶 '+gapM+' m');
   assert.ok(s.service.odometerM<(low?660:250));
   console.log({mode,gapM,gapS:next.elapsedS-last.elapsedS,returnM,totalM:s.service.odometerM,washes:s.totalWashes});
 });
@@ -159,7 +163,7 @@ test('50 MW 洗完第 58 环再补给，预算包含第 59 环续洗段，收臂
     const {x,y}=s.pose;
     s=trial.step(.1,engine.near(x,y).values());
     const state=s.service,dist=Math.hypot(s.pose.x-x,s.pose.y-y);
-    assert.ok(dist<=.2,'出现车辆位姿跳变');
+    assert.ok(dist<=scene.vehicle.drive.cruiseMps*.1+.001,'出现车辆位姿跳变');
     for(const [i,angle] of s.steering.wheelRad.entries()) {
       const bound=Math.min(dist*20,2.4)*Math.PI/180;
       assert.ok(Math.abs(angle-prev.steering.wheelRad[i])<=bound+1e-8,'轮角变化超过滚动或时间限幅');
@@ -235,7 +239,7 @@ test('50 MW 洗完第 58 环再补给，预算包含第 59 环续洗段，收臂
     s=trial.step(.1,engine.near(x,y).values());
     assert.ok(s.meters>=meters-1e-7);
     assert.ok((s.pose.x-x)*Math.cos(yaw)+(s.pose.y-y)*Math.sin(yaw)>=-1e-7);
-    assert.ok(Math.hypot(s.pose.x-x,s.pose.y-y)<.2);
+    assert.ok(Math.hypot(s.pose.x-x,s.pose.y-y)<=scene.vehicle.drive.cruiseMps*.1+.001);
   }
   console.log({resumed:s.meters,completed:s.completedIds.length,missed:s.missed.map(m=>m.reason),area:s.cleanedAreaM2});
   assert.ok(s.done && Math.abs(s.meters-routeLength(scene.route))<.05);

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createDemo,importScene} from './scene.mjs';
-import {driveStep,wheelTravel,vehicleMassProperties,waterInlet,localToWorld} from './truck.mjs';
+import {cruiseTarget,driveStep,wheelTravel,vehicleMassProperties,waterInlet,localToWorld} from './truck.mjs';
 import {armPose,DEFAULT_COUNTERWEIGHT} from './arm-geometry.mjs';
 import {Box3,Scene,Vector3} from './vendor/three.module.min.js';
 import {chassis,workingArm} from './view.mjs';
@@ -99,6 +99,25 @@ test('legacy dimensions and supplied wheel and sensor positions survive scene im
   assert.throws(()=>importScene({...data,vehicle:{battery:{initialSoc:1.2}}}),/荷电比例/);
   const fresh=importScene({route:demo.route,mirrors:[],vehicle:{length:6.4,width:2.5,height:2.85}});
   assert.ok(Math.abs(fresh.sensors[1].x-4.42*6.4/9.6)<1e-12);
+});
+
+test('空驶提速后按前瞻弯角、制动能力及观测入点降速',()=>{
+  const original=createDemo(),v=original.vehicle;
+  assert.equal(v.drive.cruiseMps,3);
+  assert.equal(cruiseTarget(v),3);
+  const configured=drive=>importScene(original,{vehicle:{drive}}).vehicle;
+  assert.equal(cruiseTarget(configured({cruiseMps:2.2})),2.2);
+  for(const cruiseMps of [0,-1,'3',Infinity,NaN])assert.throws(()=>configured({cruiseMps}));
+  const intoBend=theta=>cruiseTarget(v,{turnRad:theta});
+  assert.ok(intoBend(0)>intoBend(.15) && intoBend(.15)>intoBend(.3));
+  assert.equal(intoBend(.3),intoBend(-.3));
+  assert.equal(cruiseTarget(v,{mirrorM:5}),1.5);
+  assert.ok(cruiseTarget(v,{mirrorM:6})<cruiseTarget(v,{mirrorM:10}));
+  const terminal={remainingM:1};
+  assert.ok(cruiseTarget(configured({grip:.05}),terminal)<cruiseTarget(v,terminal));
+  assert.equal(cruiseTarget(v,{remainingM:0}),0);
+  const speed=cruiseTarget(v,terminal);
+  assert.ok(speed*.1+speed**2/(2*v.drive.brakeDecelMps2)<=1+1e-10);
 });
 
 test('available drive wheels determine launch, coast and speed-limited travel',()=>{

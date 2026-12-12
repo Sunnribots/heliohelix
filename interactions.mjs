@@ -4,8 +4,8 @@ import {LaneMission} from './mission.mjs';
 // Coordinates in metres. The controller receives only the current 50 m neighbourhood.
 // The surface footprint uses the same joint pose as the renderer and the OctoMap.
 import {routePose, routeLength, terrainPose} from './scene.mjs';
-import {driveStep, vehicleFrame, localToWorld, truckScale, bowTube, BOW_TUBE_RADIUS, vehicleMassProperties} from './truck.mjs';
-import {armPose,armCapsules,counterweightCorners} from './arm-geometry.mjs';
+import {cruiseTarget, driveStep, vehicleFrame, localToWorld, truckScale, bowTube, BOW_TUBE_RADIUS, vehicleMassProperties} from './truck.mjs';
+import {ARM_DEFAULTS,armPose,armCapsules,counterweightCorners} from './arm-geometry.mjs';
 import {MirrorObservation} from './engine.mjs';
 import {ServiceController} from './service.mjs';
 import {resolveModels,resolveLighting} from './models.mjs';
@@ -123,7 +123,7 @@ function approachPlan(vehicle,m,pose,routeYaw) {
   const start=dot(relative,tangent), runway=enter-start;
   // A mirror already passed or observed too late needs a new pass.
   if(runway<-.12)return passedEntry;
-  let desired=lateral,minOffset=lateral,maxOffset=lateral;
+  let desired=lateral,minOffset=lateral,maxOffset=lateral,normalReach;
   if(vehicle.arm) {
     const dz=m.z-pose.z+Math.cos(m.tilt)*(vehicle.arm.brushDiameter/2-contactDeflection);
     const aim={panelTilt:m.tilt,centerZ:dz};
@@ -136,6 +136,8 @@ function approachPlan(vehicle,m,pose,routeYaw) {
       (arm.brushRadius+gap-(pose.z+arm.brushCenter.z-m.z)*verticalNormal)/horizontalNormal;
     minOffset=offsetForGap(closed,vehicle.arm.servo.approachGapM);
     maxOffset=offsetForGap(extended,-contactDeflection);
+    if(vehicle.arm.strokeM>ARM_DEFAULTS.strokeM)
+      normalReach=offsetForGap(armPose(vehicle,mode,ARM_DEFAULTS.strokeM,aim),-contactDeflection);
     if(minOffset>maxOffset)return '预靠间距与伸臂可达范围没有交集';
     const reserve=Math.min(.055,(maxOffset-minOffset)*.15);
     const withdrawalReserve=Math.min(.20,(maxOffset-minOffset)*.30);
@@ -145,7 +147,7 @@ function approachPlan(vehicle,m,pose,routeYaw) {
   if(minOffset>maxOffset)return '靠镜工位的车体至镜面横向净空不足';
   desired=clamp(desired,minOffset,maxOffset);
   const initialSlope=(Math.cos(pose.yaw)*front.x+Math.sin(pose.yaw)*front.y)/Math.cos(angular);
-  return {tangent,front,heading,side,mode,desired,minOffset,maxOffset,entry:enter,exit,start,runway:Math.max(.001,runway),
+  return {tangent,front,heading,side,mode,desired,minOffset,maxOffset,normalReach,entry:enter,exit,start,runway:Math.max(.001,runway),
     initialSlope,initialLateral:lateral,position:start,stage:'approach',passes:0};
 }
 
@@ -472,7 +474,7 @@ export class CleaningTrial {
       const p=pose, t=clamp(((p.x-s.a.x)*s.dx+(p.y-s.a.y)*s.dy)/(s.len*s.len),0,1);
       const distance=(p.x-s.a.x-s.dx*t)**2+(p.y-s.a.y-s.dy*t)**2;
       const station=s.station+t*s.len;
-      // Each 0.1 s drive tick moves at most 0.18 m. Do not switch onto a
+      // Keep station projection local to one control tick. Never switch onto a
       // nearby return leg of a bend, even when the two segments overlap.
       if(this.scene.road?.finishAtExit && Math.abs(station-reference)>2)continue;
       if(distance<best||distance===best&&Math.abs(station-reference)<Math.abs(at-reference)) {
@@ -618,18 +620,8 @@ export class CleaningTrial {
   rawApproach(m,heading,pose) {
     const p=approachPlan(this.scene.vehicle,m,pose,heading);
     if(typeof p==='string')return {reason:p,rank:p===passedEntry?1:2};
-    const section=this.sectionAt();
-    if(section?.kind==='wash') {
-      if(p.side!==(section.mirrorSide==='left'?1:-1))return {reason:'镜面位于本段作业侧以外',rank:2};
-      const end=this.station(pathAt(m,p,p.exit),this.meters+p.exit-p.start);
-      if(this.sectionAt(end)?.id!==section.id)return {reason:'清洗末端越过本作业段',rank:3};
-      const plan=this.ringApproach(m,p,section);
-      if(plan)return {plan};
-    }
-    const reason=this.canApproach(m,p);
-    if(!reason)return {plan:p};
-    if(this.scene.provenance?.kind==='template' || !Number.isFinite(this.scene.road?.width))return {reason,rank:3};
-    if(reason==='靠镜路径超出已知作业通道') {
+    if(this.scene.provenance?.kind!=='template' && Number.isFinite(this.scene.road?.width)) {
+      if(this.scene.road.width<this.scene.vehicle.transportWidth)return {reason:'车辆通行外宽超过作业通道',rank:4};
       let roadDistance=Infinity;
       for(const s of this.routeSegments) {
         const dx=m.x-s.a.x,dy=m.y-s.a.y,t=clamp((dx*s.dx+dy*s.dy)/(s.len*s.len),0,1);
@@ -642,6 +634,20 @@ export class CleaningTrial {
       if(needed>p.maxOffset+.001)return {rank:4,reason:'通道内作业横距至少 '+needed.toFixed(3)+
         ' m，全伸压刷上限 '+p.maxOffset.toFixed(3)+' m，尚差 '+(needed-p.maxOffset).toFixed(3)+' m'};
     }
+    const section=this.sectionAt();
+    if(section?.kind==='wash') {
+      if(p.side!==(section.mirrorSide==='left'?1:-1))return {reason:'镜面位于本段作业侧以外',rank:2};
+      const end=this.station(pathAt(m,p,p.exit),this.meters+p.exit-p.start);
+      if(this.sectionAt(end)?.id!==section.id)return {reason:'清洗末端越过本作业段',rank:3};
+      // Use extended travel as reserve. Moving the whole strip to the
+      // midpoint of a longer slider can strand the next, closer panel.
+      const standard=p.normalReach>p.minOffset && this.ringApproach(m,{...p,maxOffset:p.normalReach},section);
+      const plan=standard || this.ringApproach(m,p,section);
+      if(plan)return {plan};
+    }
+    const reason=this.canApproach(m,p);
+    if(!reason)return {plan:p};
+    if(this.scene.provenance?.kind==='template' || !Number.isFinite(this.scene.road?.width))return {reason,rank:3};
     // The withdrawal reserve is preferred for a carried transfer. A stationary
     // wash can use every stand-off between the real precontact and contact
     // end stops. Try the exact limits as well as the interior of that interval.
@@ -714,7 +720,7 @@ export class CleaningTrial {
     // Direct consumers can hand in a reading before the first drive tick.
     if(!this.sensors)this.readInstruments([],0);
     if(!this.sensors.usable)return;
-    let best=Infinity, reason=null;
+    let best=Infinity, reason=null, retryBefore=Infinity;
     // Assigned mirrors may be visible across the boundary into the next
     // work section. Route station, measured along the configured direction
     // of travel, unlocks their acquisition. Observations remain unfiltered.
@@ -732,13 +738,20 @@ export class CleaningTrial {
           this.approachRejections.set(m.id,{id:m.id,reason:rejected,meters:this.meters,rank});this.rejectionRows=null;
         }
         if(rank>=3)reason=rejected;
+        // Give an earlier observed panel another approach before committing
+        // to a farther one. A proven reach deficit cannot improve by waiting.
+        if(rank===3 && Number.isFinite(m.stationM) && m.stationM-this.meters>m.width/2+3)
+          retryBefore=Math.min(retryBefore,m.stationM);
         continue;
       }
       if(this.approachRejections.delete(m.id))this.rejectionRows=null;
-      const distance=Math.hypot(this.estimate.x-m.x,this.estimate.y-m.y);
+      const distance=m.stationM??Math.hypot(this.estimate.x-m.x,this.estimate.y-m.y);
       if(distance>=best)continue;
       plan.estimate=m;
       this.target=m.id;this.plan=plan;best=distance;
+    }
+    if(best>retryBefore && this.enabled.has('navigation')) {
+      this.plan=null;this.target=null;
     }
     if(this.plan)this.lost=0;
     // A rejected candidate does not stop a moving search. Keep it in
@@ -1390,7 +1403,13 @@ export class CleaningTrial {
         }
         this.phase='刷面覆盖不足';this.speed=0;return;
       }
-      const speedLimit=this.transfer?vehicle.arm.servo.transferMaxSpeedMps:partial ? .7 : approaching?1.5:.52;
+      // Cruise to the observed entry, then decelerate. Rolling with the
+      // boom out is permitted only after complete slider withdrawal.
+      const bend=difference(pathAt(m,p,Math.min(stop,p.position+4)).yaw,nav.yaw);
+      const entrySpeed=cruiseTarget(vehicle,{remainingM:remaining,mirrorM:remaining,turnRad:bend,dt});
+      const speedLimit=!approaching ? .52 :this.transfer?
+        Math.min(entrySpeed,vehicle.arm.servo.transferMaxSpeedMps):
+        partial?Math.min(.7,entrySpeed):this.armMode==='stowed'?entrySpeed:Math.min(1.5,entrySpeed);
       const movement=driveStep(vehicle,this.sensors.speedMps,limit*speedLimit,dt);
       this.speed=movement.speedMps;
       const derivative=pathAt(m,p,p.position).slope;
@@ -1417,7 +1436,15 @@ export class CleaningTrial {
       if(this.meters>=this.end-.03||Math.hypot(routeTarget.x-nav.x,routeTarget.y-nav.y)<.03) {
         this.phase=this.nextScene?'本段已结束，可沿当前镜道继续推演':'已到路段终点';this.done=true;this.speed=0;return;
       }
-      const movement=driveStep(vehicle,this.sensors.speedMps,limit*1.8,dt);
+      let mirrorM=Infinity;
+      for(const target of candidates) {
+        if(!this.workMirrorIds.has(target.id) || this.finished.has(target.id) || !this.inWorkSection(target,section) ||
+           this.approachRejections.get(target.id)?.rank===4)continue;
+        const entry=target.stationM-station-target.width/2-(vehicle.arm?.mountX??0)-(vehicle.arm?.shoulderForward??0);
+        if(entry>=-.12)mirrorM=Math.min(mirrorM,entry);
+      }
+      const speedLimit=cruiseTarget(vehicle,{remainingM:this.end-station,mirrorM,turnRad:difference(routeTarget.yaw,nav.yaw),dt});
+      const movement=driveStep(vehicle,this.sensors.speedMps,limit*speedLimit,dt);
       this.speed=movement.speedMps;
       const distance=Math.min(movement.distanceM,Math.hypot(routeTarget.x-nav.x,routeTarget.y-nav.y));
       nextPose=this.steering.preview(nav,fix,routeTarget,distance,dt);

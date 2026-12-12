@@ -26,7 +26,7 @@ export const ARM_SERVO_DEFAULTS=Object.freeze({
   maxSlideForceN:120,maxSlideSpeedMps:.38,contactSpeedMps:.075,
   slewInertiaKgM2:1200,slewStiffnessNmPerRad:3600,slewDampingNmsPerRad:4150,
   maxSlewTorqueNm:450,maxSlewRateRadS:.42,approachGapM:.14,contactHoldS:.6,
-  transferMaxSpacingM:18,transferClearanceM:.08,transferMaxSpeedMps:.65
+  transferMaxSpacingM:18,transferClearanceM:.08,transferMaxSpeedMps:1.3
 });
 
 // Estimated wheel-truck ballast in the upper carriage frame, relative to the

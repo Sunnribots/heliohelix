@@ -3,7 +3,7 @@
 import {resolveLighting} from './models.mjs';
 import {routePose,routeLength} from './scene.mjs';
 import {DockingTrial,parkingAlignment,shelterEnvelope} from './docking.mjs';
-import {localToWorld,waterInlet} from './truck.mjs';
+import {cruiseTarget,driveStep,localToWorld,waterInlet} from './truck.mjs';
 
 const rad=a=>Math.atan2(Math.sin(a),Math.cos(a));
 const span=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
@@ -15,7 +15,7 @@ const labels={work:'作业中',stow:'停车收回清洗臂',outbound:'沿路驶�
   centering:'上方注水管横移对准',inserting:'注水管下降插入',awaiting:'等待人工确认',filling:'顶部注水中',
   lifting:'关闭水阀并拔管',parking:'注水管横移归位',charging:'充电中',returning:'沿路返回镜道接续点',blocked:'补给受阻'};
 const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
-const speedMps=1.4;
+const manoeuvreMps=1.4;
 // Template gantry speeds, in m/s. Stroke comes from the same inlet geometry as the 3D model.
 const traverseMps=.45, plungeMps=.35;
 
@@ -463,7 +463,10 @@ export class ServiceController {
         this.lanes.find(s=>!Number.isFinite(m.stationM)||m.stationM<s.end);
       if(lane)lane.mirrors.push(m);
     }
-    this.serviceSpeed=speedMps*(trial.models.navigation?.slowPct??100)/100;
+    // Budget the whole service trip at manoeuvring speed. Long, straight
+    // portions may run faster but should not be needed to make a trip viable.
+    this.speedScale=(trial.models.navigation?.slowPct??100)/100;
+    this.serviceSpeed=Math.min(manoeuvreMps,this.scene.vehicle.drive.cruiseMps)*this.speedScale;
     this.laneIndex=0;
     this.forecast(trial);
   }
@@ -474,9 +477,9 @@ export class ServiceController {
     // Include the connector, a 10% allowance for lateral travel, travel at
     // brush speed and a full cycle allowance per mirror. Actual use is metered.
     const distance=Math.max(0,lane.end-trial.meters)*1.10;
-    const speedScale=this.serviceSpeed/speedMps,arm=this.scene.vehicle.arm;
+    const {arm,drive}=this.scene.vehicle;
     const cycleS=rows.length?35+2*arm.strokeM/(arm.servo.maxSlideSpeedMps*(trial.models.telescope?.speedPct??100)/100):0;
-    const seconds=distance/((rows.length ? .52 : 1.8)*speedScale)+rows.length*cycleS;
+    const seconds=distance/((rows.length ? .52 : drive.cruiseMps)*this.speedScale)+rows.length*cycleS;
     const waterL=area*this.waterRate;
     const energyKWh=area*this.washRate+distance*this.driveRate+seconds*this.auxRate;
     this.requiredWater=this.waterReserveL+waterL;
@@ -572,6 +575,14 @@ export class ServiceController {
   }
   follow(route,phase) {
     this.path=route.path;this.legs=route.legs;this.cursor=1;this.remainingM=route.distance;
+    // Cumulative distance to the next bend. Start and end each service
+    // trip with 12 m at low speed to clear the full length of a bay.
+    this.travelM=route.distance;
+    this.straightM=new Float64Array(this.path.length);
+    for(let i=this.path.length-1;i>0;i--) {
+      const a=this.path[i-1],b=this.path[i],ds=span(a,b);
+      if(Math.abs(rad(b.yaw-a.yaw))<=.025*ds)this.straightM[i-1]=ds+this.straightM[i];
+    }
     this.reference=this.path[0];this.lastOdometer=null;this.expectedM=0;this.trackingErrorM=null;
     this.phase=phase;this.settled=0;this.reason=null;
   }
@@ -632,7 +643,7 @@ export class ServiceController {
     const measured=frame.odometerM-(this.lastOdometer??frame.odometerM);
     this.lastOdometer=frame.odometerM;
     if(measured<-.001 || Math.abs(measured-this.expectedM)>.055 ||
-       (this.expectedM>.01 && measured<=0))return halt('补给里程观测异常，车辆停车');
+       (this.expectedM>.001 && measured<=0))return halt('补给里程观测异常，车辆停车');
     // Encoder bins below two millimetres are absorbed by the velocity
     // prediction. Larger innovations shift the corridor station this tick.
     const ds=Math.abs(measured-this.expectedM)<.002 ? this.expectedM : Math.max(0,measured);
@@ -659,13 +670,22 @@ export class ServiceController {
       }
       return;
     }
-    const speed=speedMps*(trial.rtk?.speedScale??1)*(this.trackingErrorM>.08 ? .5 : 1);
-    if(speed<=0)return halt('补给定位无解，车辆停车');
-    let budget=speed*dt;
+    const vehicle=this.scene.vehicle;
+    const scaleLimit=(trial.rtk?.speedScale??1)*(this.trackingErrorM>.08 ? .5 : 1);
+    if(scaleLimit<=0)return halt('补给定位无解，车辆停车');
+    const straightM=this.straightM[cursor-1]-span(this.path[cursor-1],p);
+    const clearM=Math.min(this.remainingM-12,straightM-4);
+    const cap=this.travelM-this.remainingM<12?manoeuvreMps:
+      Math.max(manoeuvreMps,cruiseTarget(vehicle,{remainingM:clearM,dt}));
+    const stop=cruiseTarget(vehicle,{remainingM:this.remainingM,dt});
+    const target=Math.min(cap,Math.max(.15,stop),vehicle.drive.cruiseMps)*scaleLimit;
+    const move=driveStep(vehicle,Math.max(0,frame.speedMps),target,dt);
+    let budget=move.distanceM;
+    if(budget<=0)return halt('补给行驶无驱动力，车辆停车');
     if(this.energyCapacityKWh) {
       const battery=Math.min(this.stock.energyKWh,this.energyKWh);
       if(battery<=1e-12)return halt('动力电量耗尽，车辆原地等待救援');
-      const costPerMeter=this.driveRate+this.auxRate/speed;
+      const costPerMeter=this.driveRate+this.auxRate*dt/budget;
       if(costPerMeter>0)budget=Math.min(budget,battery/costPerMeter);
     }
     // Steer in the estimated vehicle frame. Only the actuation below touches
@@ -688,7 +708,7 @@ export class ServiceController {
     this.physicalClearance??=new BodyClearance(this.scene);
     if(!this.physicalClearance.clear(actuated,0))return halt('车辆实体与补给通道障碍干涉，停车');
     trial.pose=actuated;this.expectedM=d;
-    this.use(travel,0,dt);trial.speed=dt>0?travel/dt:0;
+    this.use(travel,0,dt);trial.speed=d<move.distanceM-1e-8?0:move.speedMps*scale;
     trial.meters=this.checkpoint.meters;
   }
   alignedPose(trial) {

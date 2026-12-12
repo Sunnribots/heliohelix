@@ -33,3 +33,27 @@ test('fresh feasible acquisition and successful cleaning clear a temporary mirro
   for(let i=0;i<2000&&!trial.done;i++)trial.step(.1,engine.near(trial.pose.x,trial.pose.y).values());
   const last=trial.snapshot();assert.deepEqual(last.completedIds,[mirror.id]);assert.deepEqual(last.missed,[]);assert.deepEqual(last.unreachable,[]);
 });
+
+test('先重试进镜窗口尚在的近镜，行程确实不足才允许先选后镜',()=>{
+  const scene=createDemo(),[first,second]=scene.mirrors;
+  const near={...first,x:12,y:-5,stationM:12},far={...second,x:11.8,y:-4,stationM:12.4};
+  const make=()=>new CleaningTrial(scene,['navigation','nextMirror']);
+  const trial=make();
+  let rank=3;
+  // Separate candidate selection from the geometry solver. The second
+  // observation is closer in Euclidean distance but later along the route.
+  const plan=m=>m.id===near.id && rank?{rank,reason:'工位暂不可达'}:{plan:{}};
+  trial.planApproach=plan;
+  trial.acquire([far,near],0);
+  assert.equal(trial.target,null);
+  assert.equal(trial.plan,null);
+  rank=0;
+  trial.acquire([far,near],0);
+  assert.equal(trial.target,near.id);
+  assert.deepEqual(trial.snapshot().unreachable,[]);
+  const unreachable=make();
+  rank=4;unreachable.planApproach=plan;
+  unreachable.acquire([near,far],0);
+  assert.equal(unreachable.target,far.id);
+  assert.deepEqual(unreachable.snapshot().unreachable.map(row=>row.id),[near.id]);
+});

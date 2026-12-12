@@ -1,3 +1,4 @@
+import {normalizeArm} from './arm-geometry.mjs';
 import {FieldMap} from './field-map.mjs';
 import {Engine} from './engine.mjs';
 import {CleaningTrial, INTERACTIONS, routeObstruction} from './interactions.mjs';
@@ -104,7 +105,7 @@ document.addEventListener('pointerdown',e=>{
 sceneInfo.addEventListener('keydown',e=>{
   if(e.key==='Escape')sceneInfo.open=false;
 });
-const viewFlags=['showCells','showFrustums','onlyOverlap','showRadius','showRoads','showFacing'];
+const viewFlags=['showCells','showFrustums','onlyOverlap','showRadius','showRoads','showFacing','showMirrorLabels'];
 const sceneRecipes=new Map();
 const sceneFacings=new Map();
 const scenePeriods=new Map();
@@ -330,7 +331,23 @@ function configureOptions(recipe,scene=pendingScene) {
 // Always derive the departure snapshot from the original scene. Changing the
 // facing reimports it, and switching back to the exercise restores its stocks.
 const hasDepartureChoice=()=>!publicDemo && pendingSource==='delingha-multi' && !!pendingScene;
-const sceneForLoad=()=>hasDepartureChoice()?departureScene(pendingScene,departureMode):pendingScene;
+const longStroke=()=>pendingSource==='delingha-50mw' && strokeMode==='long';
+function sceneForLoad(){
+  const scene=hasDepartureChoice()?departureScene(pendingScene,departureMode):pendingScene;
+  if(!longStroke())return scene;
+  const arm=normalizeArm({...scene.vehicle.arm,strokeM:1.8});
+  return {...scene,vehicle:{...scene.vehicle,arm}};
+}
+function showStrokeChoice() {
+  el('strokeRow').hidden=pendingSource!=='delingha-50mw';
+  el('strokeNote').textContent=longStroke()?'仅改变仿真小臂行程，保留原始镜位和 4 m 道宽。长行程未经实车验证。':
+    '沿用原车行程。超出作业范围时保留未洗记录，可切换长行程对照。';
+}
+el('strokeMode').onchange=()=>{
+  if(config || preparing || loading)return;
+  strokeMode=el('strokeMode').value;
+  showStrokeChoice();syncSceneUrl(pendingSource);
+};
 function departureStock({vehicle,service}) {
   const water=service.initialWaterL??vehicle.tank.capacityL;
   const energy=service.initialEnergyKWh??vehicle.battery.capacityKWh*vehicle.battery.initialSoc;
@@ -366,6 +383,7 @@ function updateSetup() {
   el('restoreScenes').hidden=!removed.size;
   el('restoreScenes').disabled=locked || preparing;
   el('restoreScenes').textContent='恢复内置场景（'+removed.size+'）';
+  el('strokeMode').disabled=locked || preparing || pendingSource!=='delingha-50mw';
   el('mirrorFacing').disabled=locked || preparing || !facingDoc;
   const lighting=config?.lighting??selectedLighting();
   el('period').disabled=locked || preparing || !pendingScene;
@@ -424,6 +442,7 @@ function updateTrialPanel() {
   progress.hidden=!multi && !lane;
   if(lane) {
     let summary='目标 '+lane.label+' · '+lane.count+' 面';
+    if(longStroke())summary+=' · 1.80 m 试验臂';
     if(lane.remainingM>0)summary+=' · 距入口 '+lane.remainingM.toFixed(1)+' m';
     if(nextLane)summary+=' → 下一条 '+nextLane.label;
     else if(!s && lane.following)summary+=' → 可接续 '+lane.following;
@@ -481,7 +500,9 @@ function updateTrialPanel() {
     missed.querySelector('summary').textContent='本趟未洗 '+rows.length+' 面 · 查看原因';
     missed.querySelector('ul').replaceChildren(...rows.map(row=>{
       const item=document.createElement('li');
-      item.textContent=row.id+' · '+row.reason+' · 已刷 '+(100*row.coverage).toFixed(1)+'%';
+      const index=config.mirrors.findIndex(m=>m.id===row.id);
+      item.textContent='第 '+(index+1)+' 面 · '+row.reason+' · 已刷 '+(100*row.coverage).toFixed(1)+'%';
+      item.title=row.id;
       return item;
     }));
   }
@@ -762,6 +783,7 @@ async function activate(next,ids) {
   let source=pendingSource==='delingha-multi'?multiSource(config):config.source;
   if(hasDepartureChoice() && ids.includes('service'))
     source+=' · '+el('departureMode').selectedOptions[0].textContent+' · '+departureStock(config);
+  if(longStroke())source+=' · 长行程试验臂 1.80 m';
   if(config.road?.previewOnly) {
     const hit=routeObstruction(v,startPose,initialFrame.mirrors);
     source='规划线几何回放 · '+(hit?'按当前镜面模型，起点车身净空不足':'未核验全程净空');
@@ -814,6 +836,8 @@ function syncSceneUrl(source) {
   else url.searchParams.delete('facing');
   if(source && !importedFiles.has(source) && scenePeriods.has(source))url.searchParams.set('period',scenePeriods.get(source));
   else url.searchParams.delete('period');
+  if(source==='delingha-50mw' && longStroke())url.searchParams.set('arm','long');
+  else url.searchParams.delete('arm');
   const order=source && !importedFiles.has(source) && sceneMissions.get(source);
   if(order && (order.mode==='continuous' || order.washed.length || url.searchParams.has('task')))url.searchParams.set('task',order.mode);
   else url.searchParams.delete('task');
@@ -913,6 +937,8 @@ async function prepareScene(source,file,requestedFacing) {
       sceneList.add(new Option('导入 · '+file.name,source));
     }
     pendingScene=next;pendingSource=source;el('scene').value=source;
+    el('strokeMode').value=source==='delingha-50mw'?strokeMode:'standard';
+    showStrokeChoice();
     facingDoc=adjustable?doc:null;
     showFacingChoice();
     if(source==='factory'||source==='factory-small'||source==='factory-side-change') {
@@ -932,6 +958,7 @@ async function prepareScene(source,file,requestedFacing) {
       el('mirrorFit').textContent=multiSource(next)+'。连续推演首段 '+mirrorsInSlice+' 面作业镜'+continuation+'。启用补给后，入道前核算整道水电（含续洗段），不足时返站。';
     } else if(source==='delingha-aisle'||source==='delingha-50mw') {
       el('mirrorFit').textContent=next.name+' · '+next.mirrors.length+' 面作业镜 · '+next.source;
+      if(source==='delingha-50mw')el('mirrorFit').append('。视口按工单顺序编号，无编号的背景镜仅参与感知和避障');
       if(!next.service?.stations.length)el('mirrorFit').append('。本段未配置补给支路及泊位。');
       else if(source==='delingha-aisle' && !next.service.stations.some(s=>s.exit?.length))
         el('mirrorFit').append('。补给站缺少前进出站路线，本段按车辆常规水电库存起步。');
@@ -1041,6 +1068,7 @@ document.addEventListener('visibilitychange',()=>{
 for(const id of [...viewFlags,'resolution']) el(id).onchange=draw;
 for(const button of document.querySelectorAll('[data-preset]')) button.onclick=()=>setPreset(button.dataset.preset);
 const params=new URLSearchParams(location.search),requested=params.get('scene');
+let strokeMode=requested==='delingha-50mw' && params.get('arm')==='long'?'long':'standard';
 try {
   for(const option of builtins)if(localStorage.getItem(deletionKey(option.value))==='1') {
     removed.add(option.value);

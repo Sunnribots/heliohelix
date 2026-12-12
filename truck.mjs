@@ -123,8 +123,8 @@ export function normalizeTruck(v) {
   const fittedMassKg=v.arm?.counterweight?.massKg??0;
   const referenceCounterweightMassKg=v.drive?.massKg!==undefined || v.arm==null ? fittedMassKg : DEFAULT_COUNTERWEIGHT.massKg;
   const drive={massKg:26000,referenceCounterweightMassKg,
-    maxWheelTorqueNm:3200,grip:.65,brakeDecelMps2:2.0,minTurnRadiusM:6,...v.drive};
-  bounds(drive,['massKg','maxWheelTorqueNm','grip','brakeDecelMps2','minTurnRadiusM'],'底盘运动');
+    maxWheelTorqueNm:3200,grip:.65,brakeDecelMps2:2.0,minTurnRadiusM:6,cruiseMps:3,...v.drive};
+  bounds(drive,['massKg','maxWheelTorqueNm','grip','brakeDecelMps2','minTurnRadiusM','cruiseMps'],'底盘运动');
   if(!Number.isFinite(drive.referenceCounterweightMassKg) || drive.referenceCounterweightMassKg<0 ||
     drive.referenceCounterweightMassKg>=drive.massKg) throw Error('车辆基准配重质量应介于零与整车基准质量之间，整车去配重后仍需有正质量');
   v.drive=drive;
@@ -228,6 +228,19 @@ export function wheelTravel(vehicle,from,to) {
     const travel=w.steers ? reverse*Math.hypot(along,across) : along;
     return {id:w.id,deltaAngle:travel/w.radius,steer,driveShare:w.driven ? 1/driven : 0};
   });
+}
+
+// Stowed travel and distant run-in. Distances come from the tracked route and
+// sensor observations. Never use a panel's scene coordinates as a brake cue.
+// With one control tick reserved, solve v*dt + (v²-u²)/(2*b) <= distance.
+export function cruiseTarget(vehicle,{remainingM=Infinity,mirrorM=Infinity,turnRad=0,dt=.1}={}) {
+  const d=vehicle.drive,brake=Math.min(d.brakeDecelMps2,d.grip*9.81);
+  const lead=brake*dt;
+  const approach=(distance,u)=>Math.max(u,Math.sqrt(u*u+2*brake*Math.max(0,distance)+lead*lead)-lead);
+  // 4 m look-ahead. Ease down to the previous low-speed regime at bends.
+  const turn=Math.abs(Math.atan2(Math.sin(turnRad),Math.cos(turnRad)));
+  const bendLimit=d.cruiseMps-(d.cruiseMps-1.5)*Math.max(0,Math.min(1,(turn-.05)/.20));
+  return Math.min(d.cruiseMps,bendLimit,approach(remainingM,0),approach(mirrorM-5,1.5));
 }
 
 // A level-ground longitudinal bench. Gravity is shared equally by the configured
