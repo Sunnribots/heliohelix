@@ -131,7 +131,12 @@ export class SceneTree {
     const tree=byId('componentTree'), v=config.vehicle;
     const environment=this.group(tree,'镜场环境',true).branches;
     this.node(environment,'field','注册场域');
-    this.node(environment,'route','作业通道',()=>[
+    this.node(environment,'route',config.road?.previewOnly?'规划通道':'作业通道',()=>[
+      ...(config.road?.previewOnly?[
+        ['通道依据','DT 规划线，仅供几何回放'],
+        ['路径长度',metres(routeLength(config.route))],
+        ['周边镜位',(config.service?.obstacleMirrors?.length??0)+' 面，未分配清洗任务']
+      ]:[]),
       ...(config.fieldContext?.sourcePoints?[
         ['数据来源','SOSSIM · DT V'+config.provenance.geometryRevision],
         ['通道依据',config.road.editorLink&&config.road.evidence==='operator_confirmed'?'人工编辑并复核的环道段':config.road.evidence],

@@ -138,14 +138,34 @@ test('弓杆上端按实车模型外廓检测，控制步跨过镜面前停车',
   assert.match(s.bowHit,/左/);assert.deepEqual(s.pose,old);
 });
 
-test('未知地面保留未知值，超过50米和背向镜面不可观测',()=>{
+test('缺省路面按平地推演，超过50米和背向镜面不可观测',()=>{
   const scene={...createDemo(),terrain:null}, trial=new CleaningTrial(scene,['currentMirror','ground']);
   const m=scene.mirrors[0], p=trial.pose;
   const far={...m,x:p.x+50.01,y:p.y,z:p.z+2};
   const back={...m,azimuth:m.azimuth+Math.PI};
   const s=trial.step(.1,[far,back]);
-  assert.equal(s.observedId,null);assert.equal(s.groundRoughnessM,null);
-  assert.ok(s.waiting.some(w=>w.includes('地形')));
+  assert.equal(s.observedId,null);assert.equal(s.groundRoughnessM,0);
+  assert.deepEqual(s.waiting,[]);
+});
+
+test('导入路面缺测时保留未知状态，仅在启用地面控制时检查',()=>{
+  const scene=createDemo();
+  scene.terrain={kind:'height-grid',originX:-100,originY:-100,spacingM:200,heights:[[0,0],[0,null]]};
+  const gap=new CleaningTrial(scene,['ground']).step(.1);
+  assert.equal(gap.groundRoughnessM,null);
+  assert.match(gap.waiting.join(''),/轮位.*不完整/);
+  assert.deepEqual(new CleaningTrial(scene,['navigation']).step(.1).waiting,[]);
+});
+
+test('未配置路面时同侧相邻镜仍可按净空约束持臂接续',()=>{
+  const scene=createDemo();
+  delete scene.terrain;
+  scene.mirrors=scene.mirrors.slice(0,2);
+  const trial=new CleaningTrial(scene,all.filter(id=>id!=='service'));
+  const s=advance(trial,new Engine(scene),1800);
+  assert.equal(s.completedIds.length,2);
+  assert.equal(s.transferCount,1);
+  assert.deepEqual(s.waiting,[]);
 });
 
 test('刷头转动跟踪车镜航向差，依真实平面法向放行接触',()=>{
@@ -165,6 +185,11 @@ test('受限转弯与缺少通行宽度的导入场景不会执行未经核实�
   const pose={...scene.route[0],y:-.9};
   const a=advance(new CleaningTrial(noTurn,['nextMirror'],{pose}),engine,1);
   assert.equal(a.targetId,null);assert.ok(a.waiting.some(s=>s.includes('转弯')));
+  const moving=new CleaningTrial(noTurn,['navigation','nextMirror'],{pose});
+  const searching=advance(moving,engine,1);
+  assert.deepEqual(searching.waiting,[]);
+  assert.ok(searching.unreachable.some(row=>row.reason.includes('最小转弯半径为 10000 m')));
+  assert.equal(searching.phase,'沿线寻找下一面镜');
   const imported={...scene,provenance:{kind:'sossim'},road:{}};
   const b=advance(new CleaningTrial(imported,['nextMirror']),engine,1);
   assert.equal(b.targetId,null);assert.ok(b.waiting.some(s=>s.includes('宽度')));

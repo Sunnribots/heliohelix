@@ -1,6 +1,6 @@
 import {FieldMap} from './field-map.mjs';
 import {Engine} from './engine.mjs';
-import {CleaningTrial, INTERACTIONS} from './interactions.mjs';
+import {CleaningTrial, INTERACTIONS, routeObstruction} from './interactions.mjs';
 import {DockingTrial} from './docking.mjs';
 import {DockView} from './dock-view.mjs';
 import {YardView} from './view.mjs';
@@ -15,7 +15,7 @@ const publicDemo=document.body.dataset.edition==='public';
 el('fieldEntry').hidden=!publicDemo;
 if(!publicDemo) {
   el('scene').add(new Option('德令哈第 39 环 · DT 人工标绘段','delingha-aisle'));
-  el('scene').add(new Option('德令哈中控 · V31 原始切片','delingha'));
+  el('scene').add(new Option('德令哈 V31 规划线 · 仅几何回放','delingha'));
 }
 const tree=new SceneTree();
 const cards=new ControlCards(el('controllerCards'));
@@ -112,13 +112,15 @@ function setSensors() {
   });
 }
 const picks=()=>Array.from(el('interactionOptions').querySelectorAll('input:checked'),input=>input.value);
-function configureOptions(recipe) {
+function configureOptions(recipe,scene=pendingScene) {
   if(recipe!==undefined && (!Array.isArray(recipe)||recipe.some(id=>!INTERACTIONS.some(option=>option.id===id)))) {
     throw Error('场景含有无法识别的交互模块，请核对 interactions 配置。');
   }
-  const selected=new Set(recipe??INTERACTIONS.filter(option=>option.id!=='service').map(option=>option.id));
+  const available=scene?.road?.previewOnly?
+    INTERACTIONS.filter(option=>['navigation','bow','ground'].includes(option.id)):INTERACTIONS;
+  const selected=new Set(recipe??available.filter(option=>option.id!=='service').map(option=>option.id));
   el('interactionOptions').replaceChildren();
-  for(const option of INTERACTIONS) {
+  for(const option of available) {
     const label=document.createElement('label'), input=document.createElement('input');
     input.type='checkbox';input.value=option.id;input.checked=selected.has(option.id);
     input.onchange=()=>{
@@ -138,7 +140,7 @@ function updateSetup() {
   const ids=picks();
   const missing=INTERACTIONS.filter(s=>ids.includes(s.id)).flatMap(spec=>
     (spec.requires??[]).filter(req=>!ids.includes(req)).map(req=>spec.label+'需要'+INTERACTIONS.find(s=>s.id===req).label));
-  el('setupSummary').textContent=ids.length+' / '+INTERACTIONS.length+' 项';
+  el('setupSummary').textContent=ids.length+' / '+el('interactionOptions').childElementCount+' 项';
   el('setupNote').textContent=!wasm?'正在读取仿真内核…':loading?'正在加载车辆…':preparing?'正在准备场景…':!pendingScene?'请选择可用的场景。':
     missing.length?'缺少输入的控制器将等待。'+missing.join('；'):
     ids.length?'加载后，本场景使用所选控制器。':'本场景将仅展示几何模型。';
@@ -147,7 +149,9 @@ function updateTrialPanel() {
   const s=trialState;
   el('trialRun').closest('.trial-actions').hidden=!selectedIds.length;
   el('trialRun').disabled=!config || !selectedIds.length || !!dockState || !!s?.done;
-  el('trialRun').textContent=trialTimer?'暂停推演':s && !s.done?'继续推演':'运行镜道推演';
+  const preview=config?.road?.previewOnly;
+  el('trialTitle').textContent=preview?'规划线几何回放':'镜间清洗推演';
+  el('trialRun').textContent=trialTimer?'暂停推演':s && !s.done?'继续推演':preview?'运行几何回放':'运行镜道推演';
   el('trialReset').disabled=!s;
   const phase=dockState?'维护舱对接中':s?(trialTimer||s.done?s.phase:'已暂停 · '+s.phase):
     selectedIds.length?'待命 · '+selectedIds.length+' 项控制':'几何展示';
@@ -343,7 +347,13 @@ async function activate(next,ids) {
   el('trialRate').value='1';el('dockRate').value='1';
   setSensors();
   const v=config.vehicle,driven=v.wheels.filter(w=>w.driven).length;
-  el('source').textContent=config.name+' · '+v.wheels.length+'×'+driven+' · '+config.source;
+  let source=config.source;
+  if(config.road?.previewOnly) {
+    const hit=routeObstruction(v,startPose,initialFrame.mirrors);
+    source='规划线几何回放 · '+(hit?'按当前镜面模型，起点车身净空不足':'未核验全程净空');
+    if(pendingSource==='delingha')source+=' · 清洗请选第 39 环';
+  }
+  el('source').textContent=config.name+' · '+v.wheels.length+'×'+driven+' · '+source;
   measure(initialFrame);setPreset(config.fieldContext?'wash':'vehicle');updateTrialPanel();updateDockPanel();
   el('sceneTreeToggle').focus({preventScroll:true});
   notify();
@@ -364,6 +374,14 @@ el('exitScene').onclick=()=>{
   configureOptions(previous);updateSetup();
   el('vehicleSetup').open=true;el('loadVehicle').focus();
 };
+function syncSceneUrl(source) {
+  const url=new URL(location.href);
+  // A local file cannot be restored from a link. Never leave another scene's
+  // identifier in the address bar after switching to an import.
+  if(source==='import')url.searchParams.delete('scene');
+  else if(source!=='factory'||url.searchParams.has('scene'))url.searchParams.set('scene',source);
+  if(url.href!==location.href)history.replaceState(history.state,'',url);
+}
 async function prepareScene(source,file) {
   if(config || loading) return;
   const seq=++sequence;
@@ -392,7 +410,7 @@ async function prepareScene(source,file) {
     if(seq!==sequence || config || loading) return;
     if(source==='import' && !el('scene').querySelector('option[value="import"]')) el('scene').add(new Option('导入的场景','import'));
     const restored=source==='import'?undefined:sceneRecipes.get(recipeKey(source));
-    configureOptions(restored??next.interactions??(['factory-service','delingha-aisle'].includes(source)?INTERACTIONS.map(spec=>spec.id):undefined));
+    configureOptions(restored??next.interactions??(['factory-service','delingha-aisle'].includes(source)?INTERACTIONS.map(spec=>spec.id):undefined),next);
     pendingScene=next;pendingSource=source;el('scene').value=source;
     if(source==='factory'||source==='factory-small'||source==='factory-side-change') {
       const m=next.mirrors[0],arm=next.vehicle.arm;
@@ -401,9 +419,14 @@ async function prepareScene(source,file) {
       if(source==='factory-side-change') el('mirrorFit').append(' 按行车方向，0 至 80 m 路段在右侧作业，80 m 起在左侧作业。');
     } else if(source==='factory-service') {
       el('mirrorFit').textContent='厂内补给演练 · 10 面镜。以较低水量和电量起步，到站停稳后由人工确认补给。';
+    } else if(next.road?.previewOnly) {
+      const label=source==='delingha'?'SOSSIM · DT V'+next.provenance.geometryRevision+' 规划线':next.name;
+      el('mirrorFit').textContent=label+'。周边 '+(next.service?.obstacleMirrors?.length??0)+' 面镜仅用于感知与避障。回放不代表实车可通行。';
+      if(source==='delingha')el('mirrorFit').append('清洗请选择「德令哈第 39 环」。');
     } else if(source==='delingha-aisle') {
       el('mirrorFit').textContent=next.name+' · '+next.mirrors.length+' 面作业镜 · '+next.source;
     } else el('mirrorFit').textContent=next.name+' · '+next.source+(next.vehicle.arm?' · 有效刷长 '+next.vehicle.arm.brushLength.toFixed(2)+' m':'');
+    syncSceneUrl(source);
     notify();
   } catch(error) {
     if(seq===sequence){el('scene').value=pendingSource;notify(error.message);}

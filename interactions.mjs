@@ -50,7 +50,7 @@ function face(m) {
   return {u:{x:-s,y:c,z:0}, v:{x:-c*h,y:-s*h,z:t}, n:{x:c*t,y:s*t,z:h}, front:{x:c,y:s,z:0}};
 }
 
-function routeObstruction(vehicle,pose,mirrors) {
+export function routeObstruction(vehicle,pose,mirrors) {
   const u={x:Math.cos(pose.yaw),y:Math.sin(pose.yaw)},v={x:-u.y,y:u.x};
   const w=vehicle.length/2+.16,h=vehicle.transportWidth/2+.16;
   const project=(a,b)=>a.x*b.x+a.y*b.y;
@@ -202,7 +202,7 @@ function transferClearance(vehicle,pose,mode,extension,aim,mirrors,scene,checkGr
   for(const [a,b,r] of parts) {
     if(checkGround) {
       for(const t of [0,.5,1]) {
-        const z=groundHeight(scene,a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t);
+        const z=scene.terrain?groundHeight(scene,a.x+(b.x-a.x)*t,a.y+(b.y-a.y)*t):pose.z;
         if(!Number.isFinite(z))return -Infinity;
         clearance=Math.min(clearance,a.z+(b.z-a.z)*t-z-r);
       }
@@ -222,7 +222,7 @@ function transferClearance(vehicle,pose,mode,extension,aim,mirrors,scene,checkGr
     const corners=counterweightCorners(box).map(p=>localToWorld(p,pose,frame));
     if(checkGround) {
       for(const p of [...corners,localToWorld(box.center,pose,frame)]) {
-        const z=groundHeight(scene,p.x,p.y);
+        const z=scene.terrain?groundHeight(scene,p.x,p.y):pose.z;
         if(!Number.isFinite(z))return -Infinity;
         clearance=Math.min(clearance,p.z-z);
       }
@@ -355,7 +355,8 @@ export class CleaningTrial {
     // h'' is linear so its maximum absolute value occurs at an endpoint.
     const first=6*change/(p.runway*p.runway)-4*p.initialSlope/p.runway;
     const last=-6*change/(p.runway*p.runway)+2*p.initialSlope/p.runway;
-    if(Math.max(Math.abs(first),Math.abs(last))>1/radius)return '靠镜路径超出转弯半径';
+    if(Math.max(Math.abs(first),Math.abs(last))>1/radius)
+      return '靠镜弯道过急，车辆最小转弯半径为 '+radius+' m';
     const background=this.active.filter(other=>!this.workMirrorIds.has(other.id));
     if(background.length) {
       const samples=Math.max(1,Math.ceil((p.exit-p.start)/.28));
@@ -444,7 +445,9 @@ export class CleaningTrial {
       this.target=m.id;this.plan=plan;best=distance;
     }
     if(this.plan)this.lost=0;
-    else if(reason)this.waiting.push(reason);
+    // A rejected candidate does not stop a moving search. Keep it in
+    // approachRejections for the end-of-pass report, not the live stop banner.
+    else if(reason && !this.enabled.has('navigation'))this.waiting.push(reason);
   }
 
   transferPose(t,m,plan,s) {
@@ -760,7 +763,7 @@ export class CleaningTrial {
     if(on.has('ground')) {
       this.pose=terrainPose(scene,this.pose);
       this.roughness=this.pose.roughnessM;
-      if(this.roughness==null)this.waiting.push('场景未提供地形高程');
+      if(this.roughness==null)this.waiting.push('当前轮位的地面数据不完整，换镜时将收臂');
     }
     const frame=on.has('bow') || on.has('telescope') ? vehicleFrame(this.pose) : null;
     this.active=this.needsNearbyMirrors?near.filter(m=>(m.x-this.pose.x)**2+(m.y-this.pose.y)**2<=2500):[];
@@ -936,7 +939,10 @@ export class CleaningTrial {
       this.pose={...this.pose,x:nextPose.x,y:nextPose.y,yaw:nextPose.yaw};
       this.meters=this.station();
       this.pose.z=routePose(scene.route,this.meters).z;
-      if(on.has('ground'))this.pose=terrainPose(scene,this.pose);
+      if(on.has('ground')){
+        this.pose=terrainPose(scene,this.pose);
+        this.roughness=this.pose.roughnessM;
+      }
     }
   }
 
@@ -967,6 +973,6 @@ export class CleaningTrial {
       armControl:this.armControl?{...this.armControl}:null,phase:this.phase,targetId:this.target,observedId:this.current,
       unreachable,missed,completedIds:[...this.completed],coverage:this.completed.has(focus)?1:this.surfaces.get(focus)?.fraction??0,cleanedAreaM2:area,
       gapM:this.gap,parallelErrorRad:this.angle,groundRoughnessM:this.roughness,bowHit:this.bowHit,
-      counts:{...this.counts},waiting:[...this.waiting],done:this.done,swaths};
+      counts:{...this.counts},waiting:this.done?[]:[...this.waiting],done:this.done,swaths};
   }
 }

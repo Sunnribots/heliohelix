@@ -43,7 +43,9 @@ export function groundHeight(scene,x,y) {
 // RMS residual measures local unevenness independently of a uniform grade.
 export function terrainPose(scene,pose) {
   const unknown=()=>({...pose,pitch:0,roll:0,roughnessM:null});
-  if (!scene.terrain) return unknown();
+  // A route without a surface model is locally level at its own z. A gap
+  // in an explicitly supplied grid, however, must remain unknown.
+  if (!scene.terrain) return {...pose,pitch:0,roll:0,roughnessM:0};
   const c=Math.cos(pose.yaw),s=Math.sin(pose.yaw), contacts=scene.vehicle.wheels.map(({x,y})=>
     ({x,y,z:groundHeight(scene,pose.x+c*x-s*y,pose.y+s*x+c*y)}));
   if(contacts.some(p=>!Number.isFinite(p.z))) return unknown();
@@ -488,7 +490,16 @@ export function importScene(doc, options = {}) {
   const fieldRows = geometry.mirrors.filter(m => m && (!field || m.site_id === field));
   const placed = fieldRows.filter(validPoint);
   let mirrors = checkedMirrors(placed, config.mirrorDefaults, config.mirrorOverrides ?? {}, origin);
-  const supply=serviceOptions(config.service,route,mirrors);
+  const slice = snapshot.scene_slice;
+  // This legacy export contains the whole 50 m neighbourhood of a planning
+  // line. Keep every mirror in the spatial index, with no implicit wash jobs.
+  const preview=slice?.kind==='50m-swept-corridor' && road.evidence==='planned_semicircle' && !pose;
+  let service=config.service;
+  if(preview) {
+    service={stations:[],...service,obstacleMirrors:[...mirrors,...(service?.obstacleMirrors??[])]};
+    mirrors=[];
+  }
+  const supply=serviceOptions(service,route,mirrors);
   if(pose) {
     if(!active||!Number.isFinite(pose.tilt)||pose.tilt<=0||pose.tilt>Math.PI/2)throw Error('清洗姿态需提供作业环道与有效倾角');
     const aligned=alignFieldMirrors(mirrors,supply.service?.obstacleMirrors??[],fieldContext,active,pose.tilt,config.mirrorOverrides);
@@ -496,7 +507,6 @@ export function importScene(doc, options = {}) {
     if(supply.service?.obstacleMirrors)supply.service.obstacleMirrors=aligned.obstacles;
   }
   const version = snapshot.baseline_id ?? snapshot.version?.version_id ?? snapshot.layout?.id ?? snapshot.geometry_revision ?? null;
-  const slice = snapshot.scene_slice;
   const section = slice?.mirrorSide && {id:'selected-field-aisle',fromM:0,mirrorSide:slice.mirrorSide};
   if (section) validateWorkSections([section],route);
   return {schema: 'heliohelix.scene.v1', name: String(snapshot.project?.name || 'SOSSIM 镜场'),
@@ -507,7 +517,7 @@ export function importScene(doc, options = {}) {
     vehicle, docking:dockingFor(vehicle,config.docking), sensors, route, mirrors,...supply,...(fieldContext?{fieldContext}:{}),
     road: {id: road.id, key: road.key, width: road.width_m, oneWay: road.one_way === true, role: road.role,
       siteId: field, editorLink:road.editor_link===true, ...(road.ring_id!=null?{ringId:String(road.ring_id)}:{}), surface: road.surface, evidence: road.evidence ?? null, from: road.from, to: road.to,
-      ...(section?{workSections:[section]}:{})},
+      ...(preview?{previewOnly:true}:{}),...(section?{workSections:[section]}:{})},
     provenance: {kind: 'sossim', baselineId: snapshot.baseline_id ?? null, snapshotId: snapshot.snapshot_id ?? null, slice: snapshot.scene_slice ?? null, geometryRevision: snapshot.geometry_revision ?? null,
       projectId: snapshot.project?.id ?? null, version, siteId: field, anchor: snapshot.anchor ?? null, origin,
       unpositioned: fieldRows.length - placed.length, positioned: placed.length, defaults: '未提供的三维参数采用双弓演示模板'}};

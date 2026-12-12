@@ -166,8 +166,20 @@ test('dirt template samples the wheel footprint independently of the previous po
   assert.ok(terrain.roughnessM>0);
   assert.ok(Math.abs(terrain.pitch)+Math.abs(terrain.roll)>.0001);
   assert.equal(groundHeight(importScene(snapshot()),1,2),0);
-  assert.equal(terrainPose(importScene(snapshot()),{...pose,z:7}).z,7);
-  assert.equal(terrainPose(importScene(snapshot()),pose).roughnessM,null);
+  const flat=terrainPose(importScene(snapshot()),{...pose,z:7,pitch:1,roll:.2});
+  assert.deepEqual(flat,{...pose,z:7,pitch:0,roll:0,roughnessM:0});
+});
+
+test('50 m planning-line preview keeps nearby geometry out of the wash queue',()=>{
+  const doc=snapshot();
+  doc.scene_slice={kind:'50m-swept-corridor'};
+  assert.equal(importScene(doc).mirrors.length,1);
+  doc.geometry.roads.at(-1).evidence='planned_semicircle';
+  const scene=importScene(doc);
+  assert.equal(scene.road.previewOnly,true);
+  assert.deepEqual(scene.mirrors,[]);
+  assert.deepEqual(scene.service.obstacleMirrors.map(({id,x,y})=>[id,x,y]),[['M1',5,10]]);
+  assert.equal(scene.provenance.positioned,1);
 });
 
 test('survey height grid interpolates local metres and keeps gaps and exterior samples unknown',()=>{

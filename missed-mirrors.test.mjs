@@ -16,6 +16,7 @@ test('route-end misses preserve only evidence observed for the specific mirror',
   assert.match(before.unreachable[0].reason,/长边.*夹角/);assert.match(before.unreachable[1].reason,/通行外宽/);
   for(let i=0;i<800&&!trial.done;i++)trial.step(.1,[]);
   const last=trial.snapshot();assert.equal(last.phase,'已到路段终点');
+  assert.deepEqual(last.waiting,[]);
   assert.deepEqual(last.missed.map(row=>row.id),['skew','narrow','unseen']);
   assert.equal(last.missed[0].reason,before.unreachable[0].reason);
   assert.equal(last.missed[1].reason,before.unreachable[1].reason);

@@ -160,6 +160,8 @@ async function selectModel(page,value) {
   await page.select('#scene',value);
   await page.waitForFunction(selected=>document.querySelector('#scene').value===selected &&
     !document.querySelector('#loadVehicle').disabled,{},value);
+  // The bare entry point is the default factory scene.
+  assert.equal(new URL(page.url()).searchParams.get('scene')??'factory',value);
 }
 
 async function openNode(page,id) {
@@ -395,7 +397,13 @@ async function exerciseConsole(page,temp,responses) {
       mirrors:[{id:'m-one',x:20,y:9,road:'r'},{id:'m-far',x:112,y:12,road:'r'}]}}));
   await (await page.$('#file')).uploadFile(fixture);
   await page.waitForFunction(()=>document.querySelector('#scene').value==='import');
+  assert.equal(new URL(page.url()).searchParams.has('scene'),false);
   await load(page,['ground']);
+  assert.equal(await page.$eval('[data-metric="surface"]',el=>el.textContent),'默认平地');
+  await page.click('#trialRun');
+  await page.waitForFunction(()=>document.querySelector('[data-metric="roughness"]').textContent==='0 mm');
+  assert.equal(await visible(page,'#trialWaiting'),false);
+  await page.click('#trialRun');
   assert.equal((await metrics(page)).loaded,1);
   await openNode(page,'actor:crew-01');
   assert.equal(await page.$eval('#inspectorTitle',el=>el.textContent),'镜场作业员');
@@ -412,16 +420,37 @@ async function exerciseConsole(page,temp,responses) {
   assert.equal(await visible(page,'#workbench'),false);
 
   if(process.env.STAGE_DIR && !publicDemo) {
+    const linked=new URL(base.href);
+    linked.search='?scene=delingha-aisle&embed=1';
+    linked.hash='view';
+    await page.goto(linked.href,{waitUntil:'domcontentloaded'});
+    await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled);
+    assert.equal(await page.$eval('#scene',el=>el.value),'delingha-aisle');
     await selectModel(page,'delingha');
+    assert.equal(new URL(page.url()).searchParams.get('embed'),'1');
+    assert.equal(new URL(page.url()).hash,'#view');
     await page.waitForFunction(()=>/SOSSIM|中控/.test(document.querySelector('#mirrorFit').textContent));
     const configured=await page.$$eval('#interactionOptions input:checked',rows=>rows.map(el=>el.value));
+    assert.deepEqual(configured,['navigation','bow','ground']);
+    assert.match(await page.$eval('#mirrorFit',el=>el.textContent),/周边 82 面镜.*第 39 环/);
     await load(page,configured);
     assert.equal(responses.get(base.pathname+'delingha.json'),200);
+    assert.equal(await page.$eval('#trialTitle',el=>el.textContent),'规划线几何回放');
+    assert.match(await page.$eval('#source',el=>el.textContent),/起点车身净空不足/);
+    await page.select('#trialRate','10');
+    await page.click('#trialRun');
+    await page.waitForFunction(()=>document.querySelector('#trialPhase').textContent==='已到路段终点',{timeout:90000});
+    assert.equal(await page.$eval('[data-metric="meters"]',el=>el.textContent),'79.8 m');
+    assert.equal(await page.$eval('[data-metric="surface"]',el=>el.textContent),'默认平地');
+    for(const id of ['#trialWaiting','#trialCompleted','#missedMirrors'])assert.equal(await visible(page,id),false);
     await unload(page);
     await selectModel(page,'delingha-aisle');
     await page.waitForFunction(()=>document.querySelector('#mirrorFit').textContent.includes('面作业镜'));
     await load(page,[...modules,'service']);
     assert.equal(responses.get(base.pathname+'delingha-aisle.json'),200);
+    assert.equal(await page.$eval('#trialTitle',el=>el.textContent),'镜间清洗推演');
+    assert.equal(await page.$eval('#trialCompleted',el=>el.textContent),'0 / 12 面');
+    assert.equal(await page.$eval('[data-metric="surface"]',el=>el.textContent),'默认平地');
     assert.equal(await page.$eval('#washView',e=>e.getAttribute('aria-pressed')),'true');
     if(!await visible(page,'#fieldMapCanvas'))await page.click('#fieldMapToggle');
     await page.select('#fieldMapRange','0');

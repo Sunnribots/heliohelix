@@ -38,6 +38,7 @@ const definitions = {
     ['observed','观测镜号',({state})=>state?.observedId??'—']
   ],
   ground: [
+    ['surface','路面模型',({config})=>!config.terrain?'默认平地':config.terrain.kind==='height-grid'?'导入网格':'模拟砂土'],
     ['roughness','地面起伏',({state})=>mm(state?.groundRoughnessM)],
     ['pitch','车身俯仰',({state})=>degrees(state?.pose.pitch)],
     ['roll','车身侧倾',({state})=>degrees(state?.pose.roll)]
