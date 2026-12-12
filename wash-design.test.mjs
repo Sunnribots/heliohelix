@@ -37,6 +37,8 @@ for(const period of ['day','night'])test('第 59 环连续换镜 · '+period,{sk
   assert.equal(r.completed,18);
   assert.equal(r.transfers,17);
   assert.ok(r.remainingM>0);
+  assert.ok(r.meanStandoffM>3.7 && r.meanStandoffM<4.35 && r.meanWashExtensionM<.73);
+  assert.ok(r.minTransferGapM>=scene.vehicle.arm.servo.transferClearanceM);
   assert.ok(r.peakSlideSpeed<=scene.vehicle.arm.servo.maxSlideSpeedMps);
   assert.ok(r.peakForceN<=220 && r.peakForceN>0);
   assert.ok(r.peakAcceleration<=scene.vehicle.arm.servo.maxSlideForceN/scene.vehicle.arm.servo.slideMassKg+.001);

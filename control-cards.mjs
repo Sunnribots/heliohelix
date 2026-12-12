@@ -79,6 +79,9 @@ const definitions = {
   ],
   nextMirror: [
     ['target','目标镜面',({state})=>state?.targetId??'—'],
+    ['approachPct','车身近靠比例',({config})=>config.models.nextMirror.approachPct+'%'],
+    ['entryStandoff','入刷目标横距',({state})=>metres(state?.entryStandoffM,3)],
+    ['measuredStandoff','车心横距反馈',({state})=>metres(state?.measuredStandoffM,3)],
     ['estimated','控制器判完',({state})=>(state?.estimatedIds?.length??0)+' 面'],
     ['completed','实刷完整覆盖',({state})=>(state?.completedIds.length??0)+' 面']
   ],

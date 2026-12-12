@@ -1,5 +1,6 @@
 """Static assets shared by the field workspace and the public model demo."""
 MODEL_ASSETS = (
+    'helio-wordmark.svg', 'helio-mark.svg',
     'studio.css', 'field-map.css', 'field-map.mjs', 'ring-geometry.mjs', 'app.mjs', 'scene.mjs', 'view.mjs', 'engine.mjs', 'interactions.mjs',
     'signal-chart.css', 'signal-chart.mjs', 'signal-sampler.mjs', 'signal-history.mjs',
     'mission.mjs', 'feedback.mjs', 'feedback-panel.mjs', 'feedback-panel.css',

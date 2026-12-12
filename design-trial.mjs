@@ -12,6 +12,9 @@ export function measureDesign(source,design,period) {
   const trial=new CleaningTrial(scene,INTERACTIONS.map(s=>s.id).filter(id=>multi || id!=='service'),{observer:engine.observer});
   const order=scene.mirrors.map(m=>m.id);
   const seconds={},arm=scene.vehicle.arm;
+  // Evaluation only. Physical standoff never feeds the planner.
+  const truth=new Map(scene.mirrors.map(m=>[m.id,m]));
+  let washSamples=0,standoffSum=0,slideSum=0;
   let s=trial.snapshot(),reverse=0,bow=false,motionFault=false,peakM=0,forceN=0,peakSpeed=0,held=0;
   let peakSlideSpeed=0,peakAcceleration=0,slideM=0,travelM=0,minTransferGap=Infinity;
   for(let n=0;n<(multi?40000:9000)&&!s.done;n++){
@@ -31,6 +34,12 @@ export function measureDesign(source,design,period) {
     peakM=Math.max(peakM,s.armExtensionM);
     peakSlideSpeed=Math.max(peakSlideSpeed,Math.abs(s.armExtensionVelocityMps));
     peakAcceleration=Math.max(peakAcceleration,Math.abs(s.armExtensionVelocityMps-prev.armExtensionVelocityMps)*10);
+    if(s.phase==='沿镜面清洗' && truth.has(s.targetId)) {
+      const panel=truth.get(s.targetId);
+      standoffSum+=(s.pose.x-panel.x)*Math.cos(panel.azimuth)+(s.pose.y-panel.y)*Math.sin(panel.azimuth);
+      slideSum+=s.armExtensionM;
+      washSamples++;
+    }
     seconds[s.phase]=(seconds[s.phase]??0)+1;
     // Stop a stalled candidate, never count a timed-out pass as complete.
     held=prev.phase===s.phase && prev.meters===s.meters?held+1:0;
@@ -44,6 +53,8 @@ export function measureDesign(source,design,period) {
   return {design,period,multi,eligible,done:s.done,completed:s.completedIds.length,assigned:order.length,
     missed:s.missed.map(row=>1+order.indexOf(row.id)),phase:s.phase,
     stops:s.service?.completedStops??0,widthM:scene.vehicle.transportWidth,laneM:scene.road.width,pinM:arm.pinLength,strokeM:arm.strokeM,
+    meanStandoffM:washSamples?round(standoffSum/washSamples):null,
+    meanWashExtensionM:washSamples?round(slideSum/washSamples):null,
     peakM:round(peakM),remainingM:round(arm.strokeM-peakM),peakSpeed:round(peakSpeed),
     peakSlideSpeed:round(peakSlideSpeed),peakAcceleration:round(peakAcceleration),peakForceN:round(forceN),
     reverse,bow,motionFault,transfers:s.transferCount,minTransferGapM:Number.isFinite(minTransferGap)?round(minTransferGap):null,

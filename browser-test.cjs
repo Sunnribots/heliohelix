@@ -120,7 +120,14 @@ async function exerciseSingle(page) {
     });
     console.log(JSON.stringify(stage));
     assert.equal(stage.completed,i);
-    if(i<18)assert.match(stage.phase,/已到擦镜位/);
+    if(i<18){
+      assert.match(stage.phase,/已到擦镜位/);
+      const metric=key=>page.$eval('#controller-nextMirror [data-metric="'+key+'"]',el=>el.textContent);
+      assert.equal(await metric('approachPct'),'100%');
+      const actual=parseFloat(await metric('measuredStandoff')),target=parseFloat(await metric('entryStandoff'));
+      assert.ok(actual>0 && Math.abs(actual-target)<.05,'靠镜入刷位反馈与规划偏差过大');
+      if(designOnly && i===17)assert.ok(actual<4);
+    }
     if(i===17 || i===18){
       const label='.mirror-labels [data-last="true"][data-state="'+(i===17?'active':'done')+'"]';
       await page.waitForSelector(label,{visible:true,timeout:5000});
@@ -171,6 +178,7 @@ async function main() {
     if(!lightOnly)start.searchParams.set('task','continuous');
     const response=await page.goto(start.href,{waitUntil:'domcontentloaded'});
     assert.equal(response.status(),200);
+    await checkBrand(page);
     const result=singleOnly?await exerciseSingle(page):lightOnly?await exerciseLight(page,responses):entryOnly?await exerciseEntry(page):cornerOnly?await exerciseCorners(page,temp):viewportOnly?await exerciseViewport(page,responses):
       echoOnly?await exerciseEcho(page,responses):await exerciseConsole(page,temp,responses);
     assert.deepEqual(faults,[]);
@@ -188,6 +196,31 @@ const toolSelector='#controllerTools button[data-controller]';
 const tool=id=>toolSelector+'[data-controller="'+id+'"]';
 const card=id=>cardSelector+'[data-module="'+id+'"]';
 const visible=(page,selector)=>page.evaluate(sel=>Boolean(document.querySelector(sel)?.getClientRects().length),selector);
+async function checkBrand(page) {
+  const result=await page.evaluate(async()=>{
+    const full=document.querySelector('.mast .wordmark'),mark=document.querySelector('.stagebar .mark');
+    const icon=document.querySelector('link[rel="icon"]');
+    const visible=img=>img.getClientRects().length>0;
+    const cutout=async img=>{
+      await img.decode();
+      const canvas=document.createElement('canvas');
+      canvas.width=128;canvas.height=80;
+      const ctx=canvas.getContext('2d');
+      ctx.drawImage(img,0,0,128,80);
+      const rgba=ctx.getImageData(0,0,128,80).data;
+      let clear=0,orange=0,blue=0;
+      for(let i=0;i<rgba.length;i+=4){
+        if(!rgba[i+3])clear++;
+        else if(rgba[i+3]>220 && rgba[i]-rgba[i+2]>100)orange++;
+        else if(rgba[i+3]>220 && rgba[i+2]-rgba[i]>40)blue++;
+      }
+      return clear>500 && orange>500 && blue>500;
+    };
+    return {setup:visible(full)&&!visible(mark),icon:icon.href===mark.src && mark.src!==full.src,
+      full:await cutout(full),mark:await cutout(mark)};
+  });
+  assert.deepEqual(result,{setup:true,icon:true,full:true,mark:true},'Expected transparent two-colour logos and the abbreviated favicon');
+}
 const cardIds=page=>page.$$eval(cardSelector,nodes=>nodes.map(node=>node.dataset.module));
 const sensorDefaults={navigation:'multipath',nextMirror:'lidar',currentMirror:'gated',armParallel:'offset',brushParallel:'offset'};
 async function checkSensorDefaults(page,root='#interactionOptions') {
@@ -229,6 +262,8 @@ async function load(page,ids) {
   await page.waitForSelector('#canvas canvas',{visible:true});
   await page.waitForFunction(()=>!document.querySelector('#workbench').hidden &&
     !document.querySelector('#setupControls').getClientRects().length);
+  assert.ok(await visible(page,'.stagebar .mark'));
+  assert.ok(!await visible(page,'.mast .wordmark'));
   assert.deepEqual((await cardIds(page)).sort(),[...ids].sort(),'Active cards must exactly match the committed configuration');
   const tools=await page.$$eval(toolSelector,nodes=>nodes.map(node=>node.dataset.controller));
   assert.deepEqual(tools.sort(),[...ids].sort(),'Toolbar must exactly match enabled controllers');
@@ -715,6 +750,17 @@ async function exerciseLight(page,responses) {
     assert.equal(responses.get(base.pathname+'delingha-multi.json'),publicDemo?undefined:200);
     assert.deepEqual(await page.$eval('#period',el=>[el.value,el.disabled]),[period,false]);
     let models=await checkSensorDefaults(page);
+    if(!night){
+      await page.click('#interactionOptions button[data-model-for="nextMirror"]');
+      const ratio='#modelDialog [data-parameter="approachPct"]';
+      await page.waitForSelector(ratio,{visible:true});
+      assert.equal(await page.$eval(ratio,el=>el.valueAsNumber),100);
+      await page.$eval(ratio,el=>{el.value='50';el.dispatchEvent(new Event('input'));});
+      await page.select('#modelChoice','mmwave');
+      assert.equal(await page.$eval(ratio,el=>el.valueAsNumber),50);
+      await page.click('#modelCancel');
+      await page.waitForSelector('#modelDialog',{hidden:true});
+    }
     if(night) {
       assert.equal(models.bow,'margin','Migration discarded a non-default sensor setting');
       assert.deepEqual(await page.evaluate(source=>{
@@ -762,6 +808,7 @@ async function exerciseLight(page,responses) {
     });
     assert.match(state.phase,/已到擦镜位/,JSON.stringify(state));
     assert.equal(state.completed,0);
+    assert.equal(await page.$eval('[data-metric="approachPct"]',el=>el.textContent),'100%');
     assert.ok(state.lockM>0 && state.mirror!=='—' && state.mirror===state.echo,JSON.stringify(state));
     assert.match(state.peakError,/\d/);
     const {meanLuma}=await inspectCanvas(page);

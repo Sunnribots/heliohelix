@@ -395,7 +395,7 @@ export class CleaningTrial {
     this.armMotionPhase='收纳';this.standoffReached=false;
     this.feedExtension=null; this.previousId=null; this.lost=0; this.lastSurface=null;
     this.transfer=null;this.transferCount=0;
-    this.measuredGapM=null;this.workReading=null;
+    this.measuredGapM=null;this.workReading=null;this.measuredStandoffM=null;
     this.observed=[];this.obstacles=[];this.memory=new Map();
     this.finished=new Set();this.estimatedSurfaces=new Map();this.estimatedArea=0;
     this.instruments=new VehicleSensors(this.feedback,this.replay);
@@ -421,7 +421,7 @@ export class CleaningTrial {
 
   readInstruments(local,mask) {
     const on=this.enabled;
-    this.forceN=null;this.camera=null;
+    this.forceN=null;this.camera=null;this.measuredStandoffM=null;
     if(on.has('ground'))this.pose=terrainPose(this.scene,this.pose);
     this.active=local.filter(m=>(m.x-this.pose.x)**2+(m.y-this.pose.y)**2<=2500);
     const valid=!this.useRtk || this.sampleNavigation(this.active);
@@ -513,7 +513,9 @@ export class CleaningTrial {
         if(hit)return '靠镜通道与背景镜 '+hit.id+' 净空不足';
       }
     }
-    if(this.scene.provenance?.kind==='template')return null;
+    // The open yard can admit off-strip manoeuvres. Never use that
+    // exception to justify an extra move towards a panel.
+    if(this.scene.provenance?.kind==='template' && !p.preferLane)return null;
     const corridor=this.scene.road?.width;
     if(!Number.isFinite(corridor))return '缺少已测作业通道宽度';
     // Use only the selected mapped corridor on field imports. The open yard
@@ -544,12 +546,13 @@ export class CleaningTrial {
     const r=radius(m);
     if(r-p.maxOffset<10*m.width)return;
     const roadRadius=radius(routePose(this.scene.route,m.stationM));
-    // Centre the available stroke on the farthest measured panel, with a
-    // separate overhang reserve inside the mapped lane.
+    // A tower-facing panel is outside the truck's ring. Prefer the near
+    // edge of the lane, leaving space for chassis overhang and curvature.
     const laneMargin=Math.max(0,(this.scene.road.width-this.scene.vehicle.transportWidth)/2-.06);
     const neighbours=this.observed.filter(other=>this.workMirrorIds.has(other.id) && this.inWorkSection(other,section));
     const outer=Math.max(r,...neighbours.map(radius));
-    const nominal=clamp(outer-(p.maxOffset+p.minOffset)/2,roadRadius-laneMargin,roadRadius+laneMargin);
+    const base=clamp(outer-(p.maxOffset+p.minOffset)/2,roadRadius-laneMargin,roadRadius+laneMargin);
+    const nominal=base+(roadRadius+laneMargin-base)*this.models.nextMirror.approachPct/100;
     // Estimate a shared radial band from assigned faces in the active 50 m.
     // Reserve 2 cm near full stroke and 15 cm near the retracted position.
     // Ease the bound for distant faces by up to 4 mm/m, rounding the peak
@@ -644,6 +647,23 @@ export class CleaningTrial {
       const standard=p.normalReach>p.minOffset && this.ringApproach(m,{...p,maxOffset:p.normalReach},section);
       const plan=standard || this.ringApproach(m,p,section);
       if(plan)return {plan};
+    }
+    // Approach the observed plane with the chassis before spending
+    // telescopic travel. Preserve withdrawal room at the folded tool.
+    if(this.scene.vehicle.arm && p.desired>p.minOffset) {
+      const near=p.minOffset+Math.min(.20,(p.maxOffset-p.minOffset)*.30);
+      // Determine the feasible reference independently of the preference.
+      // Changing the percentage must not move the feasibility grid.
+      const fraction=this.models.nextMirror.approachPct/100;
+      for(let step=8;fraction>0 && near<p.desired && step>0;step--) {
+        const move=(p.desired-near)*step/8;
+        const plan={...p,preferLane:true,desired:p.desired-move};
+        if(this.canApproach(m,plan))continue;
+        if(fraction===1)return {plan};
+        // In-between paths can hit an obstacle even if the endpoints fit.
+        plan.desired=p.desired-move*fraction;
+        if(!this.canApproach(m,plan))return {plan};
+      }
     }
     const reason=this.canApproach(m,p);
     if(!reason)return {plan:p};
@@ -900,6 +920,7 @@ export class CleaningTrial {
     t.stop=this.transferStop(t,observed,plan);
     if(t.stop===null)return false;
     this.transfer=t;this.target=next.id;this.plan=plan;this.lost=0;
+    this.measuredStandoffM=dot(sub(this.estimate,observed),face(observed).front);
     if(this.approachRejections.delete(next.id))this.rejectionRows=null;
     this.armControl={...t.aim};this.armTargetExtensionM=0;
     this.standoffReached=false;this.feedExtension=null;this.contactReady=false;this.contactHeldS=0;
@@ -1277,6 +1298,7 @@ export class CleaningTrial {
     this.workReading=seen??null;
     this.current=seen?.id??null;
     const tracked=this.plan?.stage==='wash'?seen:latest??seen;
+    if(tracked && this.plan)this.measuredStandoffM=dot(sub(nav,tracked),face(tracked).front);
     // Two independently identified corners are normally required to solve
     // pose. A fresh matching return can bridge a brief field-of-view seam
     // during an already locked, stowed approach. Never authorize work with it.
@@ -1539,6 +1561,8 @@ export class CleaningTrial {
         holdExtensionM:this.transfer.holdExtensionM,minClearanceM:this.transfer.minClearanceM,clearanceM:this.transfer.clearanceM,
         heldBoomPitchRad:this.transfer.heldBoomPitchRad,heldBoomYawRad:this.transfer.heldBoomYawRad}:null,
       transferCount:this.transferCount,
+      entryStandoffM:this.plan && this.plan.stage!=='retract'?this.plan.desired:null,
+      measuredStandoffM:this.plan?this.measuredStandoffM:null,
       cornerEcho:this.cornerEcho,cornerLock:this.cornerLock,armControl:this.armControl?{...this.armControl}:null,phase:this.phase,targetId:this.target,observedId:this.current,
       unreachable,missed,completedIds:[...this.completed],coverage:this.completed.has(focus)?1:this.surfaces.get(focus)?.fraction??0,cleanedAreaM2:area,
       lighting:this.lighting,measuredGapM:this.measuredGapM,workSensorId:this.workReading?.sensorId??null,

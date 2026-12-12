@@ -42,10 +42,13 @@ export class ModelDialog {
     this.choice.onchange=()=>{
       if(this.readOnly)return;
       this.drafts.set(this.current.id,this.values());
-      // Keep the same glass condition when comparing the two corner sensors.
-      const draft=this.drafts.get(this.choice.value);
-      const glass=this.inputs.get('mirrorCleanPct');
-      this.showChoice(this.choice.value,glass?.validity.valid?{...draft,mirrorCleanPct:glass.value}:draft);
+      // Keep the same conditions when comparing different receivers.
+      const draft={...this.drafts.get(this.choice.value)};
+      for(const key of ['mirrorCleanPct','approachPct']) {
+        const input=this.inputs.get(key);
+        if(input?.validity.valid)draft[key]=input.value;
+      }
+      this.showChoice(this.choice.value,draft);
     };
     el('modelDefaults').onclick=()=>{
       if(!this.readOnly)this.showChoice(this.choice.value);

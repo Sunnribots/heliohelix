@@ -4,7 +4,10 @@ const field=(key,label,unit,min,max,step,value,hint)=>({key,label,unit,min,max,s
 const choice=(id,label,description,fields=[])=>({id,label,description,fields});
 const model=(sensor,domain,feedback,...options)=>({sensor,domain,feedback,options});
 const mirrorCondition=()=>field('mirrorCleanPct','镜面洁净度','%',0,100,.1,100,'仅记录工况，角标污染单独设定');
+const approach=()=>field('approachPct','车身近靠比例','%',0,100,1,100,
+  '0 沿用原工位，100 优先靠近镜面。仍受车身扫掠、转弯和退刷空间限制');
 const cornerFields=()=>[
+  approach(),
   field('minCorners','确认所需角点','个',1,4,1,2,'同一角的多条回波只计一次'),
   field('rangeBiasMm','测距零偏','mm',-100,100,1,0,'正值表示测得距离偏远')
 ];
@@ -23,10 +26,10 @@ export const MODEL_SPECS=Object.freeze({
       field('minSat','正常行驶最少可用星','颗',4,19,1,6,'低于此数时降速，无解时停车'),
       field('slowPct','降速后速度比例','%',5,95,1,50)
     ])),
-  nextMirror:model('前向与侧向探测器','在车身周围 50 m 内，按启用传感器的视锥和镜面体素筛选目标。','按同段目标规划靠镜轨迹。角点模式用回波测距和已知安装偏移估算镜心与横距。',
-    choice('instant','单帧识别','一帧有效观测即可参与选镜。'),
+  nextMirror:model('前向与侧向探测器','在车身周围 50 m 内，按启用传感器的视锥和镜面体素筛选目标。','优先用车身消化横距，余量交给小臂。车镜横距沿镜面水平法向，从车体中心量到镜心所在平面。',
+    choice('instant','单帧识别','一帧有效观测即可参与选镜。',[approach()]),
     choice('confirmed','连续回波确认','只将连续可见且在指定距离内的目标交给选镜控制器。',[
-      field('frames','连续确认帧数','帧',2,20,1,3),field('rangeM','车心到镜心上限','m',3,50,.1,16)
+      approach(),field('frames','连续确认帧数','帧',2,20,1,3),field('rangeM','车心到镜心上限','m',3,50,.1,16)
     ]),
     choice('lidar','激光雷达','在正面、背面和左右侧边的四角贴漫反射胶带。侧贴法线垂直于镜面法线。按投影面积与角采样间隔估算可见回波，尺寸设为 0 可停用对应贴片。',[
       mirrorCondition(),

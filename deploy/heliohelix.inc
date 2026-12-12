@@ -43,7 +43,7 @@ location ^~ /heliohelix/ {
     index index.html;
     types {
         text/html html; text/css css; text/javascript js mjs;
-        application/wasm wasm; font/woff2 woff2; text/plain txt;
+        application/wasm wasm; font/woff2 woff2; text/plain txt; image/svg+xml svg;
     }
     add_header X-HelioHelix-Version "@REVISION@" always;
     add_header Cache-Control "private, no-store" always;

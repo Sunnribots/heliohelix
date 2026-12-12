@@ -57,11 +57,14 @@ test('靠镜中断开感知即停车，遮掉侧测距时即使角标有回波�
   assert.ok(first.targetId);
   const stop=trial.step(.1,scene.mirrors,0);
   assert.equal(stop.targetId,first.targetId);assert.deepEqual(stop.pose,first.pose);
+  assert.ok(first.measuredStandoffM>0 && first.entryStandoffM>0);
+  assert.equal(stop.measuredStandoffM,null,'无本帧回波时不可显示旧车镜横距');
   assert.equal(stop.observedId,null);assert.equal(stop.cornerEcho,null);
   const contact=advance(trial,s=>s.cleanedAreaM2>0 && s.cleanedAreaM2<5);
   assert.equal(contact.workSensorId,'right-work');assert.ok(contact.workSamples>=3);
   const mask=31 & ~(1<<scene.sensors.findIndex(s=>s.id==='right-work'));
   const lost=trial.step(.1,scene.mirrors,mask);
+  assert.equal(lost.measuredStandoffM,null);
   assert.equal(lost.observedId,null);assert.equal(lost.contactHeldS,0);assert.equal(lost.measuredGapM,null);
   assert.equal(signals.samples.at(-1).currentPermit,false);
   assert.deepEqual(lost.pose,contact.pose);assert.equal(lost.cleanedAreaM2,contact.cleanedAreaM2);
@@ -91,7 +94,7 @@ test('固定角标、测距和接触力输入，改变仿真实体位置只能�
   let a,b;
   for(let i=0;i<700 && !trial.done;i++){
     a=trial.step(.1,source);b=other.step(.1,displaced);
-    for(const key of ['pose','armMode','armControl','armTargetExtensionM','measuredGapM','phase','estimatedIds','estimatedAreaM2'])
+    for(const key of ['pose','armMode','armControl','armTargetExtensionM','measuredStandoffM','entryStandoffM','measuredGapM','phase','estimatedIds','estimatedAreaM2'])
       assert.deepEqual(b[key],a[key],key);
   }
   assert.ok(a.done && b.done && a.completedIds.length===1 && b.estimatedIds.length===1);

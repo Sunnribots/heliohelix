@@ -25,6 +25,12 @@ for(const format of ['large','small'])test('完整接触、收臂及跨镜交接
     const state=advance(trial,engine,1);
     if(state.targetId)visited.add(state.targetId);
     if(state.phase==='中闭环靠镜')sawApproach=true;
+    if(!last.transfer && state.transfer) {
+      const next=trial.plan.estimate;
+      const measured=(state.sensors.pose.x-next.x)*Math.cos(next.azimuth)+(state.sensors.pose.y-next.y)*Math.sin(next.azimuth);
+      assert.equal(state.targetId,next.id);
+      assert.ok(Math.abs(state.measuredStandoffM-measured)<1e-8);
+    }
     if(state.gapM<0 && state.parallelErrorRad!==null && state.parallelErrorRad<.03)sawContact=true;
     if(state.phase==='收回清洗臂'){
       retracting=true;
@@ -557,6 +563,29 @@ function narrowMappedAisle(lateral){
   return importScene({...demo,provenance:{kind:'native'},route:[{x:-30,y:0},{x:30,y:0}],
     road:{id:'mapped',width:4},mirrors:[m],terrain:{...demo.terrain,amplitudeM:0},service:{stations:[]}});
 }
+
+test('左右侧的近靠比例仅改变受约束的车位，长行程作为余量',()=>{
+  for(const model of ['lidar','mmwave','instant','confirmed']) {
+    const scene=narrowMappedAisle(4.65);
+    const pose={...scene.route[0],z:0,yaw:0};
+    for(const side of [-1,1]) {
+      const m={...scene.mirrors[0],y:side*4.65,azimuth:-side*Math.PI/2};
+      const planned=approachPct=>{
+        const t=new CleaningTrial({...scene,models:{nextMirror:{model,approachPct}}},['nextMirror']);
+        const {plan}=t.planApproach(m,0,pose);
+        assert.equal(plan.side,side);
+        assert.ok(plan.desired>=plan.minOffset && plan.desired<=plan.maxOffset);
+        assert.ok(!t.canApproach(m,plan));
+        return plan.desired;
+      };
+      const base=planned(0),mid=planned(50),near=planned(100);
+      assert.ok(Math.abs(base-4.65)<1e-8 && near<mid && mid<base);
+      assert.ok(Math.abs(mid-(base+near)/2)<1e-8);
+      assert.ok(base-near>.25 && base-near<=(scene.road.width-scene.vehicle.transportWidth)/2);
+      assert.throws(()=>planned(101),/近靠比例/);
+    }
+  }
+});
 
 test('四米通道中从完整刷洗行程选取工位，保留预靠间隙与实体车身扫掠',()=>{
   const scene=narrowMappedAisle(3.65),engine=new Engine(scene);

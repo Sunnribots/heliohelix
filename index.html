@@ -2,11 +2,15 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#172b25">
+  <link rel="icon" type="image/svg+xml" sizes="any" href="./helio-mark.svg">
   <title>HelioHelix · 镜道几何试验台</title><link rel="stylesheet" href="./studio.css"><link rel="stylesheet" href="./field-map.css"><link rel="stylesheet" href="./signal-chart.css">
   <link rel="stylesheet" href="./feedback-panel.css">
 </head>
 <body data-edition="workspace">
-<header class="mast"><div class="brand"><i class="mark" aria-hidden="true"></i>HelioHelix</div><span class="mastline"></span><span>镜场系统仿真</span></header>
+<header class="mast">
+  <img class="wordmark" src="./helio-wordmark.svg" alt="HelioHelix" width="84" height="46">
+  <span>镜场系统仿真</span>
+</header>
 <main>
   <div class="heading"><h1>镜道几何试验台</h1><p id="source">选择场景和交互后，加载清洗车辆。</p></div>
   <div id="message" class="message" role="status" hidden></div>
@@ -96,7 +100,7 @@
   <div id="workbench" hidden>
     <section class="stage" aria-label="三维场景">
       <header class="stagebar">
-        <div class="brand"><i class="mark" aria-hidden="true"></i><span>HelioHelix</span></div>
+        <img class="mark" src="./helio-mark.svg" alt="HelioHelix" width="36" height="34">
         <details id="sceneInfo">
           <summary aria-label="当前场景与数据来源"><span id="sceneLabel"></span><span id="periodLabel"></span><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></summary>
           <div><p id="sceneDescription"></p><p>拖动旋转 · 滚轮缩放 · 右键平移</p></div>
