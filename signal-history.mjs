@@ -4,8 +4,11 @@ import {SignalSampler} from './signal-sampler.mjs';
 // chart visibility or playback speed. Every entry is one real control frame.
 export const HISTORY_LIMIT=4096;
 export class SignalHistory {
-  constructor(sensors,settings) {
+  constructor(sensors,settings,controllers) {
+    this.controllers=controllers?[...controllers]:undefined;
     this.sampler=new SignalSampler(sensors,settings);
+    this.condition=settings?.model==='lidar'?'镜面洁净度 '+(settings.mirrorCleanPct??100)+'% · 胶带有效面积 '+(settings.tapeClearPct??100)+'%':
+      settings?.model==='mmwave'?'镜面洁净度 '+(settings.mirrorCleanPct??100)+'% · 反射器损耗 '+(settings.reflectorLossDb??0)+' dB':'';
     this.model=this.sampler.model;
     this.sensors=sensors.map(({id,label})=>({id,label:label??id}));
     this.samples=[];
@@ -18,10 +21,37 @@ export class SignalHistory {
     this.revision++;
   }
 
-  record(time,pass,pose,near,echoes,sensorMask,targetId) {
+  record(time,pass,pose,near,echoes,sensorMask,targetId=null) {
     const last=this.samples.at(-1);
-    if(last && !last.gap && last.pass===pass && time-last.time<.5-1e-8)return;
-    this.append({time,pass,...this.sampler.sample(pose,near,echoes,sensorMask,targetId)});
+    const echo=targetId==null?null:echoes?.find(row=>row.mirrorId===targetId);
+    // Retain the exact tick of a new lock, loss or reacquisition, including
+    // brief outages between the normal half-second samples.
+    if(last && !last.gap && last.pass===pass && last.targetId===targetId &&
+       (last.lateralM!=null)===(echo?.lateralM!=null) && time-last.time<.5-1e-8)return;
+    // Both offsets refer to the very same acquisition pose, even on a tick
+    // where the vehicle moves or switches to the next target after washing.
+    const mirror=targetId==null?null:near.find(m=>m.id===targetId);
+    const trueLateralM=mirror?(pose.x-mirror.x)*Math.cos(mirror.azimuth)+
+      (pose.y-mirror.y)*Math.sin(mirror.azimuth):null;
+    this.append({time,pass,trueLateralM,lateralM:echo?.lateralM??null,
+      ...this.sampler.sample(pose,near,echoes,sensorMask,targetId)});
+  }
+
+  // Append this integration step's commands and actuator outputs only to its
+  // own observation. Never copy a previous command into a gap or a past frame.
+  feedback(trial) {
+    const row=this.samples.at(-1);
+    if(!row || row.gap || row.time!==trial.elapsedS || row.pass!==trial.pass)return;
+    const arm=trial.enabled.has('telescope') && trial.scene.vehicle.arm;
+    const valid=arm && trial.targetGapM!=null && trial.gap!=null && trial.current===row.targetId;
+    Object.assign(row,{
+      armMotionPhase:arm?trial.armMotionPhase:null,
+      armTargetExtensionM:arm?trial.armTargetExtensionM:null,
+      armExtensionM:arm?trial.armExtensionM:null,
+      targetGapM:valid?trial.targetGapM:null,gapM:valid?trial.gap:null,
+      gapErrorMm:valid?(trial.gap-trial.targetGapM)*1000:null,
+      parallelErrorRad:valid?trial.angle:null
+    });
   }
 
   // Preserve both edges of each interval when the mirror observer was off.

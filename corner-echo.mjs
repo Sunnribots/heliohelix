@@ -120,7 +120,7 @@ function mean(points) {
   return {x:sum.x/points.length,y:sum.y/points.length,z:sum.z/points.length};
 }
 
-function measure(p,pose,panels,receivers,settings) {
+function measure(p,pose,panels,receivers,settings,retained) {
   const m=p.m,byCorner=new Map(),counts={front:0,back:0,side:0,omni:0},returns=[];
   let rangeM=null;
   for(const mark of markers(m,settings)) {
@@ -130,7 +130,7 @@ function measure(p,pose,panels,receivers,settings) {
       if(!contains(actual.x,actual.y,actual.z,0))continue;
       const ray=diff(actual,origin),range=Math.hypot(ray.x,ray.y,ray.z);
       if(range<=1e-8 || range>sensor.range)continue;
-      const strength=response(mark,normal,ray,range,settings);
+      const strength=response(mark,normal,ray,range,settings)*retained;
       if(strength<1 || panels.some(other=>blocks(other,origin,ray)))continue;
       const measured=range+settings.rangeBiasMm/1000;
       if(measured<=0)continue;
@@ -160,7 +160,11 @@ export function observeCorners(pose,visible,near,observer,sensorMask,settings) {
     const sensor=observer.sensors[i];
     receivers.push({sensor,index:i,origin:localToWorld(sensor,pose,frame),contains});
   }
+  // The receiver looks at separate markers. Glass cleanliness is a scenario
+  // label until measurements relate it to usable tape area or radar power.
+  // Scale the expected count or received power before thresholding only.
+  const retained=settings.model==='lidar'?(settings.tapeClearPct??100)/100:10**(-(settings.reflectorLossDb??0)/10);
   const ids=new Set(visible.map(m=>m.id));
   const panels=near.filter(m=>(m.x-pose.x)**2+(m.y-pose.y)**2<=MIRROR_RADIUS**2).map(panel);
-  return panels.filter(({m})=>!m.background && ids.has(m.id)).map(p=>measure(p,pose,panels,receivers,settings));
+  return panels.filter(({m})=>!m.background && ids.has(m.id)).map(p=>measure(p,pose,panels,receivers,settings,retained));
 }

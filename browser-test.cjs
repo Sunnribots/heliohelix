@@ -613,7 +613,16 @@ async function exerciseCorners(page,temp) {
     await page.waitForSelector('#modelDialog[open]');
     const initial=await page.$eval('#modelChoice',el=>el.value);
     await page.select('#modelChoice',model);
-    const keys=model==='lidar'?['frontMm','backMm','sideMm','sideWidthMm']:['diameterMm','referenceRangeM'];
+    const keys=model==='lidar'?['frontMm','backMm','sideMm','sideWidthMm','tapeClearPct']:['diameterMm','referenceRangeM','reflectorLossDb'];
+    keys.push('mirrorCleanPct');
+    if(model==='lidar') {
+      const condition='[data-parameter="mirrorCleanPct"]';
+      await page.$eval(condition,el=>{el.value='80';el.dispatchEvent(new Event('input'));});
+      await page.select('#modelChoice','mmwave');
+      assert.equal(await page.$eval(condition,el=>el.valueAsNumber),80);
+      await page.select('#modelChoice','lidar');
+      await page.$eval(condition,el=>{el.value='100';el.dispatchEvent(new Event('input'));});
+    }
     for(const key of keys)assert.ok(await visible(page,'[data-parameter="'+key+'"]'));
     if(model==='lidar' && process.env.TAPE_SCREENSHOT)await page.screenshot({path:process.env.TAPE_SCREENSHOT});
     await page.click(initial===model?'#modelCancel':'#modelSave');
@@ -667,20 +676,42 @@ async function checkSignalHistory(page,model) {
   const seek='.signal-seek input',toggle='.signal-filters button';
   const count=await page.$eval(seek,el=>Number(el.max)+1);
   assert.ok(count>=48);
-  assert.equal(await page.$$eval('.signal-plots canvas',nodes=>nodes.filter(n=>n.clientWidth>100 && n.clientHeight>50).length),4);
+  assert.equal(await page.$$eval('.signal-plots canvas',nodes=>nodes.filter(n=>n.clientWidth>100 && n.clientHeight>30).length),8);
+  assert.equal(await visible(page,'.signal-time-axis'),true);
+  assert.match(await page.$eval('.signal-note',el=>el.textContent),model==='lidar'?/胶带有效面积/:/反射器损耗/);
   await page.$eval(seek,el=>{el.value='0';el.dispatchEvent(new Event('input'));});
   assert.match(await page.$eval('.signal-seek b',el=>el.textContent),/回看 0.1 s/);
   const values=await page.$$eval('.signal-plots [data-signal]',els=>
     Object.fromEntries(els.map(el=>[el.dataset.signal,parseFloat(el.textContent)])));
   assert.ok(values.rawPoints>=values.usedPoints && values.usedPoints>=values.targetPoints && values.targetPoints>0);
   assert.ok(values.clarityPct>0 && values.clarityPct<=100 && values.marginDb>=0);
+  assert.ok(values.lateralM>0 && Math.abs(values.lateralM-values.trueLateralM)<.002);
+  assert.equal(values.armExtensionM,0);
+  assert.equal(await page.$eval('[data-signal="gapErrorMm"]',el=>el.textContent),'—');
   assert.ok(values.sensorCells>0 && values.markerCells>=values.hitCells && values.hitCells>0);
   await page.select('[aria-label="时段"]','0');
   const receiver='.signal-filters select[aria-label="传感器"]';
   await page.select(receiver,await page.$eval(receiver,el=>el.options[1].value));
   assert.equal(await page.$eval('[data-signal="sensorCells"]',el=>parseFloat(el.textContent)),1);
   await page.select(receiver,'');
+  await page.hover('.signal-plots canvas');
+  assert.match(await page.$eval('.signal-seek b',el=>el.textContent),/预览/);
   await page.click('.signal-plots canvas');
+  assert.match(await page.$eval('.signal-seek b',el=>el.textContent),/回看/);
+  await page.mouse.move(10,10);
+  const servo=await page.$eval(seek,el=>{
+    const get=key=>parseFloat(document.querySelector('[data-signal="'+key+'"]').textContent);
+    let lag=false;
+    for(let i=1;i<=Number(el.max);i++) {
+      el.value=String(i);el.dispatchEvent(new Event('input'));
+      if(get('armTargetExtensionM')-get('armExtensionM')>.015)lag=true;
+      const error=get('gapErrorMm');
+      if(lag && Math.abs(error)<2 && get('armExtensionM')>.01 && get('parallelErrorRad')<1 &&
+        document.querySelector('.signal-state').textContent.includes('稳定刷洗'))return {lag,error};
+    }
+    return null;
+  });
+  assert.ok(servo,'Missing command lag or settled brush contact');
   if(model==='lidar' && process.env.SIGNAL_SCREENSHOT)await page.screenshot({path:process.env.SIGNAL_SCREENSHOT});
   await page.click(toggle);
   assert.ok(await visible(page,'.signal-spatial canvas'));

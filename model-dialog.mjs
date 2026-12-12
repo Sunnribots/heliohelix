@@ -42,7 +42,10 @@ export class ModelDialog {
     this.choice.onchange=()=>{
       if(this.readOnly)return;
       this.drafts.set(this.current.id,this.values());
-      this.showChoice(this.choice.value,this.drafts.get(this.choice.value));
+      // Keep the same glass condition when comparing the two corner sensors.
+      const draft=this.drafts.get(this.choice.value);
+      const glass=this.inputs.get('mirrorCleanPct');
+      this.showChoice(this.choice.value,glass?.validity.valid?{...draft,mirrorCleanPct:glass.value}:draft);
     };
     el('modelDefaults').onclick=()=>{
       if(!this.readOnly)this.showChoice(this.choice.value);

@@ -830,6 +830,8 @@ export class CleaningTrial {
     this.armControl={panelTilt:tilt,headYaw,centerZ:advance(priorZ,centerZ,.65*dt)};
     const readyToExtend=this.slew.position===Math.PI/2;
     const desiredGap=this.standoffReached?-contactDeflection:a.servo.approachGapM;
+    // Save the setpoint actually used, before a change of servo phase.
+    this.targetGapM=readyToExtend?desiredGap:null;
     if(readyToExtend && (this.feedExtension===null || this.enabled.has('armParallel'))) {
       const bias=(this.models.armParallel?.biasMm??0)/1000;
       const pistonGap=ext=>dot(sub(localToWorld(armPose(v,this.armMode,ext,this.armControl).brushCenter,this.pose,frame),m),basis.n)-radius+bias;
@@ -919,6 +921,7 @@ export class CleaningTrial {
         this.tick(seconds,local,sensorMask);
         this.service.use(Math.hypot(this.pose.x-oldPose.x,this.pose.y-oldPose.y),Math.max(0,this.cleanedArea()-area),seconds);
       }
+      this.signals?.feedback(this);
       if(this.done && this.pass>1) {
         this.repeatRoute();
         // The supplied neighbourhood belongs to the old end of the route.
@@ -1006,7 +1009,7 @@ export class CleaningTrial {
   tick(dt,near,sensorMask) {
     const on=this.enabled, scene=this.scene, vehicle=scene.vehicle;
     for(const id of on)this.counts[id]++;
-    this.waiting=[];this.gap=null;this.angle=null;this.bowHit=null;
+    this.waiting=[];this.gap=null;this.targetGapM=null;this.angle=null;this.bowHit=null;
     for(const spec of INTERACTIONS) {
       if(on.has(spec.id)&&spec.requires.some(id=>!on.has(id)))
         this.waiting.push(spec.label+'缺少'+spec.requires.filter(id=>!on.has(id)).map(id=>INTERACTIONS.find(s=>s.id===id).label).join('、'));
@@ -1037,7 +1040,6 @@ export class CleaningTrial {
     const probes=on.has('bow')?scene.sensors.filter((_,i)=>sensorMask&(1<<i)):[];
     if(probes.length)this.bowHit=bowStop(this.active,probes,frame,this.pose,vehicle,this.bowMarginM);
     if(on.has('nextMirror')&&this.target===null)this.acquire(candidates,routeTarget?.yaw??this.pose.yaw);
-    this.signals?.record(this.elapsedS,this.pass,this.pose,this.active,echoes,sensorMask,this.target);
     const m=this.active.find(m=>m.id===this.target);
     // Long-range tracking still guides the approach. The short-range
     // channel must independently see the glass before the arm can engage.
@@ -1066,6 +1068,7 @@ export class CleaningTrial {
       }
     }
     this.current=on.has('currentMirror')?(seen?.id??null):null;
+    this.signals?.record(this.elapsedS,this.pass,this.pose,this.active,echoes,sensorMask,this.target??this.current);
     const section=this.sectionAt();
     // Metres along the current leg gate actuation, not sensor observations.
     // Even a visible neighbour is ineligible on a road connecting two rings.

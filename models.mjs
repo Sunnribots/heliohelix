@@ -3,6 +3,7 @@
 const field=(key,label,unit,min,max,step,value,hint)=>({key,label,unit,min,max,step,default:value,hint});
 const choice=(id,label,description,fields=[])=>({id,label,description,fields});
 const model=(sensor,domain,feedback,...options)=>({sensor,domain,feedback,options});
+const mirrorCondition=()=>field('mirrorCleanPct','镜面洁净度','%',0,100,.1,100,'仅记录工况，角标污染单独设定');
 const cornerFields=()=>[
   field('minCorners','确认所需角点','个',1,4,1,2,'同一角的多条回波只计一次'),
   field('rangeBiasMm','测距零偏','mm',-100,100,1,0,'正值表示测得距离偏远')
@@ -28,6 +29,8 @@ export const MODEL_SPECS=Object.freeze({
       field('frames','连续确认帧数','帧',2,20,1,3),field('rangeM','车心到镜心上限','m',3,50,.1,16)
     ]),
     choice('lidar','激光雷达','在正面、背面和左右侧边的四角贴漫反射胶带。侧贴法线垂直于镜面法线。按投影面积与角采样间隔估算可见回波，尺寸设为 0 可停用对应贴片。',[
+      mirrorCondition(),
+      field('tapeClearPct','胶带有效面积占比','%',0,100,.1,100,'正、背、侧贴统一折算。0 表示全部失效'),
       field('frontMm','正面方贴边长','mm',0,500,1,200),
       field('backMm','背面方贴边长','mm',0,500,1,200),
       field('sideMm','侧贴高度','mm',0,500,1,200),
@@ -37,6 +40,8 @@ export const MODEL_SPECS=Object.freeze({
       ...cornerFields()
     ]),
     choice('mmwave','毫米波雷达','四角各装一组全向角反射器。按理想全向响应和相对量程门限模拟，受视场及镜框遮挡限制。实际方向图与量程需现场标定。',[
+      mirrorCondition(),
+      field('reflectorLossDb','角反射器附加损耗','dB',0,60,.1,0,'所有角标的回波功率损失。10 dB 表示仅剩 10%'),
       field('diameterMm','反射器外径','mm',20,300,1,120),
       field('referenceRangeM','参考检出距离','m',.1,50,.1,20,'以 120 mm 同类反射器为基准，受传感器量程限制'),
       ...cornerFields()

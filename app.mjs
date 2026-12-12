@@ -427,7 +427,7 @@ el('trialRun').onclick=()=>{
   if(!config || !selectedIds.length || dockState)return;
   if(trialTimer){stopTrialClock();updateTrialPanel();return;}
   if(trial)return;
-  const signals=new SignalHistory(config.sensors,selectedIds.includes('nextMirror')?config.models.nextMirror:null);
+  const signals=new SignalHistory(config.sensors,selectedIds.includes('nextMirror')?config.models.nextMirror:null,selectedIds);
   trial=new CleaningTrial(config,selectedIds,{pose:startPose,observer:engine.observer,signals});
   trialState=trial.snapshot();
   startTrialClock();

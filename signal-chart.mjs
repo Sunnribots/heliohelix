@@ -2,7 +2,7 @@ import {cellCenter, RESOLUTION} from './engine.mjs';
 
 const colours={blue:'#2466a4',green:'#137250',amber:'#a85a17',purple:'#83529b'};
 const seconds=t=>t.toFixed(1)+' s';
-const left=32,right=6;
+const left=38,right=8;
 const clamp=(n,min,max)=>Math.max(min,Math.min(max,n));
 
 // Preserve the time cursor across appends and history compaction. A sample
@@ -36,9 +36,10 @@ function drawing(canvas) {
 
 function legend(parent,items) {
   parent.replaceChildren();
-  return items.map(({label,colour,key})=>{
+  return items.map(({label,colour,key,dashed})=>{
     const entry=document.createElement('span'),value=document.createElement('b');
     entry.style.setProperty('--series',colour);
+    if(dashed)entry.className='signal-dash';
     value.dataset.signal=key;
     entry.append(label,value);
     parent.append(entry);
@@ -52,19 +53,29 @@ const regions=[
   {key:'hitCells',label:'检出',colour:colours.green}
 ];
 const plots=[
-  {title:'闭环信号点数',unit:'点',series:[
+  {title:'闭环信号点数',unit:'点',corner:true,step:true,series:[
     {key:'rawPoints',label:'回波',colour:colours.blue},
     {key:'usedPoints',label:'解算角点',colour:colours.green},
     {key:'targetPoints',label:'目标角点',colour:colours.amber}]},
-  {title:'解析清晰度',unit:'%',max:100,series:[
+  {title:'靠镜横距',unit:'m',digits:3,zoom:true,controller:'nextMirror',series:[
+    {key:'trueLateralM',label:'真值',colour:colours.green},
+    {key:'lateralM',label:'估计',colour:colours.blue,dashed:true}]},
+  {title:'小臂伸缩',unit:'m',digits:3,controller:'telescope',series:[
+    {key:'armExtensionM',label:'实际',colour:colours.green},
+    {key:'armTargetExtensionM',label:'指令',colour:colours.blue,dashed:true}]},
+  {title:'刷头贴镜误差',unit:'mm',gap:true,controller:'telescope',series:[
+    {key:'gapErrorMm',label:'间隙偏差',colour:colours.amber}]},
+  {title:'刷头平行度',unit:'°',digits:2,controller:'telescope',series:[
+    {key:'parallelErrorRad',label:'夹角',colour:colours.purple,scale:180/Math.PI}]},
+  {title:'解析清晰度',unit:'%',corner:true,max:100,series:[
     {key:'clarityPct',label:'模拟评分',colour:colours.green}]},
-  {title:'检出门限裕量',unit:'dB',series:[
+  {title:'检出门限裕量',unit:'dB',corner:true,series:[
     {key:'marginDb',label:'平均值',colour:colours.purple}]},
-  {title:'八叉树 · '+RESOLUTION+' m',unit:'格',series:regions}
+  {title:'八叉树 · '+RESOLUTION+' m',unit:'格',step:true,series:regions}
 ];
 
-// Keep the global marker count for context. A sensor filter only narrows
-// the receiver's contribution to the fused estimates, never re-runs them.
+// A receiver filter only narrows the contribution to the fused estimates.
+// Control, reference and feedback curves always use the vehicle-wide frame.
 function reading(frame,id) {
   if(!id || frame.gap)return frame;
   const sensor=frame.sensors?.find(s=>s.id===id);
@@ -72,54 +83,77 @@ function reading(frame,id) {
 }
 
 function plot(item,rows,current,start,end,time) {
-  const {canvas,series,values,unit}=item;
+  const {canvas,series,values,unit,controller}=item;
   const {ctx,w,h}=drawing(canvas);
-  const top=8,bottom=h-20,span=w-left-right;
+  const top=7,bottom=h-7,span=w-left-right;
   if(span<=0 || bottom<=top)return;
   const x=t=>left+span*(t-start)/(end-start||1);
-  let peak=0;
-  for(const row of rows)for(const {key} of series) {
-    if(Number.isFinite(row.data[key]))peak=Math.max(peak,row.data[key]);
+  let high=-Infinity,low=Infinity;
+  const source=controller?'frame':'data';
+  for(const row of rows)for(const {key,scale=1} of series) {
+    const value=row[source][key];
+    if(!Number.isFinite(value))continue;
+    high=Math.max(high,value*scale);
+    low=Math.min(low,value*scale);
   }
-  const step=10**Math.max(0,Math.floor(Math.log10(peak||1))-1);
-  const max=item.max??Math.max(2,Math.ceil(peak/(2*step))*2*step);
-  const y=v=>bottom-v/max*(bottom-top);
+  // Preserve the sign of brush errors and small corrections in metres.
+  if(low===Infinity){low=0;high=1;}
+  if(item.zoom) {
+    // Expand the clearance trace around its measured range. Keep enough
+    // headroom for a constant value and a one-millimetre correction.
+    const pad=Math.max(.002,(high-low)*.06);
+    low-=pad;high+=pad;
+  } else {
+    low=Math.min(0,low);high=Math.max(0,high);
+  }
+  const quantum=10**Math.max(item.step?0:-3,Math.floor(Math.log10(high-low||1))-1);
+  const min=Math.floor(low/quantum)*quantum;
+  const max=item.max??(high>low?Math.ceil(high/quantum)*quantum:1);
+  if(item.gap) {
+    const {gapM,targetGapM}=current.frame;
+    const mm=v=>Number.isFinite(v)?(v*1000).toFixed(1)+' mm':'—';
+    item.gapText.textContent='设定 '+mm(targetGapM)+' · 实际 '+mm(gapM);
+  }
+  const y=v=>bottom-(v-min)/(max-min)*(bottom-top);
   ctx.fillStyle='#526961';
   ctx.strokeStyle='#dce6df';
   ctx.textAlign='right';
-  for(const tick of [0,max/2,max]) {
-    ctx.fillText(tick,left-6,y(tick),left-6);
+  for(const tick of [min,max]) {
+    ctx.fillText(String(+tick.toFixed(3)),left-6,y(tick),left-6);
     ctx.beginPath();
     ctx.moveTo(left,y(tick));ctx.lineTo(w-right,y(tick));ctx.stroke();
   }
-  ctx.textAlign='left';
-  ctx.fillText(seconds(start),left,h-7);
-  if(end>start) {
-    ctx.textAlign='right';
-    ctx.fillText(seconds(end),w-right,h-7);
-    if(span>235) {
-      ctx.textAlign='center';
-      ctx.fillText(seconds((start+end)/2),left+span/2,h-7);
-    }
+  if(min<0 && max>0) {
+    ctx.strokeStyle='#9caea5';
+    ctx.beginPath();ctx.moveTo(left,y(0));ctx.lineTo(w-right,y(0));ctx.stroke();
   }
-  ctx.strokeStyle='#779087';
-  ctx.beginPath();ctx.moveTo(x(time),top);ctx.lineTo(x(time),bottom);ctx.stroke();
+  ctx.strokeStyle='#e1eae4';
+  for(let i=1;i<=3;i++) {
+    const px=left+span*i/4;
+    ctx.beginPath();ctx.moveTo(px,top);ctx.lineTo(px,bottom);ctx.stroke();
+  }
+  ctx.strokeStyle='#638476';
+  ctx.beginPath();ctx.moveTo(x(time),0);ctx.lineTo(x(time),h);ctx.stroke();
   ctx.lineCap=ctx.lineJoin='round';
   let any=false;
-  series.forEach(({key,colour},i)=>{
-    const value=current[key],valid=Number.isFinite(value);
-    values[i].textContent=valid?value.toFixed(unit==='点'||unit==='格'?0:1)+' '+unit:'—';
+  series.forEach(({key,colour,scale=1,dashed},i)=>{
+    const raw=current[source][key],valid=Number.isFinite(raw);
+    const label=valid?(raw*scale).toFixed(item.digits??(item.step?0:1))+' '+unit:'—';
+    if(values[i].textContent!==label)values[i].textContent=label;
     ctx.strokeStyle=colour;
-    ctx.lineWidth=1.8;
+    ctx.lineWidth=dashed?1.7:1.5;
+    ctx.setLineDash(dashed?[4,4]:[]);
     ctx.beginPath();
     let previous=null;
     for(const row of rows) {
-      const v=row.data[key];
+      const v=row[source][key];
       if(!Number.isFinite(v)){previous=null;continue;}
-      const px=x(row.time),py=y(v);
-      // Don't interpolate across missing readings or between simulation passes.
-      if(!previous || previous.pass!==row.pass)ctx.moveTo(px-.5,py);
-      else if(unit==='点'||unit==='格')ctx.lineTo(px,y(previous.data[key]));
+      const px=x(row.time),py=y(v*scale);
+      // No line should imply motion or measurements across a discontinuity.
+      if(!previous || previous.frame.pass!==row.frame.pass || previous.frame.targetId!==row.frame.targetId ||
+         item.gap && previous.frame.targetGapM!==row.frame.targetGapM)
+        ctx.moveTo(px-.5,py);
+      else if(item.step)ctx.lineTo(px,y(previous[source][key]*scale));
       ctx.lineTo(px,py);
       previous=row;
       any=true;
@@ -127,9 +161,10 @@ function plot(item,rows,current,start,end,time) {
     ctx.stroke();
     if(valid) {
       ctx.fillStyle=colour;
-      ctx.beginPath();ctx.arc(x(time),y(value),3,0,Math.PI*2);ctx.fill();
+      ctx.beginPath();ctx.arc(x(time),y(raw*scale),dashed?2:2.8,0,Math.PI*2);ctx.fill();
     }
   });
+  ctx.setLineDash([]);
   if(!any) {
     ctx.fillStyle='#526961';
     ctx.textAlign='center';
@@ -175,6 +210,7 @@ export class SignalChart {
   constructor(container) {
     this.container=container;
     this.cursor=null;
+    this.hover=null;
     container.innerHTML=`
       <div class="signal-filters">
         <select aria-label="传感器"><option value="">全部传感器</option></select>
@@ -195,6 +231,7 @@ export class SignalChart {
         </div>
         <div class="signal-state"><span></span><button type="button" hidden>回看停采前</button></div>
         <div class="signal-plots"></div>
+        <div class="signal-time-axis" aria-label="仿真时间（秒）"><span></span><span></span><span></span></div>
         <div class="signal-spatial" hidden>
           <div class="signal-heading"><h3>八叉树 · XY 俯视</h3><span>第 16 层 · ${RESOLUTION} m</span></div>
           <div class="signal-legend"></div>
@@ -223,6 +260,8 @@ export class SignalChart {
     };
     this.note=find('.signal-note');
     this.graphs=find('.signal-plots');
+    this.axis=find('.signal-time-axis');
+    this.axis.style.paddingInline=left+'px '+right+'px';
     this.spatial=find('.signal-spatial');
     this.map=find('.signal-spatial canvas');
     this.faces=find('.signal-faces');
@@ -234,25 +273,51 @@ export class SignalChart {
       panel.innerHTML='<div class="signal-heading"><h3></h3><div class="signal-legend"></div></div><canvas role="img"></canvas>';
       panel.querySelector('h3').textContent=spec.title;
       const canvas=panel.querySelector('canvas'),values=legend(panel.querySelector('.signal-legend'),spec.series);
+      const gapText=spec.gap?document.createElement('small'):null;
+      if(gapText)panel.querySelector('.signal-legend').prepend(gapText);
       canvas.setAttribute('aria-label',spec.title+'（'+spec.unit+'），横轴为仿真秒数');
-      canvas.onclick=e=>{
+      const atPointer=e=>{
         const part=clamp((e.offsetX-left)/(canvas.clientWidth-left-right),0,1);
-        this.cursor=this.start+part*(this.end-this.start);
+        const time=this.start+part*(this.end-this.start);
+        const i=nearest(this.samples,time);
+        // A boundary of a long observation gap can lie beyond the visible window.
+        if(this.samples[i].time<this.start)return this.samples[i+1]?.time??this.start;
+        if(this.samples[i].time>this.end)return this.samples[i-1]?.time??this.end;
+        return this.samples[i].time;
+      };
+      canvas.onpointermove=e=>{
+        if(e.pointerType!=='mouse' || !this.samples.length)return;
+        const next=atPointer(e);
+        if(next===this.hover)return;
+        this.hover=next;
+        this.render();
+      };
+      canvas.onclick=e=>{
+        if(!this.samples.length)return;
+        this.hover=null;
+        this.cursor=atPointer(e);
         this.render();
       };
       this.graphs.append(panel);
-      return {...spec,panel,canvas,values};
+      return {...spec,panel,canvas,values,gapText};
     });
+    this.graphs.onpointerleave=()=>{
+      if(this.hover===null)return;
+      this.hover=null;
+      this.render();
+    };
     this.slider.oninput=()=>{
+      this.hover=null;
       const sample=this.samples[this.slider.valueAsNumber];
       if(!sample)return;
       this.cursor=sample.time;
       this.render();
     };
-    this.follow.onclick=()=>{this.cursor=null;this.render();};
+    this.follow.onclick=()=>{this.hover=null;this.cursor=null;this.render();};
     this.toggle.onclick=()=>{
       this.spatial.hidden=!this.spatial.hidden;
-      this.graphs.hidden=!this.spatial.hidden;
+      this.hover=null;
+      this.graphs.hidden=this.axis.hidden=!this.spatial.hidden;
       this.range.hidden=!this.spatial.hidden;
       this.toggle.setAttribute('aria-pressed',String(!this.spatial.hidden));
       this.toggle.textContent=this.spatial.hidden?'八叉树':'时序曲线';
@@ -282,7 +347,11 @@ export class SignalChart {
 
   update(history) {
     const {samples,model,sensors}=history;
-    if(!samples.length || samples.at(-1).time<this.latest || model!==this.model)this.cursor=null;
+    if(!samples.length || samples.at(-1).time<this.latest || model!==this.model) {
+      this.hover=this.cursor=this.start=null;
+    }
+    this.controllers=history.controllers;
+    this.condition=history.condition;
     this.samples=samples;
     this.latest=samples.at(-1)?.time;
     this.model=model;
@@ -299,7 +368,8 @@ export class SignalChart {
   render() {
     if(!this.samples?.length || !this.container.clientWidth)return;
     const samples=this.samples,last=samples.length-1,first=samples[0].time,latest=samples[last].time;
-    const index=this.cursor===null?last:nearest(samples,this.cursor);
+    const focus=this.hover??this.cursor;
+    const index=focus===null?last:nearest(samples,focus);
     const frame=samples[index],{time}=frame,id=this.sensor.value;
     const mode=frame.model??this.model,corner=mode==='lidar'||mode==='mmwave';
     const current=reading(frame,id);
@@ -307,7 +377,7 @@ export class SignalChart {
     this.slider.value=String(index);
     this.slider.setAttribute('aria-valuetext',seconds(time));
     this.follow.disabled=this.cursor===null;
-    this.label.textContent=(this.cursor===null?'':'回看 ')+seconds(time);
+    this.label.textContent=(this.hover!==null?'预览 ':this.cursor===null?'':'回看 ')+seconds(time);
     const modelName={lidar:'激光雷达 · 漫反射胶带',mmwave:'毫米波雷达 · 角反射器',
       instant:'单帧识别',confirmed:'连续回波确认'}[mode]??'未启用选镜靠镜';
     const status=frame.gap?'未采样':!corner?'未启用角点回波':
@@ -315,14 +385,16 @@ export class SignalChart {
       '独立角点 '+current.distinctPoints+' 个';
     this.cursorTime=time;
     this.previous.hidden=!frame.gap || !samples.some(row=>!row.gap && row.time<time);
-    this.state.textContent='第 '+frame.pass+' 趟 · '+modelName+' · '+status+
-      (frame.targetId?' · 目标 '+frame.targetId:'');
+    this.state.textContent=['第 '+frame.pass+' 趟',modelName,status,frame.armMotionPhase,
+      frame.targetId?'目标 '+frame.targetId:''].filter(Boolean).join(' · ');
+    this.state.title=this.state.textContent;
     if(!this.spatial.hidden) {
       this.showCells(frame,current,id);
       return;
     }
     const range=Number(this.range.value);
-    if(!range || this.cursor===null) {
+    // Hovering inspects the current window without scrolling or pinning it.
+    if(!range || this.cursor===null && this.hover===null) {
       this.start=range?Math.max(first,latest-range):first;
       this.end=latest;
     } else if(this.start==null || time<this.start || time>this.end || first>this.start) {
@@ -331,14 +403,19 @@ export class SignalChart {
     }
     const rows=[];
     for(const row of samples) {
-      if(row.time>=this.start && row.time<=this.end)rows.push({time:row.time,pass:row.pass,data:reading(row,id)});
+      if(row.time>=this.start && row.time<=this.end)rows.push({time:row.time,frame:row,data:reading(row,id)});
     }
+    const selected={frame,data:current};
     for(const item of this.plots) {
-      item.panel.hidden=!corner && item.series!==regions;
-      if(!item.panel.hidden)plot(item,rows,current,this.start,this.end,time);
+      item.panel.hidden=!!(item.corner && !corner || item.controller && this.controllers && !this.controllers.includes(item.controller));
+      if(!item.panel.hidden)plot(item,rows,selected,this.start,this.end,time);
     }
+    const ticks=this.axis.children;
+    ticks[0].textContent=seconds(this.start);
+    ticks[1].textContent=this.end>this.start?seconds((this.start+this.end)/2):'';
+    ticks[2].textContent=this.end>this.start?seconds(this.end):'';
     this.note.textContent=frame.gap?'补给或定位中断期间暂停采样，时序曲线在这里断开。':corner?
-      '点击曲线回看同一时刻。清晰度由角点解算比例和回波强度估计，裕量相对检出门限计算，均非实测信噪比。':
+      this.condition+'。悬浮预览，点击固定时刻。清晰度为仿真评分。':
       '在「选镜靠镜」中选择激光雷达或毫米波雷达模型，可记录标记、角点回波和解析清晰度。';
   }
 

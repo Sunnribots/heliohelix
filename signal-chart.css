@@ -9,23 +9,37 @@
 .signal-filters,.signal-seek,.signal-heading,.signal-legend {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .signal-filters select:first-child {flex:1}
 .signal-filters button[aria-pressed=true] {background:#e3efe6}
-.signal-seek {margin:9px 0 5px}
+.signal-seek {margin:6px 0 4px;position:sticky;top:0;z-index:1;background:var(--panel)}
+.signal-state span {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.signal-plots .signal-heading {padding:3px 0 0}
+.signal-time-axis {
+  display:flex;justify-content:space-between;position:sticky;bottom:0;background:var(--panel);
+  font-size:11px;line-height:1.4;white-space:nowrap
+}
 .signal-seek b {color:var(--ink);min-width:5em}
 .signal-seek input {flex:1;min-width:0;margin:0;accent-color:var(--accent);cursor:pointer}
 .signal-seek button:disabled {opacity:1;background:#e3efe6;border-color:transparent}
 .signal-empty {padding:16px 0}
-.signal-state {display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap;padding:6px 9px;background:#edf4ed;border-radius:5px;color:#365c4a;overflow-wrap:anywhere}
+.signal-state {display:flex;align-items:center;justify-content:space-between;gap:5px;padding:4px 7px;background:#edf4ed;border-radius:5px;color:#365c4a;overflow-wrap:anywhere}
 .signal-heading {justify-content:space-between;gap:4px 8px;padding:9px 0 4px}
 .signal-heading h3 {color:var(--ink);font-size:12px}
 .signal-legend {gap:3px 12px}
 .signal-legend span {display:flex;align-items:center;gap:4px;font-size:11px;white-space:nowrap}
 .signal-legend span::before {content:'';display:block;width:11px;border-top:2px solid var(--series)}
+.signal-legend span.signal-dash::before {border-top-style:dashed}
+.signal-legend small {font-size:11px}
 .signal-legend b {color:var(--series);font-size:12px;font-weight:600}
 .signal-body canvas {display:block;width:100%;cursor:crosshair}
-.signal-plots canvas {height:clamp(76px,10.5dvh,94px)}
+.signal-plots canvas {height:clamp(36px,calc((100dvh - 545px)/8),75px)}
+.signal-plots section:hover {background:#eef5ef}
 .signal-spatial canvas {height:clamp(152px,28dvh,280px);margin:8px 0;background:#eff5ee;border-radius:5px}
 .signal-spatial select {display:block;width:100%;margin-bottom:5px}
-.signal-note {margin-top:8px;font-size:11px}
+.signal-note {margin-top:5px;font-size:11px}
+@container (max-width:420px) {
+  .signal-time-axis span:nth-child(2) {display:none}
+  .signal-plots canvas {height:50px}
+  .signal-legend {gap:2px 8px}
+}
 @container (max-width:320px) {
   .signal-filters {gap:4px}
   .signal-filters select:first-child {flex-basis:100%}
