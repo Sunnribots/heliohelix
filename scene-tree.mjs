@@ -47,10 +47,15 @@ function element(tag,text) {
 
 export class SceneTree {
   constructor() {
-    this.narrow=window.matchMedia('(max-width:960px)');
+    this.onOpen=()=>{};
     this.records=new Map();
     this.liveRows=[];
-    byId('sceneTreeToggle').onclick=()=>this.showTree(true);
+    byId('sceneTreeToggle').onclick=()=>this.showTree(byId('treePanel').hidden);
+    byId('treeBack').onclick=()=>{
+      const button=this.records.get(this.selected)?.button;
+      this.showTree(true);
+      button?.focus();
+    };
     byId('treeClose').onclick=()=>{this.showTree(false);byId('sceneTreeToggle').focus();};
     byId('layersToggle').onclick=()=>this.showLayers(byId('layerTools').hidden);
     byId('layersClose').onclick=()=>{this.showLayers(false);byId('layersToggle').focus();};
@@ -63,19 +68,18 @@ export class SceneTree {
       if(!byId('layerTools').hidden&&!e.target.closest('#layerTools,#layersToggle'))this.showLayers(false);
     });
     document.addEventListener('keydown',e=>{
-      if(e.key!=='Escape'||!this.config)return;
+      if(e.key!=='Escape'||!this.config||document.querySelector('dialog[open]'))return;
       if(!byId('layerTools').hidden){this.showLayers(false);byId('layersToggle').focus();}
       else if(this.selected)this.closeInspector(true);
-      else if(this.narrow.matches&&!byId('treePanel').hidden){this.showTree(false);byId('sceneTreeToggle').focus();}
+      else if(!byId('treePanel').hidden){this.showTree(false);byId('sceneTreeToggle').focus();}
     });
-    this.narrow.addEventListener('change',()=>{if(this.config)this.showTree(!this.narrow.matches);});
   }
 
   showTree(open) {
     byId('treePanel').hidden=!open;
-    byId('sceneArea').classList.toggle('tree-open',open);
     byId('sceneTreeToggle').setAttribute('aria-expanded',String(open));
-    if(open&&this.narrow.matches) {
+    if(open) {
+      this.onOpen();
       this.closeInspector();
       this.showLayers(false);
     }
@@ -83,8 +87,9 @@ export class SceneTree {
 
   showLayers(open) {
     if(open) {
+      this.onOpen();
       this.closeInspector();
-      if(this.narrow.matches)this.showTree(false);
+      this.showTree(false);
     }
     byId('layerTools').hidden=!open;
     byId('layersToggle').setAttribute('aria-expanded',String(open));
@@ -280,7 +285,6 @@ export class SceneTree {
         this.node(groups.get(name),'actor:'+actor.id,actor.label||actor.id,()=>[['编号',actor.id],['类型',name==='其他对象'?actor.kind:name]]);
       }
     }
-    this.showTree(!this.narrow.matches);
   }
 
   select(key) {
@@ -288,7 +292,8 @@ export class SceneTree {
     if(!entry)return;
     this.closeInspector();
     this.showLayers(false);
-    if(this.narrow.matches)this.showTree(false);
+    this.onOpen();
+    this.showTree(false);
     this.selected=key;
     entry.button.setAttribute('aria-current','true');
     byId('inspectorTitle').textContent=entry.label;
@@ -304,6 +309,7 @@ export class SceneTree {
       row.append(element('dt',name),dd);dl.append(row);
     }
     byId('inspector').hidden=false;
+    byId('inspector').scrollTop=0;
     byId('inspectorTitle').focus({preventScroll:true});
   }
 

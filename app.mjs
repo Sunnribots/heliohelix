@@ -42,7 +42,19 @@ const models=new ModelDialog({
     }
   }
 });
-const cards=new ControlCards(el('controllerCards'),models);
+const cards=new ControlCards(el('controllerCards'),models,el('controllerTools'),()=>{
+  tree.showLayers(false);
+  tree.showTree(false);
+  tree.closeInspector();
+});
+tree.onOpen=()=>cards.close();
+const sceneInfo=el('sceneInfo');
+document.addEventListener('pointerdown',e=>{
+  if(sceneInfo.open && !sceneInfo.contains(e.target))sceneInfo.open=false;
+});
+sceneInfo.addEventListener('keydown',e=>{
+  if(e.key==='Escape')sceneInfo.open=false;
+});
 const viewFlags=['showCells','showFrustums','onlyOverlap','showRadius','showRoads','showFacing'];
 const sceneRecipes=new Map();
 const sceneFacings=new Map();
@@ -232,6 +244,7 @@ function updateTrialPanel() {
     if(s?.done && s.canContinue)summary+='　·　点击「继续推演」沿当前环道接续清洗 '+(config.mirrors.length-tasks.length)+' 面';
     if(summary!==progress.textContent)progress.textContent=summary;
   }
+  run.classList.toggle('playing',!!trialTimer);
   run.textContent=trialTimer?'暂停推演':preview?'运行几何回放':'运行镜道推演';
   el('trialReset').disabled=!s;
   const stage=moving && service.legLabel?service.legLabel:s?.phase;
@@ -462,6 +475,7 @@ function releaseScene() {
   engine=null;frame=null;config=null;startPose=null;selectedIds=Object.freeze([]);
   tree.reset();cards.reset();el('sensors').replaceChildren();el('events').replaceChildren();
   el('workbench').hidden=true;
+  sceneInfo.open=false;
 }
 async function activate(next,ids) {
   const backend=await createOccupancy(wasm);
@@ -504,6 +518,9 @@ async function activate(next,ids) {
     if(count)source+=' · '+count+' 面作业镜背向通道';
   }
   el('source').textContent=config.name+' · '+v.wheels.length+'×'+driven+' · '+source;
+  el('sceneLabel').textContent=sceneList.selectedOptions[0]?.textContent??config.name;
+  el('sceneDescription').textContent=el('source').textContent;
+  sceneInfo.open=!!config.road?.previewOnly;
   measure(initialFrame);setPreset(config.fieldContext?'wash':'vehicle');updateTrialPanel();updateDockPanel();
   el('sceneTreeToggle').focus({preventScroll:true});
   notify();

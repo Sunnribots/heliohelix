@@ -1,16 +1,17 @@
 #fieldMap {
   position:absolute;
   z-index:1;
-  right:12px;
-  bottom:12px;
-  width:min(264px,calc(100% - 24px));
+  left:var(--edge);
+  bottom:var(--edge);
+  width:min(278px,var(--available));
+  max-height:calc(100% - var(--base) - var(--edge));
   display:flex;
   flex-direction:column;
-  border:1px solid #91a69a;
-  border-radius:6px;
+  border:var(--rim);
+  border-radius:12px;
   overflow:hidden;
   background:#fbfcf8;
-  box-shadow:0 2px 9px #183d3024;
+  box-shadow:var(--lift);
   color:var(--ink);
   font-size:12px;
   font-variant-numeric:tabular-nums;
@@ -37,21 +38,25 @@
 #fieldMap .map-active::before {border-color:#137150}
 #fieldMap .map-mirror::before {width:9px;border-color:#2d659c}
 #fieldMap output {margin-left:auto}
-#fieldMap.expanded:not(.collapsed) {inset:52px 12px 12px;width:auto}
+#fieldMap.expanded:not(.collapsed) {inset:var(--edge) var(--panel-right) var(--base) var(--edge);width:auto;z-index:3}
 #fieldMap:not(.expanded) .map-detail {display:none}
 #fieldMap.collapsed {width:auto;box-shadow:none}
 #fieldMap.collapsed header {padding:1px 3px;border:0}
 #fieldMap.collapsed :is(strong,select,#fieldMapExpand,canvas,footer) {display:none}
 #fieldMap.collapsed button {min-height:29px}
-#viewport:has(.float-panel:not([hidden])) #fieldMap {display:none}
-@media(max-width:960px) {
-  .scene-area.tree-open #fieldMap {display:none}
+@media(max-width:1000px) {
+  #fieldMap {bottom:var(--base)}
 }
-@media(max-width:580px) {
-  #fieldMap {right:9px;bottom:9px}
-  #fieldMap.expanded:not(.collapsed) {inset:51px 9px 9px}
+@media(max-width:780px), (max-height:600px) {
+  #viewport:has(.float-panel:not([hidden]),#controllerCards:not([hidden])) #fieldMap {display:none}
   #fieldMap button,#fieldMap select {min-height:29px}
 }
+@media(max-width:460px) {
+  #fieldMap header {gap:2px;padding-inline:4px}
+  #fieldMap select {max-width:38%}
+  #fieldMap footer {font-size:10px;gap:3px 6px}
+}
+#viewport:has(.float-panel:not([hidden]),#controllerCards:not([hidden])) #fieldMap.expanded:not(.collapsed) {display:none}
 
 #fieldMap .map-fix::before {width:6px;height:6px;border:1.5px solid #137150;border-radius:50%}
 #fieldMap .map-gps::before {width:7px;height:7px;border:0;border-radius:50%;background:#b51466}
@@ -61,7 +66,7 @@
   clip-path:polygon(0 36%,58% 36%,58% 0,100% 50%,58% 100%,58% 64%,0 64%)
 }
 #fieldMap.multi.has-return:not(.expanded) .map-planned {display:none}
-#fieldMap.multi:not(.collapsed,.expanded) {width:min(284px,calc(100% - 24px))}
+#fieldMap.multi:not(.collapsed,.expanded) {width:min(284px,var(--available))}
 #fieldMap .map-transit::before {border-top:2px dashed #5752af}
 #fieldMap :is(.map-water,.map-charge)::before {
   content:'水';display:grid;place-items:center;width:15px;height:15px;

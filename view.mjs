@@ -935,10 +935,12 @@ export class YardView {
       // front under the backing frame just when the roller makes contact.
       this.azimuth=pose.yaw-side*2.23;
       this.elevation=.65;
-      this.distance=Math.max(20,20/Math.max(.5,this.camera.aspect));
-      const forward=this.armMode==='stowed'?4.8:2.4;
-      this.target.set(pose.x+forward*Math.cos(pose.yaw)-side*1.8*Math.sin(pose.yaw),
-        pose.y+forward*Math.sin(pose.yaw)+side*1.8*Math.cos(pose.yaw),(pose.z??0)+1.65);
+      this.distance=Math.max(20,22/Math.max(.3,this.camera.aspect));
+      // Centre the chassis and working side together. Keep a stable aim
+      // through arm deployment and leave the bottom edge for playback.
+      const forward=this.camera.aspect<.85 ? .25 : 1.1, across=side*1.6;
+      this.target.set(pose.x+forward*Math.cos(pose.yaw)-across*Math.sin(pose.yaw),
+        pose.y+forward*Math.sin(pose.yaw)+across*Math.cos(pose.yaw),(pose.z??0)+1.65);
     } else if(mode==='dock') {
       const port=this.config.vehicle.chargePort;
       const x=port?.x ?? .75, y=port?.y ?? this.config.vehicle.width/2;

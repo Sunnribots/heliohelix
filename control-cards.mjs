@@ -97,11 +97,64 @@ function element(tag,text) {
   return node;
 }
 
+// Compact labels are for the tool rail. The card, accessible name and
+// tooltip always use the full interaction name from the loaded scene.
+const tools={
+  navigation:['定位行走','M12 2v3m0 14v3M2 12h3m14 0h3 M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0 M9 15l3-7 3 7-3-1z'],
+  nextMirror:['选镜靠镜','M3 18h7l-3-3m3 3-3 3M4 11l2-7h15l-3 11h-5m-1-11-2 7M5 9h14'],
+  bow:['双弓探障','M4 19V9q0-4 4-4h1m11 14V9q0-4-4-4h-1M2 19h20M12 6v6m0 3v.3'],
+  currentMirror:['当前镜面','M3 8V4h4m10 0h4v4m0 8v4h-4M7 20H3v-4M8 8h10l-2 8H6z'],
+  ground:['地面起伏','M2 18l5-3 5 3 5-3 5 3M4 11h16M6 8l3-3h6l3 3M6 10v2m12-2v2'],
+  telescope:['清洗臂','M3 21h9M5 18l4-8 3 1-3 7zM9 7a2 2 0 1 1 4 0 2 2 0 1 1-4 0M13 6l6 4m-7-1 6 4m2-6-2 10m4-9-2 10'],
+  armParallel:['臂距调节','M3 4v16M21 4v16M6 12h12m-9-3-3 3 3 3m6-6 3 3-3 3'],
+  brushParallel:['刷头调姿','M6 18 11 3m-2 16L14 4m1 16 5-15M2 4v6l4-4m-4 4c0-4 2-6 4-7'],
+  service:['水电补给','M8 3C6 7 2 11 2 15a6 6 0 0 0 11 3M16 4l-5 8h5l-1 8 7-11h-6z']
+};
+
+function controllerTool(spec) {
+  const button=element('button'),[name,path]=tools[spec.id];
+  button.type='button';
+  button.className='viewport-tool';
+  button.dataset.controller=spec.id;
+  button.title=spec.label;
+  button.setAttribute('aria-label',spec.label);
+  button.setAttribute('aria-expanded','false');
+  button.setAttribute('aria-controls','controller-'+spec.id);
+  button.innerHTML='<svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+path+'"/></svg>';
+  button.append(element('span',name));
+  return button;
+}
+
 export class ControlCards {
-  constructor(container,models) {
+  constructor(container,models,rail,openPanel) {
     this.container=container;
     this.models=models;
+    this.rail=rail;
+    this.openPanel=openPanel;
     this.cards=[];
+    document.addEventListener('keydown',e=>{
+      if(e.key==='Escape' && this.active && !document.querySelector('dialog[open]'))this.close(true);
+    });
+  }
+
+  close(restoreFocus=false) {
+    if(!this.active)return;
+    const {article,tool}=this.active;
+    article.hidden=this.container.hidden=true;
+    tool.setAttribute('aria-expanded','false');
+    this.active=null;
+    if(restoreFocus)tool.focus({preventScroll:true});
+  }
+
+  toggle(card) {
+    const same=card===this.active;
+    this.close();
+    if(same)return;
+    this.openPanel();
+    this.active=card;
+    this.container.hidden=card.article.hidden=false;
+    card.article.scrollTop=0;
+    card.tool.setAttribute('aria-expanded','true');
   }
   load(specs) {
     this.reset();
@@ -109,6 +162,11 @@ export class ControlCards {
     for(const spec of specs) {
       const article=element('article'), header=element('header'), status=element('span','待命');
       article.className='controller-card'; article.dataset.module=spec.id;
+      const tool=controllerTool(spec);
+      this.rail.append(tool);
+      article.id='controller-'+spec.id;
+      article.hidden=true;
+      article.setAttribute('aria-label',spec.label);
       status.dataset.status='';
       header.append(element('h3',spec.label),status);
       const list=element('dl');
@@ -118,6 +176,12 @@ export class ControlCards {
         article.append(header,this.models.summary(spec));
         if(spec.id==='navigation' && this.models.settings(spec.id).model!=='ideal')metrics.push(...rtkFields);
       } else article.append(header);
+      const close=element('button','×');
+      close.className='close';
+      close.type='button';
+      close.setAttribute('aria-label','关闭交互卡片');
+      close.onclick=()=>this.close(true);
+      header.append(close);
       const fields=metrics.map(([key,label,read])=>{
         const row=element('div'), value=element('dd');
         value.dataset.metric=key;
@@ -128,7 +192,9 @@ export class ControlCards {
       count.dataset.count='';
       footer.append(element('span','迭代次数'),count);
       article.append(list,footer); this.container.append(article);
-      this.cards.push({spec,fields,status,count,missing:spec.requires?.some(id=>!selected.has(id))});
+      const card={spec,article,tool,fields,status,count,missing:spec.requires?.some(id=>!selected.has(id))};
+      tool.onclick=()=>this.toggle(card);
+      this.cards.push(card);
     }
   }
   update(context) {
@@ -142,7 +208,7 @@ export class ControlCards {
       else if(state?.done) label='已结束';
       else if(state && !running) label='已暂停';
       else if(state) label='运行中';
-      status.textContent=label;
+      if(status.textContent!==label)status.textContent=label;
       count.textContent=String(iterations);
       for(const {value,read} of fields) {
         const next=read(context);
@@ -151,6 +217,8 @@ export class ControlCards {
     }
   }
   reset() {
+    this.close();
+    this.rail.replaceChildren();
     this.container.replaceChildren();
     this.cards=[];
   }

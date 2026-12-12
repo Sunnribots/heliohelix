@@ -6,6 +6,7 @@ const path = require('node:path');
 
 const publicDemo=process.env.HELIOHELIX_PUBLIC==='1';
 const echoOnly=process.env.HELIOHELIX_ECHO==='1';
+const viewportOnly=process.env.HELIOHELIX_VIEWPORT==='1';
 const base = new URL(publicDemo ? (process.env.HELIOHELIX_PUBLIC_URL || 'https://heliohelix.sunnribot.com/') : 'https://8.141.17.78/heliohelix/');
 const toolRoot = process.env.BROWSER_TOOLS || process.env.MFOSOSS_BROWSER_TOOLS || '/opt/mfososs/diagnostics/browser-tools';
 const puppeteer = require(path.join(toolRoot,'node_modules/puppeteer-core'));
@@ -27,7 +28,7 @@ async function stageIntercept(page, releaseRoot) {
     // being changed by this candidate. Never expose them to a public build.
     if(!publicDemo && process.env.READ_INSTALLED_FIELDS==='1' &&
         (['delingha.json','delingha-aisle.json','delingha-50mw.json'].includes(name) ||
-          (echoOnly && name==='delingha-multi.json' && !fs.existsSync(path.join(root,name))))) {
+          ((echoOnly||viewportOnly) && name==='delingha-multi.json' && !fs.existsSync(path.join(root,name))))) {
       return req.respond({status:200,contentType:mime['.json'],body:fs.readFileSync('/opt/heliohelix/current/private/'+name)});
     }
     const file = path.resolve(root, name);
@@ -87,12 +88,13 @@ async function main() {
     page.on('response',r => responses.set(new URL(r.url()).pathname,r.status()));
     page.on('requestfailed',r => {if (r.resourceType() !== 'image') failed.push(r.url()+': '+r.failure()?.errorText);});
     if (process.env.STAGE_DIR) await stageIntercept(page,process.env.STAGE_DIR);
-    await page.setViewport({width:880,height:854,deviceScaleFactor:1});
+    await page.setViewport({width:viewportOnly?1512:880,height:854,deviceScaleFactor:1});
     const start=new URL(base);
-    if(!publicDemo)start.search=echoOnly?'?scene=delingha-multi&facing=tower':'?scene=factory';
+    if(!publicDemo)start.search=(echoOnly||viewportOnly)?'?scene=delingha-multi&facing=tower':'?scene=factory';
     const response=await page.goto(start.href,{waitUntil:'domcontentloaded'});
     assert.equal(response.status(),200);
-    const result=echoOnly?await exerciseEcho(page,responses):await exerciseConsole(page,temp,responses);
+    const result=viewportOnly?await exerciseViewport(page,responses):
+      echoOnly?await exerciseEcho(page,responses):await exerciseConsole(page,temp,responses);
     assert.deepEqual(faults,[]);
     assert.deepEqual(failed,[]);
     console.log(JSON.stringify({mode:process.env.STAGE_DIR?'staged':'https',url:page.url(),...result}));
@@ -104,8 +106,25 @@ async function main() {
 
 const modules=['navigation','nextMirror','bow','currentMirror','ground','telescope','armParallel','brushParallel'];
 const cardSelector='#controllerCards article[data-module]';
+const toolSelector='#controllerTools button[data-controller]';
+const tool=id=>toolSelector+'[data-controller="'+id+'"]';
+const card=id=>cardSelector+'[data-module="'+id+'"]';
 const visible=(page,selector)=>page.evaluate(sel=>Boolean(document.querySelector(sel)?.getClientRects().length),selector);
 const cardIds=page=>page.$$eval(cardSelector,nodes=>nodes.map(node=>node.dataset.module));
+
+async function checkController(page,selected) {
+  const expected=selected?[selected]:[];
+  const state=await page.evaluate((tools,cards)=>({
+    open:[...document.querySelectorAll(tools)].filter(el=>el.getAttribute('aria-expanded')==='true').map(el=>el.dataset.controller),
+    shown:[...document.querySelectorAll(cards)].filter(el=>el.getClientRects().length).map(el=>el.dataset.module)
+  }),toolSelector,cardSelector);
+  assert.deepEqual(state,{open:expected,shown:expected});
+}
+
+async function showController(page,id) {
+  if(!await visible(page,card(id)))await page.click(tool(id));
+  await checkController(page,id);
+}
 
 async function choose(page,ids) {
   await page.waitForSelector('#setupControls',{visible:true});
@@ -126,6 +145,9 @@ async function load(page,ids) {
   await page.waitForFunction(()=>!document.querySelector('#workbench').hidden &&
     !document.querySelector('#setupControls').getClientRects().length);
   assert.deepEqual((await cardIds(page)).sort(),[...ids].sort(),'Active cards must exactly match the committed configuration');
+  const tools=await page.$$eval(toolSelector,nodes=>nodes.map(node=>node.dataset.controller));
+  assert.deepEqual(tools.sort(),[...ids].sort(),'Toolbar must exactly match enabled controllers');
+  await checkController(page,null);
   for(const node of await page.$$(cardSelector)) {
     assert.ok(await node.$('[data-status]'));
     assert.ok(await node.$('[data-count]'));
@@ -146,7 +168,7 @@ async function verifyLocked(page,ids,provoke=false) {
   if(provoke) {
     const stable=await page.evaluate(async ()=>{
       const original=document.querySelector('#canvas canvas');
-      const source=document.querySelector('#source').textContent;
+      const source=document.querySelector('#sceneDescription').textContent;
       const select=document.querySelector('#scene'), check=document.querySelector('#interactionOptions input');
       const file=document.querySelector('#file'), load=document.querySelector('#loadVehicle');
       const transfer=new DataTransfer();
@@ -156,7 +178,7 @@ async function verifyLocked(page,ids,provoke=false) {
       if(file){file.files=transfer.files;file.dispatchEvent(new Event('change',{bubbles:true}));}
       load?.dispatchEvent(new MouseEvent('click',{bubbles:true}));
       await new Promise(resolve=>setTimeout(resolve,150));
-      return original===document.querySelector('#canvas canvas') && document.querySelector('#source').textContent===source;
+      return original===document.querySelector('#canvas canvas') && document.querySelector('#sceneDescription').textContent===source;
     });
     assert.ok(stable,'A stale configuration event replaced the running scene');
   }
@@ -169,6 +191,7 @@ async function unload(page) {
   await page.waitForFunction(()=>!document.querySelector('#canvas canvas') && !document.querySelector('#loadVehicle').disabled);
   assert.equal(await visible(page,'#workbench'),false);
   assert.deepEqual(await cardIds(page),[],'Previous session card DOM survived unload');
+  assert.equal(await page.$(toolSelector),null,'Toolbar buttons survived unload');
 }
 
 async function selectModel(page,value) {
@@ -190,9 +213,10 @@ async function layoutMetrics(page) {
   const info=await page.evaluate(()=>{
     const canvas=document.querySelector('#canvas canvas').getBoundingClientRect();
     return {width:innerWidth,height:innerHeight,content:document.documentElement.scrollWidth,
+      pageHeight:document.documentElement.scrollHeight,scrollY,
       canvasWidth:Math.round(canvas.width),canvasHeight:Math.round(canvas.height)};
   });
-  assert.ok(info.content<=info.width+1,JSON.stringify(info));
+  assert.ok(info.content<=info.width+1 && info.pageHeight<=info.height+1 && info.scrollY===0,JSON.stringify(info));
   assert.ok(info.canvasWidth>=info.width*.73 && info.canvasHeight>=info.height*.40,JSON.stringify(info));
   return info;
 }
@@ -228,7 +252,7 @@ async function checkLayers(page) {
 
 async function runWash(page,ids,goal) {
   const samples=await page.evaluateHandle(()=>{
-    const card=document.querySelector('[data-module="telescope"]');
+    const card=document.querySelector('#controllerCards [data-module="telescope"]');
     const sample=key=>card.querySelector('[data-metric="'+key+'"]').textContent.trim();
     const history={commands:new Set(),positions:new Set(),deployments:new Set(),velocity:false,lag:false,
       carryDistanceM:0,carrySamples:0,carryFault:null,heldJoints:null,previousCarry:null};
@@ -245,7 +269,7 @@ async function runWash(page,ids,goal) {
       if(!firstTransfer || sample('transferStage')!=='持臂移车'){history.previousCarry=null;return;}
       const joints=sample('joints'),hold=sample('jointHold'),actual=sample('actual');
       const [gap,limit]=sample('clearance').split(' / ').map(parseFloat);
-      const [x,y]=document.querySelector('[data-module="navigation"] [data-metric="position"]').textContent.split(',').map(parseFloat);
+      const [x,y]=document.querySelector('#controllerCards [data-module="navigation"] [data-metric="position"]').textContent.split(',').map(parseFloat);
       const area=document.querySelector('#trialArea').textContent.match(/累计\s*([\d.]+)/)?.[1];
       if(!history.carryFault && (actual!=='0.000 m（全缩）' || parseFloat(sample('target'))!==0 ||
         parseFloat(sample('velocity'))!==0 || parseFloat(sample('deployment'))!==100 ||
@@ -276,7 +300,7 @@ async function runWash(page,ids,goal) {
       const state=await page.evaluate(()=>Object.fromEntries(['trialPhase','trialTime','trialWaiting','trialCompleted','trialArea','message'].map(id=>[id,document.getElementById(id).textContent])));
       throw new Error(error.message+' during closed-loop cleaning: '+JSON.stringify(state));
     }
-    // Pause without scrolling far away from a 3-D canvas that is still updating.
+    // The transport remains accessible while the viewport is rendering.
     await page.click('#trialRun');
     const paused=await page.$eval('#trialTime',el=>el.textContent);
     await new Promise(resolve=>setTimeout(resolve,250));
@@ -372,6 +396,125 @@ async function checkSceneList(page,fixture) {
   assert.equal(await visible(page,'#restoreScenes'),false);
 }
 
+// Exercise the right-hand strip with real pointer events. A hidden controller
+// keeps receiving telemetry, but only the requested one may occupy the view.
+async function exerciseViewport(page,responses) {
+  const scene=publicDemo?'factory':'delingha-multi',ids=[...modules,'service'];
+  const frames=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+  const fit=async selected=>{
+    await frames();
+    await checkController(page,selected);
+    const size=await layoutMetrics(page);
+    const issues=await page.evaluate((button,panel)=>{
+      const problems=[];
+      const bounds=selector=>{
+        const el=document.querySelector(selector),r=el.getBoundingClientRect();
+        if(!r.width || !r.height || r.top< -1 || r.left< -1 || r.right>innerWidth+1 || r.bottom>innerHeight+1)
+          problems.push(selector+' clipped');
+        return r;
+      };
+      const view=bounds('#canvas canvas'),tools=bounds('#toolRail');
+      if(tools.left<view.left+view.width*.60)problems.push('tools not on right');
+      const play=document.querySelector('#trialRun').hidden?'#trialResume':'#trialRun';
+      for(const selector of [button,'#exitScene','#trialRate','#trialReset',play]) {
+        const r=bounds(selector);
+        const target=document.querySelector(selector);
+        if(!target.disabled && !target.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2)))
+          problems.push(selector+' obscured');
+      }
+      if(panel) {
+        bounds(panel+' button[data-model-for]');
+        const r=bounds('#controllerCards');
+        if(r.right>tools.left+1)problems.push('card covers toolbar');
+      }
+      return problems;
+    },tool(selected??'navigation'),selected?card(selected):null);
+    assert.deepEqual(issues,[],JSON.stringify({size,selected,issues}));
+    return size;
+  };
+  await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled);
+  assert.equal(await page.$eval('#scene',el=>el.value),scene);
+  assert.equal(responses.get(base.pathname+'delingha-multi.json'),publicDemo?undefined:200);
+  await choose(page,ids);
+  await load(page,ids);
+  await verifyLocked(page,ids);
+  await page.evaluate(()=>document.fonts.ready);
+  const desktop=await fit(null);
+  if(process.env.VIEWPORT_SCREENSHOT)await page.screenshot({path:process.env.VIEWPORT_SCREENSHOT});
+  for(const id of ids)await showController(page,id);
+  assert.deepEqual(await fit('service'),desktop,'Opening a tool resized the scene');
+  await page.click(tool('service'));
+  await checkController(page,null);
+
+  await page.select('#trialRate','5');
+  await page.click('#trialRun');
+  await showController(page,'navigation');
+  const clock=()=>page.$eval('#trialTime',el=>parseFloat(el.textContent));
+  const advance=t=>page.waitForFunction(time=>parseFloat(document.querySelector('#trialTime').textContent)>time,{},t);
+  await advance(1);
+  await fit('navigation');
+  const start=await clock();
+  await showController(page,'telescope');
+  await advance(Math.max(12,start));
+  await page.click('#trialRun');
+  const paused=await clock();
+  await fit('telescope');
+  if(process.env.VIEWPORT_CARD_SCREENSHOT)await page.screenshot({path:process.env.VIEWPORT_CARD_SCREENSHOT});
+  await page.click(card('telescope')+' [data-model-for="telescope"]');
+  await page.waitForSelector('#modelDialog[open]',{visible:true});
+  assert.ok(await page.$eval('#modelChoice',el=>el.disabled));
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('#modelDialog',{hidden:true});
+  await checkController(page,'telescope');
+  await page.keyboard.press('Escape');
+  await checkController(page,null);
+  assert.equal(await page.evaluate(()=>document.activeElement.dataset.controller),'telescope');
+  assert.equal(await clock(),paused);
+  await page.click('#trialResume');
+  await advance(paused);
+  await page.click('#trialRun');
+  await showController(page,'service');
+  await page.click('#layersToggle');
+  await page.waitForSelector('#layerTools',{visible:true});
+  await checkController(page,null);
+  await page.click('#layersClose');
+  await openNode(page,'field');
+  assert.ok(await visible(page,'#loaded'));
+  assert.equal(await visible(page,'#treePanel'),false);
+  await page.click('#treeBack');
+  await page.waitForSelector('#treePanel',{visible:true});
+  await page.click('#treeClose');
+  if(!publicDemo) {
+    if(!await visible(page,'#fieldMapCanvas'))await page.click('#fieldMapToggle');
+    await page.click('#fieldMapExpand');
+    await page.waitForSelector('#fieldMap.expanded',{visible:true});
+    await page.click('#fieldMapExpand');
+  }
+
+  const layouts=[desktop];
+  for(const [width,height] of [[880,854],[390,844]]) {
+    await page.setViewport({width,height,deviceScaleFactor:1});
+    const collapsed=await fit(null);
+    await showController(page,'service');
+    assert.deepEqual(await fit('service'),collapsed);
+    if(width===390 && process.env.VIEWPORT_MOBILE_SCREENSHOT)
+      await page.screenshot({path:process.env.VIEWPORT_MOBILE_SCREENSHOT});
+    await page.click(tool('service'));
+    await checkController(page,null);
+    layouts.push(collapsed);
+  }
+  await unload(page);
+  const subset=['navigation','ground'];
+  await choose(page,subset);
+  await load(page,subset);
+  await showController(page,'ground');
+  await fit('ground');
+  await page.click(card('ground')+' button.close');
+  await checkController(page,null);
+  await unload(page);
+  return {scene,tools:ids.length,subset,paused,layouts};
+}
+
 // HELIOHELIX_ECHO=1 covers model selection and the first GNSS epochs without
 // driving the entire service route. Exercise the same UI as the full test.
 async function exerciseEcho(page,responses) {
@@ -381,6 +524,7 @@ async function exerciseEcho(page,responses) {
   const selected=(id,loaded=false)=>page.$eval((loaded?'#controllerCards':'#interactionOptions')+
     ' [data-model-name="'+id+'"]',el=>el.dataset.model);
   const open=async(id,loaded=false)=>{
+    if(loaded)await showController(page,id);
     const button=(loaded?'#controllerCards':'#interactionOptions')+' button[data-model-for="'+id+'"]';
     await page.click(button);
     await page.waitForSelector('#modelDialog[open]',{visible:true});
@@ -472,7 +616,7 @@ async function exerciseEcho(page,responses) {
   assert.match(telemetry.echoes,/\d/);
   assert.match(telemetry.peakErrorM,/\d/);
   assert.ok(telemetry.mode && telemetry.mode!=='—');
-  await page.$eval('#controllerCards',el=>window.scrollBy(0,el.getBoundingClientRect().top-230));
+  await showController(page,'navigation');
   if(process.env.ECHO_CARDS_SCREENSHOT)await page.screenshot({path:process.env.ECHO_CARDS_SCREENSHOT});
   assert.equal((await open('navigation',true)).value,'multipath');
   assert.equal(await page.$eval(amp,el=>el.valueAsNumber),.55);
@@ -580,7 +724,7 @@ async function exerciseConsole(page,temp,responses) {
   await page.click('#trialRun');
   await page.waitForFunction(()=>parseFloat(document.querySelector('#trialTime').textContent)>.1);
   assert.equal(await visible(page,'#trialWaiting'),true);
-  assert.match(await page.$eval('[data-module="armParallel"]',el=>el.textContent),/缺少|等待/);
+  assert.match(await page.$eval(card('armParallel'),el=>el.textContent),/缺少|等待/);
   // Exit from a running trial exercises timer disposal.
   await unload(page);
 
@@ -671,7 +815,7 @@ async function exerciseConsole(page,temp,responses) {
     await load(page,configured);
     assert.equal(responses.get(base.pathname+'delingha.json'),200);
     assert.equal(await page.$eval('#trialTitle',el=>el.textContent),'规划线几何回放');
-    assert.match(await page.$eval('#source',el=>el.textContent),/起点车身净空不足/);
+    assert.match(await page.$eval('#sceneDescription',el=>el.textContent),/起点车身净空不足/);
     await page.select('#trialRate','10');
     await page.click('#trialRun');
     await page.waitForFunction(()=>document.querySelector('#trialPhase').textContent==='已到路段终点',{timeout:90000});
@@ -865,7 +1009,7 @@ async function checkField50(page,responses) {
   if(process.env.MULTI_SETUP)await page.screenshot({path:process.env.MULTI_SETUP});
   await load(page,[...modules,'service']);
   assert.equal(await page.$eval('#trialRate',el=>el.value),'tour');
-  assert.match(await page.$eval('#source',e=>e.textContent),/通行线.*推算.*新增 2 处为仿真候选/);
+  assert.match(await page.$eval('#sceneDescription',e=>e.textContent),/通行线.*推算.*新增 2 处为仿真候选/);
   assert.match(await page.$eval('#routeProgress',e=>e.textContent),/第 58 环.*第 59 环/);
   await checkSupplyMap(page);
   await checkSupplyReturn(page);
