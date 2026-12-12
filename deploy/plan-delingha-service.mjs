@@ -71,6 +71,16 @@ function choose() {
 }
 
 input.heliohelix.service.stations=choose();
+// Persist the resolved working poses for raw consumers as well as the
+// configurable runtime. Source coordinates and the five DT fixes stay intact.
+for(const [index,m] of scene.mirrors.entries()) {
+  Object.assign(input.geometry.mirrors[index],{azimuth:m.azimuth,tilt:m.tilt,stationM:m.stationM});
+}
+for(const [index,m] of scene.service.obstacleMirrors.entries()) {
+  Object.assign(input.heliohelix.service.obstacleMirrors[index],{
+    azimuth:m.azimuth,tilt:m.tilt,cleaningRoadId:m.cleaningRoadId
+  });
+}
 importScene(input);
 process.stderr.write('通过车辆扫掠校核的规划补给位：'+input.heliohelix.service.stations.map(s=>s.kind+' '+s.roadStationM+' m').join('、')+'\n');
 process.stdout.write(JSON.stringify(input)+'\n');

@@ -1,6 +1,7 @@
 // The tree is a view of the loaded scene and its current 50 m neighbourhood.
 import {DEFAULT_COUNTERWEIGHT} from './arm-geometry.mjs';
 import {shelterEnvelope} from './docking.mjs';
+import {routeLength} from './scene.mjs';
 import {vehicleMassProperties} from './truck.mjs';
 
 const byId = id => document.getElementById(id);
@@ -17,6 +18,13 @@ function mirrorSectionRows(mirror,road) {
   if(typeof id==='string' && id)rows.push(['所属作业段',id]);
   if(side==='right'||side==='left')rows.push(['作业侧（沿行车方向）',side==='right'?'右侧':'左侧']);
   if(Number.isFinite(mirror.stationM))rows.push(['作业里程',metres(mirror.stationM)]);
+  if(mirror.alignment) {
+    const {yaw,ringId,planned,distance}=mirror.alignment;
+    const error=Math.asin(Math.abs(Math.cos(mirror.azimuth-yaw)));
+    rows.push(['清洗通道',(ringId?'第 '+ringId+' 环':'镜道')+(planned?'（推算）':'')],
+      ['镜心至中心线',metres(distance)],['镜面与道路夹角',degrees(error)],
+      ['正面方向',Math.cos(mirror.azimuth-yaw+(mirror.alignment.side==='left'?1:-1)*Math.PI/2)>0?'朝向通道':'背向通道']);
+  } else if(mirror.radialEstimate)rows.push(['朝向依据','未匹配镜道，按塔位径向估计']);
   return rows;
 }
 
@@ -124,10 +132,37 @@ export class SceneTree {
     const environment=this.group(tree,'镜场环境',true).branches;
     this.node(environment,'field','注册场域');
     this.node(environment,'route','作业通道',()=>[
+      ...(config.fieldContext?.sourcePoints?[
+        ['数据来源','SOSSIM · DT V'+config.provenance.geometryRevision],
+        ['通道依据',config.road.editorLink&&config.road.evidence==='operator_confirmed'?'人工编辑并复核的环道段':config.road.evidence],
+        ['原始路径',config.fieldContext.sourcePoints.length+' 点 · '+metres(config.fieldContext.sourceLengthM)],
+        ['推演路径',(config.fieldContext.interpolated?'复核点间曲线插值 · ':'')+metres(routeLength(config.route))],
+        ...(config.provenance.slice?.connections?[
+          ['起点接续',config.provenance.slice.connections.start],
+          ['终点接续',config.provenance.slice.connections.end],
+          ['行驶依据','DT 人工补接线，缺少实车轨迹']
+        ]:[]),
+        ['补给支路','仿真规划，未现场核验'],
+        ['快照编号',config.provenance.snapshotId]
+      ]:[]),
       ['路段',config.road?.key||config.road?.id||'—'],
       ['路面',({unpaved:'未铺装',asphalt:'柏油',paved:'硬化'})[config.road?.surface]??(config.road?.surface||'未标注')],
       ['通道宽度',metres(config.road?.width)],['路径点',config.route.length+' 个']
     ]);
+    if(config.fieldContext) {
+      const {roads,tower}=config.fieldContext;
+      this.node(environment,'network','周边路网与集热塔',()=>[
+        ['当前环道',config.road.ringId?'第 '+config.road.ringId+' 环':'—'],
+        ['切片路段',roads.length+' 段，含 '+roads.filter(r=>r.planned).length+' 段推算线'],
+        ['线型','实线为复核或影像线，虚线为推算线'],
+        ['主干道','橙色 · '+roads.filter(r=>r.kind==='main').length+' 段'],
+        ...(tower?[
+          ['集热塔坐标',coordinates(tower)],
+          ['塔位依据',tower.evidence==='image_interpreted'?'本场影像判读':tower.evidence],
+          ['当前距塔',()=>metres(Math.hypot(tower.x-this.telemetry.pose.x,tower.y-this.telemetry.pose.y))]
+        ]:[])
+      ]);
+    }
     this.mirrorList=this.group(environment,'附近定日镜',false);
     this.mirrorList.summary.id='nearMirrorsToggle';
     this.mirrorCount=element('span','0');this.mirrorCount.className='node-count';

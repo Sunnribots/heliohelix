@@ -1,3 +1,4 @@
+import {FieldMap} from './field-map.mjs';
 import {Engine} from './engine.mjs';
 import {CleaningTrial, INTERACTIONS} from './interactions.mjs';
 import {DockingTrial} from './docking.mjs';
@@ -13,19 +14,19 @@ const fmt=new Intl.NumberFormat('zh-CN');
 const publicDemo=document.body.dataset.edition==='public';
 el('fieldEntry').hidden=!publicDemo;
 if(!publicDemo) {
-  el('scene').add(new Option('德令哈中控 · 实际通道与补给','delingha-aisle'));
+  el('scene').add(new Option('德令哈第 39 环 · DT 人工标绘段','delingha-aisle'));
   el('scene').add(new Option('德令哈中控 · V31 原始切片','delingha'));
 }
 const tree=new SceneTree();
 const cards=new ControlCards(el('controllerCards'));
-const viewFlags=['showCells','showFrustums','onlyOverlap','showRadius'];
+const viewFlags=['showCells','showFrustums','onlyOverlap','showRadius','showRoads','showFacing'];
 const sceneRecipes=new Map();
 const recipeKey=source=>source==='factory-small'?'factory':source;
 const setupIntro='选择场景和交互后，加载清洗车辆。';
 const phases={idle:'待命',approach:'驶入维护位',align:'校正车位',settle:'停车确认',
   'awaiting-connection':'已停稳，等待人工接电',connect:'人工接电中',charging:'充电中',full:'已充满',disconnected:'已断开',fault:'对接中止'};
 let wasm, pendingScene=null, pendingSource='factory', preparing=false, loading=false, sequence=0;
-let config=null, engine, view, frame, occupancy, startPose, selectedIds=Object.freeze([]);
+let config=null, engine, view, fieldMap, frame, occupancy, startPose, selectedIds=Object.freeze([]);
 let selectedVoxel=null, displaySensorMask=0, activeIds=new Set();
 let trial=null, trialState=null, trialTimer=null, trialClock=0, trialTime=0, trialCarry=0;
 let dock=null, dockView=null, dockState=null, dockTimer=null, dockClock=0, savedPreset='vehicle';
@@ -91,6 +92,7 @@ function measure(initialFrame) {
   recordActivity('加载',[...now].filter(id=>!activeIds.has(id)));
   recordActivity('卸载',[...activeIds].filter(id=>!now.has(id)));
   activeIds=now;
+  fieldMap.update(pose,frame.mirrors);
   tree.update(frame,{pose,arm:view.armGeometry,meters:trialState?.meters??0,service:trialState?.service});
   inspect();
   draw();
@@ -306,6 +308,7 @@ el('dockConnect').onclick=()=>{
 el('dockBoost').onclick=()=>{if(dockState?.phase==='charging')tickDock(600);};
 function releaseScene() {
   clearTrial();disconnectDock();dock=null;selectedVoxel=null;activeIds.clear();
+  fieldMap?.dispose();fieldMap=null;
   view?.dispose();view=null;occupancy?.dispose();occupancy=null;
   engine=null;frame=null;config=null;startPose=null;selectedIds=Object.freeze([]);
   tree.reset();cards.reset();el('sensors').replaceChildren();el('events').replaceChildren();
@@ -331,6 +334,9 @@ async function activate(next,ids) {
     inspect();
   };
   tree.load(config);
+  el('washView').hidden=!config.fieldContext;
+  el('fieldLayers').hidden=!config.fieldContext;
+  fieldMap=new FieldMap(el('viewport'),config);
   cards.load(INTERACTIONS.filter(spec=>selectedIds.includes(spec.id)));
   el('resolution').value='all';
   for(const id of viewFlags) el(id).checked=el(id).defaultChecked;
@@ -338,7 +344,7 @@ async function activate(next,ids) {
   setSensors();
   const v=config.vehicle,driven=v.wheels.filter(w=>w.driven).length;
   el('source').textContent=config.name+' · '+v.wheels.length+'×'+driven+' · '+config.source;
-  measure(initialFrame);setPreset('vehicle');updateTrialPanel();updateDockPanel();
+  measure(initialFrame);setPreset(config.fieldContext?'wash':'vehicle');updateTrialPanel();updateDockPanel();
   el('sceneTreeToggle').focus({preventScroll:true});
   notify();
 }

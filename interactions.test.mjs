@@ -480,3 +480,45 @@ test('可见作业镜前方的背景镜能封堵靠镜线路，车身包络触�
   assert.ok(state.waiting.some(text=>text.includes('blocked-entry')));
   assert.ok(state.pose.x<x+1);
 });
+
+function narrowMappedAisle(lateral){
+  const demo=createDemo(),m={...demo.mirrors[0],x:0,y:-lateral,stationM:30};
+  return importScene({...demo,provenance:{kind:'native'},route:[{x:-30,y:0},{x:30,y:0}],
+    road:{id:'mapped',width:4},mirrors:[m],terrain:{...demo.terrain,amplitudeM:0},service:{stations:[]}});
+}
+
+test('四米通道中从完整刷洗行程选取工位，保留预靠间隙与实体车身扫掠',()=>{
+  const scene=narrowMappedAisle(3.65),engine=new Engine(scene);
+  const trial=new CleaningTrial(scene,all.filter(id=>id!=='service'));
+  let state=trial.snapshot(),minGap=Infinity,sawPrecontact=false;
+  for(let i=0;i<1800 && !state.done;i++) {
+    state=advance(trial,engine,1);
+    const {y,yaw}=state.pose;
+    minGap=Math.min(minGap,scene.road.width/2-Math.abs(y)-scene.vehicle.length/2*Math.abs(Math.sin(yaw))-
+      scene.vehicle.transportWidth/2*Math.abs(Math.cos(yaw)));
+    if(trial.standoffReached && Math.abs(state.gapM-scene.vehicle.arm.servo.approachGapM)<.015)sawPrecontact=true;
+  }
+  assert.deepEqual(state.completedIds,[scene.mirrors[0].id],JSON.stringify(state.unreachable));
+  assert.ok(Math.abs(state.cleanedAreaM2-20.3)<1e-8);
+  assert.ok(sawPrecontact);
+  assert.ok(minGap>=-1e-6,'前后车角不能压出已知通道');
+});
+
+test('车身中心符合四米通道但横摆导致端部越界时拒绝靠镜',()=>{
+  const scene=narrowMappedAisle(4.2),trial=new CleaningTrial(scene,['nextMirror']);
+  const m=scene.mirrors[0];
+  // The centreline cubic moves less than 0.18 m sideways. The front/rear
+  // overhang at the initial heading exceeds the 0.415 m available envelope.
+  const p={start:-12,entry:0,exit:3,runway:12,initialSlope:.10,
+    initialLateral:4.2,desired:4.2,tangent:{x:1,y:0},front:{x:0,y:1}};
+  assert.match(trial.canApproach(m,p),/通道/);
+});
+
+test('全伸仍不可达的镜面保留零覆盖和量化差额',()=>{
+  const scene=narrowMappedAisle(5.9),engine=new Engine(scene);
+  const trial=new CleaningTrial(scene,all.filter(id=>id!=='service'));
+  const end=advance(trial,engine,1200);
+  assert.equal(end.done,true);assert.equal(end.cleanedAreaM2,0);
+  assert.deepEqual(end.completedIds,[]);
+  assert.ok(end.unreachable.some(r=>r.id===scene.mirrors[0].id && /全伸压刷上限.*尚差/.test(r.reason)),JSON.stringify(end.unreachable));
+});

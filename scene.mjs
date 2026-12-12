@@ -1,3 +1,4 @@
+import {alignFieldMirrors,interpolateRing} from './ring-geometry.mjs';
 import {TRUCK_SIZE, normalizeTruck, truckSensors, transportWidth} from './truck.mjs';
 import {normalizeDocking} from './docking.mjs';
 import {normalizeArm,ARM_DEFAULTS,DEFAULT_COUNTERWEIGHT} from './arm-geometry.mjs';
@@ -179,8 +180,8 @@ function serviceOptions(service, route, mirrors=[]) {
           mirrorIds.add(m.id);
           return false;
         })) throw Error('补给路径的障碍镜面几何或编号无效');
-    config.obstacleMirrors = service.obstacleMirrors.map(({id,x,y,z,azimuth,tilt,width,height,cols,rows,evidence})=>({
-      x,y,azimuth,tilt,width,height,...(id===undefined?{}:{id}),...(z===undefined?{}:{z}),
+    config.obstacleMirrors = service.obstacleMirrors.map(({id,x,y,z,azimuth,tilt,width,height,cols,rows,evidence,cleaningRoadId})=>({
+      x,y,azimuth,tilt,width,height,...(typeof cleaningRoadId==='string'?{cleaningRoadId}:{}),...(id===undefined?{}:{id}),...(z===undefined?{}:{z}),
       ...(cols===undefined?{}:{cols}),...(rows===undefined?{}:{rows}),...(typeof evidence==='string'?{evidence}:{})}));
   }
   for (const key of resourceFields) {
@@ -307,6 +308,27 @@ function checkedRoute(rows, relative = true) {
   return rows.map(p => ({x: p.x, y: p.y, ...(p.z === undefined ? {} : {z: p.z})}));
 }
 
+function checkedContext(input) {
+  if(input==null)return null;
+  if(!Array.isArray(input.roads)||input.roads.length>4000)throw Error('周边路网格式无效');
+  const ids=new Set();
+  let count=0;
+  const roads=input.roads.map(road=>{
+    if(!road || typeof road.id!=='string'||!road.id||ids.has(road.id)||
+        !['ring','aisle','main'].includes(road.kind))throw Error('周边道路编号或类型无效');
+    ids.add(road.id);
+    const points=checkedRoute(road.points);
+    count+=points.length;
+    if(count>100000)throw Error('周边道路点数超过范围');
+    return {...road,points,ringId:road.ringId==null?null:String(road.ringId),planned:road.planned===true};
+  });
+  const tower=input.tower;
+  if(tower!=null&&(!validPoint(tower)||!safeWorldPoint(tower)))throw Error('集热塔坐标无效');
+  const radiusM=input.radiusM??150;
+  if(!Number.isFinite(radiusM)||radiusM<1||radiusM>2000)throw Error('周边地图范围无效');
+  return {roads,tower:tower??null,radiusM};
+}
+
 function validateWorkSections(workSections,route) {
   const length=routeLength(route);
   const sectionIds=new Set();
@@ -371,7 +393,8 @@ export function importScene(doc, options = {}) {
   }
   const snapshot = doc.snapshot ?? doc;
   const geometry = snapshot.geometry ?? snapshot;
-  const config = {...doc.heliohelix, ...options};
+  const config = {...snapshot.heliohelix,...doc.heliohelix, ...options};
+  const fieldContext=checkedContext(config.fieldContext??doc.fieldContext);
   if (Array.isArray(doc.route) && Array.isArray(doc.mirrors)) {
     if (!doc.mirrors.every(validPoint)) throw new Error('场景镜面缺少有效的米制坐标');
     const mirrors=checkedMirrors(doc.mirrors,config.mirrorDefaults,config.mirrorOverrides ?? {},{x:0,y:0});
@@ -419,7 +442,7 @@ export function importScene(doc, options = {}) {
       ...interactionOptions(config.interactions ?? doc.interactions ?? vehicle.interactions),
       ...serviceOptions(config.service ?? doc.service,route,mirrors),
       ...(config.terrain??doc.terrain ? {terrain:checkedTerrain(config.terrain??doc.terrain)} : {}),sensors,mirrors,
-      road,route};
+      road,route,...(fieldContext?{fieldContext}:{})};
   }
   if (!Array.isArray(geometry.mirrors) || !Array.isArray(geometry.roads)) throw new Error('快照需包含 mirrors 和 roads 数组');
   if (geometry.mirrors.some(Array.isArray) || geometry.roads.some(Array.isArray)) {
@@ -451,11 +474,27 @@ export function importScene(doc, options = {}) {
   if (!road) throw new Error('快照没有可用的连续路段');
   const original = checkedRoute(road.points, false);
   const origin = {x: original[0].x, y: original[0].y};
-  const route = checkedRoute(original.map(p => ({...p, x: p.x - origin.x, y: p.y - origin.y})));
+  const fixes=checkedRoute(original.map(p=>({...p,x:p.x-origin.x,y:p.y-origin.y})));
+  const pose=config.cleaningPose;
+  const route=pose?.interpolateRing && road.role==='circumferential'?interpolateRing(fixes):fixes;
+  const active=fieldContext?.roads.find(r=>r.id===road.id);
+  if(active) {
+    active.points=route;
+    fieldContext.sourcePoints=fixes;
+    fieldContext.sourceLengthM=routeLength(fixes);
+    fieldContext.interpolated=route!==fixes;
+  }
   const field = road.site_id ?? siteId;
   const fieldRows = geometry.mirrors.filter(m => m && (!field || m.site_id === field));
   const placed = fieldRows.filter(validPoint);
-  const mirrors = checkedMirrors(placed, config.mirrorDefaults, config.mirrorOverrides ?? {}, origin);
+  let mirrors = checkedMirrors(placed, config.mirrorDefaults, config.mirrorOverrides ?? {}, origin);
+  const supply=serviceOptions(config.service,route,mirrors);
+  if(pose) {
+    if(!active||!Number.isFinite(pose.tilt)||pose.tilt<=0||pose.tilt>Math.PI/2)throw Error('清洗姿态需提供作业环道与有效倾角');
+    const aligned=alignFieldMirrors(mirrors,supply.service?.obstacleMirrors??[],fieldContext,active,pose.tilt,config.mirrorOverrides);
+    mirrors=aligned.tasks;
+    if(supply.service?.obstacleMirrors)supply.service.obstacleMirrors=aligned.obstacles;
+  }
   const version = snapshot.baseline_id ?? snapshot.version?.version_id ?? snapshot.layout?.id ?? snapshot.geometry_revision ?? null;
   const slice = snapshot.scene_slice;
   const section = slice?.mirrorSide && {id:'selected-field-aisle',fromM:0,mirrorSide:slice.mirrorSide};
@@ -465,9 +504,9 @@ export function importScene(doc, options = {}) {
       slice?.displayName ?? (road.key || road.id),slice?.source ?? '三维姿态为模板'].filter(Boolean).join(' · '),
     ...actorOptions(config.actors),
     ...interactionOptions(config.interactions ?? snapshot.interactions ?? vehicle.interactions),...(config.terrain ? {terrain:checkedTerrain(config.terrain)} : {}),
-    vehicle, docking:dockingFor(vehicle,config.docking), sensors, route, mirrors,...serviceOptions(config.service,route,mirrors),
+    vehicle, docking:dockingFor(vehicle,config.docking), sensors, route, mirrors,...supply,...(fieldContext?{fieldContext}:{}),
     road: {id: road.id, key: road.key, width: road.width_m, oneWay: road.one_way === true, role: road.role,
-      siteId: field, surface: road.surface, evidence: road.evidence ?? null, from: road.from, to: road.to,
+      siteId: field, editorLink:road.editor_link===true, ...(road.ring_id!=null?{ringId:String(road.ring_id)}:{}), surface: road.surface, evidence: road.evidence ?? null, from: road.from, to: road.to,
       ...(section?{workSections:[section]}:{})},
     provenance: {kind: 'sossim', baselineId: snapshot.baseline_id ?? null, snapshotId: snapshot.snapshot_id ?? null, slice: snapshot.scene_slice ?? null, geometryRevision: snapshot.geometry_revision ?? null,
       projectId: snapshot.project?.id ?? null, version, siteId: field, anchor: snapshot.anchor ?? null, origin,

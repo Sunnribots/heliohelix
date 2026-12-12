@@ -115,7 +115,7 @@ function approachPlan(vehicle,m,pose,routeYaw) {
   const start=dot(relative,tangent), runway=enter-start;
   // A mirror already passed or observed too late needs a new pass.
   if(runway<-.12)return passedEntry;
-  let desired=lateral;
+  let desired=lateral,minOffset=lateral,maxOffset=lateral;
   if(vehicle.arm) {
     const dz=m.z-pose.z+Math.cos(m.tilt)*(vehicle.arm.brushDiameter/2-contactDeflection);
     const aim={panelTilt:m.tilt,centerZ:dz};
@@ -126,17 +126,18 @@ function approachPlan(vehicle,m,pose,routeYaw) {
     if(horizontalNormal<1e-6)return '镜面姿态无法沿侧向建立清洗接触';
     const offsetForGap=(arm,gap)=>side*arm.brushCenter.y+
       (arm.brushRadius+gap-(pose.z+arm.brushCenter.z-m.z)*verticalNormal)/horizontalNormal;
-    const minOffset=offsetForGap(closed,vehicle.arm.servo.approachGapM);
-    const maxOffset=offsetForGap(extended,-contactDeflection);
+    minOffset=offsetForGap(closed,vehicle.arm.servo.approachGapM);
+    maxOffset=offsetForGap(extended,-contactDeflection);
     if(minOffset>maxOffset)return '预靠间距与伸臂可达范围没有交集';
     const reserve=Math.min(.055,(maxOffset-minOffset)*.15);
     const withdrawalReserve=Math.min(.20,(maxOffset-minOffset)*.30);
     desired=clamp(lateral,minOffset+withdrawalReserve,maxOffset-reserve);
   }
-  if(desired<vehicle.transportWidth/2+m.height*Math.cos(m.tilt)/2+.15)return '靠镜工位的车体至镜面横向净空不足';
-  if(Math.abs(desired-lateral)>Math.max(.4,runway*.55))return '剩余进镜距离不足以调整至作业横距';
+  minOffset=Math.max(minOffset,vehicle.transportWidth/2+m.height*Math.cos(m.tilt)/2+.15);
+  if(minOffset>maxOffset)return '靠镜工位的车体至镜面横向净空不足';
+  desired=clamp(desired,minOffset,maxOffset);
   const initialSlope=(Math.cos(pose.yaw)*front.x+Math.sin(pose.yaw)*front.y)/Math.cos(angular);
-  return {tangent,front,heading,side,mode,desired,entry:enter,exit,start,runway:Math.max(.001,runway),
+  return {tangent,front,heading,side,mode,desired,minOffset,maxOffset,entry:enter,exit,start,runway:Math.max(.001,runway),
     initialSlope,initialLateral:lateral,position:start,stage:'approach',passes:0};
 }
 
@@ -147,6 +148,48 @@ function pathAt(m,p,s) {
   const slope=s>=p.entry?0:(p.desired-p.initialLateral)*(6*k-6*k2)/p.runway+p.initialSlope*(3*k2-4*k+1);
   return {x:m.x+p.tangent.x*s+p.front.x*lateral, y:m.y+p.tangent.y*s+p.front.y*lateral,
     yaw:Math.atan2(p.tangent.y+p.front.y*slope,p.tangent.x+p.front.x*slope),slope};
+}
+
+// Cover the chassis centre *axis*, from the rear to the front overhang, by
+// the union of road segments eroded by the truck half-width. Sweeping that
+// axis with the half-width disc contains the whole truck rectangle. Checking
+// its middle alone would miss the outside front corner while steering.
+function bodyInsideLane(pose,halfLength,limit,segments) {
+  const ux=Math.cos(pose.yaw),uy=Math.sin(pose.yaw),intervals=[];
+  function add(lo,hi) {
+    if(lo<=hi && hi>=-halfLength && lo<=halfLength)intervals.push([lo,hi]);
+  }
+  for(const s of segments) {
+    const sx=s.dx/s.len,sy=s.dy/s.len,px=pose.x-s.a.x,py=pose.y-s.a.y;
+    const longitudinal=px*sx+py*sy,transverse=-px*sy+py*sx;
+    if(Math.abs(transverse)>limit+halfLength || longitudinal< -halfLength-limit || longitudinal>s.len+halfLength+limit)continue;
+    let lo=-halfLength,hi=halfLength;
+    const clip=(x,dx,min,max)=>{
+      if(Math.abs(dx)<1e-10) {if(x<min || x>max)hi=-Infinity;return;}
+      const a=(min-x)/dx,b=(max-x)/dx;
+      lo=Math.max(lo,Math.min(a,b));hi=Math.min(hi,Math.max(a,b));
+    };
+    // At the initial pose the rear overhang already occupies half a truck
+    // length behind route[0]. Only this starting footprint is included.
+    clip(longitudinal,ux*sx+uy*sy,s.station===0?-halfLength:0,s.len);
+    clip(transverse,-ux*sy+uy*sx,-limit,limit);
+    if(lo<=-halfLength && hi>=halfLength)return true;
+    add(lo,hi);
+    for(const endpoint of [s.a,{x:s.a.x+s.dx,y:s.a.y+s.dy}]) {
+      const dx=endpoint.x-pose.x,dy=endpoint.y-pose.y;
+      const along=dx*ux+dy*uy,across=dy*ux-dx*uy;
+      if(Math.abs(across)>limit)continue;
+      const reach=Math.sqrt(Math.max(0,limit*limit-across*across));
+      add(along-reach,along+reach);
+    }
+  }
+  let end=-halfLength;
+  for(const [lo,hi] of intervals.sort((a,b)=>a[0]-b[0])) {
+    if(lo>end+1e-8)break;
+    end=Math.max(end,hi);
+    if(end>=halfLength-1e-8)return true;
+  }
+  return false;
 }
 
 // A lower bound on separation: project each physical capsule onto the three
@@ -307,6 +350,7 @@ export class CleaningTrial {
   canApproach(m,p) {
     const vehicle=this.scene.vehicle, radius=vehicle.drive.minTurnRadiusM??6;
     const change=p.desired-p.initialLateral;
+    if(Math.abs(change)>Math.max(.4,p.runway*.55))return '剩余进镜距离不足以调整至作业横距';
     // |h''| bounds curvature |h''|/(1+h'²)^(3/2) over this cubic.
     // h'' is linear so its maximum absolute value occurs at an endpoint.
     const first=6*change/(p.runway*p.runway)-4*p.initialSlope/p.runway;
@@ -328,15 +372,48 @@ export class CleaningTrial {
     const limit=(corridor-vehicle.transportWidth)/2;
     if(limit<0)return '车辆通行外宽超过作业通道';
     const nearby=this.routeSegments.filter(s=>s.station<=this.meters+60 && s.station+s.len>=this.meters-20);
-    const samples=Math.ceil((p.exit-p.start)/.5);
+    const samples=Math.max(1,Math.ceil((p.exit-p.start)/.25));
+    // Reject a work strip that does not fit before testing every approach pose.
+    for(const s of [p.entry,p.exit]) {
+      if(!bodyInsideLane(pathAt(m,p,s),vehicle.length/2,limit,nearby))return '靠镜路径超出已知作业通道';
+    }
     for(let i=0;i<=samples;i++) {
-      const {x,y}=pathAt(m,p,p.start+(p.exit-p.start)*i/samples);
-      if(!nearby.some(s=>{
-        const t=clamp(((x-s.a.x)*s.dx+(y-s.a.y)*s.dy)/(s.len*s.len),0,1);
-        return Math.hypot(x-s.a.x-s.dx*t,y-s.a.y-s.dy*t)<=limit;
-      }))return '靠镜路径超出已知作业通道';
+      if(!bodyInsideLane(pathAt(m,p,p.start+(p.exit-p.start)*i/samples),vehicle.length/2,limit,nearby))
+        return '靠镜路径超出已知作业通道';
     }
     return null;
+  }
+
+  planApproach(m,heading) {
+    const p=approachPlan(this.scene.vehicle,m,this.pose,heading);
+    if(typeof p==='string')return {reason:p,rank:p===passedEntry?1:2};
+    const reason=this.canApproach(m,p);
+    if(!reason)return {plan:p};
+    if(this.scene.provenance?.kind==='template' || !Number.isFinite(this.scene.road?.width))return {reason,rank:3};
+    if(reason==='靠镜路径超出已知作业通道') {
+      let roadDistance=Infinity;
+      for(const s of this.routeSegments) {
+        const dx=m.x-s.a.x,dy=m.y-s.a.y,t=clamp((dx*s.dx+dy*s.dy)/(s.len*s.len),0,1);
+        roadDistance=Math.min(roadDistance,Math.hypot(dx-t*s.dx,dy-t*s.dy));
+      }
+      // When the roller crosses the face centre, the corresponding point on
+      // the chassis axis must be inside the eroded lane. The triangle
+      // inequality gives a necessary stand-off regardless of approach shape.
+      const needed=roadDistance-(this.scene.road.width-this.scene.vehicle.transportWidth)/2;
+      if(needed>p.maxOffset+.001)return {rank:4,reason:'通道内作业横距至少 '+needed.toFixed(3)+
+        ' m，全伸压刷上限 '+p.maxOffset.toFixed(3)+' m，尚差 '+(needed-p.maxOffset).toFixed(3)+' m'};
+    }
+    // The withdrawal reserve is preferred for a carried transfer. A stationary
+    // wash can use every stand-off between the real precontact and contact
+    // end stops. Try the exact limits as well as the interior of that interval.
+    const n=Math.max(1,Math.ceil((p.maxOffset-p.minOffset)/.025));
+    const offsets=Array.from({length:n+1},(_,i)=>p.minOffset+(p.maxOffset-p.minOffset)*i/n)
+      .sort((a,b)=>Math.abs(a-p.desired)-Math.abs(b-p.desired));
+    for(const desired of offsets) {
+      const next={...p,desired};
+      if(!this.canApproach(m,next))return {plan:next};
+    }
+    return {reason,rank:3};
   }
 
   acquire(visible,routeYaw) {
@@ -350,17 +427,15 @@ export class CleaningTrial {
       if(!this.workMirrorIds.has(m.id))continue;
       if(this.completed.has(m.id))continue;
       if(section && m.workSection && m.workSection!==section.id)continue;
-      const plan=approachPlan(this.scene.vehicle,m,this.pose,routeYaw);
-      const rejected=typeof plan==='string'?plan:this.canApproach(m,plan);
+      const {plan,reason:rejected,rank}=this.planApproach(m,routeYaw);
       if(rejected){
         // A later observation from beyond the mirror does not explain why an earlier approach failed.
         // Prefer the actual swept-path check over a later geometric entry condition for this same mirror.
-        const rank=typeof plan!=='string'?3:rejected===passedEntry?1:2;
         const previous=this.approachRejections.get(m.id);
         if(!previous||rank>previous.rank){
           this.approachRejections.set(m.id,{id:m.id,reason:rejected,meters:this.meters,rank});this.rejectionRows=null;
         }
-        if(typeof plan!=='string')reason=rejected;
+        if(rank>=3)reason=rejected;
         continue;
       }
       if(this.approachRejections.delete(m.id))this.rejectionRows=null;
@@ -493,8 +568,8 @@ export class CleaningTrial {
       neighbours[1] && neighbours[1].p.station-neighbours[0].p.station<.50 ||
       neighbours[0].p.station-source.station>g.transferMaxSpacingM ||
       Math.hypot(next.x-m.x,next.y-m.y)>g.transferMaxSpacingM)return false;
-    const plan=approachPlan(v,next,this.pose,routeTarget?.yaw??this.pose.yaw);
-    if(typeof plan==='string' || plan.side!==this.plan.side || this.canApproach(next,plan) || plan.runway<.2)return false;
+    const {plan}=this.planApproach(next,routeTarget?.yaw??this.pose.yaw);
+    if(!plan || plan.side!==this.plan.side || plan.runway<.2)return false;
     const arm=armPose(v,this.armMode,this.armExtensionM,this.armControl);
     const t={fromId:m.id,toId:next.id,stage:'withdraw',aim:{...this.armControl,boomPitch:arm.pitch},
       heldBoomPitchRad:arm.pitch,heldBoomYawRad:arm.yaw,holdExtensionM:0,

@@ -248,3 +248,38 @@ test('旧版厂内导出仅迁移原装肩轴和侧测距安装点，保留显�
   legacy.vehicle.arm.mountX=.97;
   assert.equal(importScene(legacy).vehicle.arm.shoulderForward,.46);
 });
+
+test('ring cleaning interpolates the DT fixes and faces glass on both sides toward the road',()=>{
+  const points=[p(100,200),p(126,200),p(152,204),p(178,212)];
+  const mirrors=[{id:'left',x:120,y:204},{id:'right',x:141,y:198}];
+  const input={geometry:{roads:[{id:'ring',role:'circumferential',points,width_m:4}],mirrors},
+    heliohelix:{cleaningPose:{tilt:1.4,interpolateRing:true},fieldContext:{roads:[
+      {id:'ring',kind:'ring',ringId:'39',points:points.map(q=>p(q.x-100,q.y-200))},
+      {id:'other',kind:'ring',ringId:'38',planned:true,points:[p(60,16),p(0,16)]}
+    ],tower:p(0,250)},service:{stations:[],obstacleMirrors:[
+      {id:'bg',width:5.8,height:3.5,x:30,y:13,cleaningRoadId:'other',azimuth:0,tilt:1},
+      {id:'gap',width:5.8,height:3.5,x:20,y:3.7,cleaningRoadId:'other',azimuth:0,tilt:1}
+    ]}}};
+  const original=structuredClone(input);
+  const s=importScene(input);
+  assert.deepEqual(input,original);
+  assert.deepEqual(s.fieldContext.roads[0].points,s.route);
+  assert.ok(s.route.length>points.length);
+  for(const a of points)assert.ok(s.route.some(q=>q.x===a.x-100&&q.y===a.y-200));
+  assert.equal(s.mirrors.length,2);
+  for(const [i,m] of s.mirrors.entries()) {
+    assert.equal(m.x,mirrors[i].x-100);assert.equal(m.y,mirrors[i].y-200);
+    assert.equal(m.tilt,1.4);
+    const q=routePose(s.route,m.stationM),a=routePose(s.route,m.stationM-m.width/2),b=routePose(s.route,m.stationM+m.width/2);
+    const nx=Math.cos(m.azimuth),ny=Math.sin(m.azimuth);
+    assert.ok(nx*(q.x-m.x)+ny*(q.y-m.y)>0);
+    assert.ok(Math.abs(nx*(b.x-a.x)+ny*(b.y-a.y))<1e-8);
+  }
+  const [bg,gap]=s.service.obstacleMirrors;
+  assert.equal(bg.alignment.ringId,'38');assert.ok(Math.sin(bg.azimuth)>.99);
+  assert.equal(gap.alignment.ringId,'39');assert.ok(Math.sin(gap.azimuth)<-.99);
+  const explicit=importScene(input,{mirrorOverrides:{left:{azimuth:.75,tilt:.9}}});
+  assert.equal(explicit.mirrors[0].azimuth,.75);
+  assert.equal(explicit.mirrors[0].tilt,.9);
+  assert.throws(()=>importScene(input,{cleaningPose:{tilt:NaN}}),/清洗姿态/);
+});

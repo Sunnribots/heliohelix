@@ -422,6 +422,15 @@ async function exerciseConsole(page,temp,responses) {
     await page.waitForFunction(()=>document.querySelector('#mirrorFit').textContent.includes('面作业镜'));
     await load(page,[...modules,'service']);
     assert.equal(responses.get(base.pathname+'delingha-aisle.json'),200);
+    assert.equal(await page.$eval('#washView',e=>e.getAttribute('aria-pressed')),'true');
+    if(!await visible(page,'#fieldMapCanvas'))await page.click('#fieldMapToggle');
+    await page.select('#fieldMapRange','0');
+    await page.waitForFunction(()=>document.querySelector('#fieldMap').classList.contains('expanded'));
+    assert.match(await page.$eval('#fieldMap',el=>el.textContent),/第 39 环/);
+    await page.click('#fieldMapToggle');
+    await openNode(page,'route');
+    assert.match(await page.$eval('#nodeDetails',el=>el.textContent),/5 点 · 147.95 m/);
+    await page.click('#inspectorClose');
     assert.ok(await page.$$eval('[data-node^="station:"]',nodes=>nodes.length)>=2);
     await unload(page);
   }

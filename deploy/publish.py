@@ -49,6 +49,11 @@ def publish(source, private, revision, aisle=None):
         if path == aisle:
             geometry = doc.get('geometry', {})
             stations = doc.get('heliohelix', {}).get('service', {}).get('stations', [])
+            fields = doc.get('heliohelix', {})
+            context = fields.get('fieldContext', {})
+            if (not fields.get('cleaningPose') or not context.get('tower')
+                    or not any(r.get('id') == fields.get('roadId') for r in context.get('roads', []))):
+                raise ValueError('Expected field context and cleaning pose for the reviewed aisle')
             if (doc.get('scene_slice', {}).get('kind') != 'reviewed-single-aisle'
                     or len(geometry.get('roads', [])) != 1 or not geometry.get('mirrors')
                     or not {'water', 'battery'}.issubset({s.get('kind') for s in stations})):

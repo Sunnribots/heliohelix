@@ -651,6 +651,45 @@ function buildGround(scene,config,x0,y0) {
   routeRibbon(scene,config);
 }
 
+// These are orientation cues only. Neighbouring links have no effect on the
+// selected vehicle route, the task list or the 50 m geometry window.
+function fieldRoads(config) {
+  const group=new THREE.Group();
+  const layers=[[],[],[],[]],links=[];
+  const onRouteEnd=p=>[config.route[0],config.route.at(-1)].some(q=>Math.hypot(p.x-q.x,p.y-q.y)<.02);
+  for(const road of config.fieldContext.roads) {
+    if(road.id===config.road.id)continue;
+    // Show the complete adjoining DT links at the recorded width. The dotted
+    // centreline identifies their planning status even where the roads meet.
+    const adjoining=road.points.some(onRouteEnd) && Number.isFinite(road.widthM) && road.widthM>0;
+    const points=layers[(road.kind==='main'?2:0)+(road.planned?1:0)];
+    for(let i=1;i<road.points.length;i++) {
+      const a=road.points[i-1],b=road.points[i];
+      const za=groundHeight(config,a.x,a.y),zb=groundHeight(config,b.x,b.y);
+      if(za==null||zb==null)continue;
+      points.push(V(a.x,a.y,za+.032),V(b.x,b.y,zb+.032));
+      const length=Math.hypot(b.x-a.x,b.y-a.y);
+      if(!adjoining||length<.001)continue;
+      const half=road.widthM/(2*length),dx=(a.y-b.y)*half,dy=(b.x-a.x)*half;
+      const corners=[[a.x+dx,a.y+dy,za+.005],[a.x-dx,a.y-dy,za+.005],
+        [b.x-dx,b.y-dy,zb+.005],[b.x+dx,b.y+dy,zb+.005]];
+      for(const j of [0,1,2,0,2,3])links.push(...corners[j]);
+    }
+  }
+  if(links.length) {
+    const surface=new THREE.BufferGeometry();
+    surface.setAttribute('position',new THREE.Float32BufferAttribute(links,3));
+    mesh(group,surface,new THREE.MeshBasicMaterial({color:0xb3a589,transparent:true,opacity:.5,depthWrite:false}));
+  }
+  layers.forEach((points,i)=>{
+    if(!points.length)return;
+    const options={color:i>=2?0xa6602e:0x455e55,transparent:true,opacity:i>=2 ? .82 : .44};
+    const mat=i%2?new THREE.LineDashedMaterial({...options,dashSize:1.6,gapSize:1.15}):new THREE.LineBasicMaterial(options);
+    line(group,points,mat,true).computeLineDistances();
+  });
+  return group;
+}
+
 function mirrorNode(m, cache,footZ) {
   const group=new THREE.Group();
   group.position.set(m.x,m.y,0);
@@ -669,14 +708,38 @@ function mirrorNode(m, cache,footZ) {
   for(let i=1;i<cols;i++) joints.push(V(-w/2+i*w/cols,-h/2,.008),V(-w/2+i*w/cols,h/2,.008));
   for(let i=1;i<rows;i++) joints.push(V(-w/2,-h/2+i*h/rows,.008),V(w/2,-h/2+i*h/rows,.008));
   line(panel,joints,cache.joint,true);
-  const poleHeight=Math.max(.04,m.z-footZ);
-  const pole=mesh(group,cache.post,cache.frame,0,0,footZ+poleHeight*.5);
+  // End the pedestal behind the glass and meet the pivot with a short bracket.
+  const standOff=(m.alignment || m.radialEstimate) ? .24 : 0;
+  const poleHeight=Math.max(.04,m.z-footZ-standOff);
+  const pole=mesh(group,cache.post,cache.frame,-c*standOff,-s*standOff,footZ+poleHeight*.5);
+  if(standOff) {
+    const pivot=V(-c*st*.16,-s*st*.16,m.z-ct*.16);
+    rod(group,cache.frame,V(-c*standOff,-s*standOff,footZ+poleHeight),pivot,.085);
+  }
   pole.scale.set(1,1,poleHeight);
-  const footing=mesh(group,cache.unitCube,cache.foot,0,0,footZ+.09);
+  const footing=mesh(group,cache.unitCube,cache.foot,-c*standOff,-s*standOff,footZ+.09);
   footing.scale.set(.67,.67,.18);
+  // The road-facing edge is blue. The braces sit on the back of the glass.
+  if(m.alignment||m.radialEstimate) {
+    const x=w*.48,y=h*.48;
+    line(panel,[V(-x,-y,-.13),V(x,y,-.13),V(x,-y,-.13),V(-x,y,-.13)],cache.brace,true);
+    if(!m.background)mesh(panel,cache.unitCube,cache.edge,0,h/2,.012).scale.set(w,.065,.045);
+  }
   const washed=new THREE.Group();
   panel.add(washed);
-  group.userData={washed,face,width:w,height:h};
+  let arrow;
+  if(m.alignment && !m.background) {
+    arrow=new THREE.Group();
+    arrow.rotation.z=m.azimuth;
+    arrow.position.z=footZ+.065;
+    mesh(arrow,cache.unitCube,cache.direction,1,0,0).scale.set(1.05,.085,.012);
+    for(const sign of [-1,1]) {
+      const tip=mesh(arrow,cache.unitCube,cache.direction,1.37,sign*.15,0);
+      tip.scale.set(.51,.09,.014);tip.rotation.z=-sign*.65;
+    }
+    group.add(arrow);
+  }
+  group.userData={washed,face,width:w,height:h,arrow};
   return group;
 }
 
@@ -760,6 +823,10 @@ export class YardView {
 
     const x0=this.pose.x,y0=this.pose.y;
     buildGround(this.scene,config,x0,y0);
+    if(config.fieldContext) {
+      this.contextLines=fieldRoads(config);
+      this.scene.add(this.contextLines);
+    }
     this.stationViews=buildServiceStations(this.scene,config,(x,y)=>groundHeight(config,x,y));
 
     const ringPoints=[];
@@ -775,7 +842,9 @@ export class YardView {
     post.rotateX(Math.PI/2);
     this.mirrorAssets={
       washedFace:material(0x83c5d8,.52,.19),targetFace:material(0xafb4aa,.26,.44),swath:new THREE.PlaneGeometry(1,1),
-      face:material(0x8e9e9d,.26,.44),frame:material(0x66797a,.42),foot:material(0x9b9c91),
+      face:material(0x759caa,.20,.37),frame:material(0x66797a,.42),foot:material(0x9b9c91),
+      edge:new THREE.MeshBasicMaterial({color:0x72e1ec}),direction:new THREE.MeshBasicMaterial({color:0x186f7e}),
+      brace:new THREE.LineBasicMaterial({color:0x364d50}),
       joint:new THREE.LineBasicMaterial({color:0xbacdd0}), post,unitCube:new THREE.BoxGeometry(1,1,1)
     };
     this.sharedMirrorAssets=new Set(Object.values(this.mirrorAssets));
@@ -820,6 +889,7 @@ export class YardView {
     this.camera.aspect=width/height;
     this.camera.updateProjectionMatrix();
     if(this.presetMode==='vehicle' || this.presetMode==='side') this.preset(this.presetMode);
+    else if(this.presetMode==='wash') this.preset('wash');
     else if(this.presetMode==='service-station') this.focusServiceStation(this.focusedStation);
     else this.scheduleRender();
   }
@@ -839,6 +909,17 @@ export class YardView {
       this.azimuth=pose.yaw+(mode==='side' ? 1.93 : .78);
       this.target.z=(pose.z||0)+this.config.vehicle.height*.59;
       if(this.armGeometry && this.armMode!=='stowed') this.fitWorkingHead(mode,aspect);
+    } else if(mode==='wash') {
+      const section=this.config.road.workSections?.findLast(row=>row.fromM<=(this.workMeters??0));
+      const side=section?.mirrorSide==='right'?-1:1;
+      // View from across the aisle. Looking from the tool side would hide the
+      // front under the backing frame just when the roller makes contact.
+      this.azimuth=pose.yaw-side*2.23;
+      this.elevation=.65;
+      this.distance=Math.max(20,20/Math.max(.5,this.camera.aspect));
+      const forward=this.armMode==='stowed'?4.8:2.4;
+      this.target.set(pose.x+forward*Math.cos(pose.yaw)-side*1.8*Math.sin(pose.yaw),
+        pose.y+forward*Math.sin(pose.yaw)+side*1.8*Math.cos(pose.yaw),(pose.z??0)+1.65);
     } else if(mode==='dock') {
       const port=this.config.vehicle.chargePort;
       const x=port?.x ?? .75, y=port?.y ?? this.config.vehicle.width/2;
@@ -1093,8 +1174,14 @@ export class YardView {
     this.frustums.children.forEach((coverage,i)=>{coverage.visible=Boolean(enabled & (1 << i));});
     this.mirrorGroup.visible=options.showMirrors!==false;
     this.syncMirrors(frame.mirrors,options.cleaning);
+    if(this.contextLines) {
+      this.contextLines.visible=options.showRoads!==false;
+      for(const {userData} of this.mirrors.values())if(userData.arrow)userData.arrow.visible=options.showFacing!==false;
+    }
     this.syncVoxels(frame.cells,options);
-    this.updateCamera();
+    this.workMeters=options.cleaning?.meters;
+    if(this.presetMode==='wash')this.preset('wash');
+    else this.updateCamera();
   }
 
   scheduleRender() {
