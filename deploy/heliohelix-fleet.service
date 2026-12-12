@@ -1,0 +1,25 @@
+[Unit]
+Description=HelioHelix field fleet scheduler
+After=local-fs.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+Group=nginx
+RuntimeDirectory=heliohelix-fleet
+RuntimeDirectoryMode=0750
+WorkingDirectory=/opt/heliohelix/current/backend
+ExecStart=/usr/local/bin/node --max-old-space-size=256 /opt/heliohelix/current/backend/fleet-server.mjs /opt/heliohelix/current/private/field.json /run/heliohelix-fleet/api.sock
+Restart=on-failure
+RestartSec=3
+MemoryMax=480M
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX
+UMask=0007
+
+[Install]
+WantedBy=multi-user.target

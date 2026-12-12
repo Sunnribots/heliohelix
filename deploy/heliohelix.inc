@@ -36,6 +36,19 @@ location = /heliohelix/delingha-multi.json {
     add_header X-Content-Type-Options nosniff always;
 }
 
+location = /heliohelix/fleet-run {
+    auth_request /_heliohelix_field50_access;
+    limit_except POST { deny all; }
+    client_max_body_size 128k;
+    proxy_pass http://unix:/run/heliohelix-fleet/api.sock:/fleet-run;
+    proxy_set_header Cookie "";
+    proxy_set_header Authorization "";
+    proxy_read_timeout 120s;
+    add_header X-HelioHelix-Version "@REVISION@" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy same-origin always;
+}
+
 location ^~ /heliohelix/ {
     auth_request /_heliohelix_workspace_session;
     error_page 401 =401 /_heliohelix_signin;

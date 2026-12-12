@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#142d26">
+  <title>HelioHelix · 德令哈 50 MW 车队联合推演</title>
+  <link rel="icon" type="image/svg+xml" href="./helio-mark.svg">
+  <link rel="stylesheet" href="./fleet.css">
+</head>
+<body>
+  <header>
+    <img src="./helio-mark.svg" width="31" height="31" alt="HelioHelix">
+    <h1>车队联合推演</h1>
+    <span class="site">德令哈中控 · 50 MW</span>
+    <a href="./?scene=delingha-multi&amp;facing=tower&amp;task=find">单车试验</a>
+    <button id="configure" aria-haspopup="dialog">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 6h5m4 0h7M2 14h9m4 0h3"/><circle cx="9" cy="6" r="2"/><circle cx="13" cy="14" r="2"/></svg>
+      <span>配置</span>
+    </button>
+  </header>
+  <main>
+    <section class="theatre" aria-label="全场首轮清洗">
+      <dl class="metrics">
+        <div><dt>全场已洗</dt><dd><b id="doneCount">—</b><small id="totalCount"></small></dd></div>
+        <div><dt>已完成镜道</dt><dd><b id="doneLanes">—</b><small id="laneCount"></small></dd></div>
+        <div><dt>清洗中</dt><dd><b id="working">—</b><small>辆</small></dd></div>
+        <div><dt>补给排队</dt><dd><b id="waiting">—</b><small>辆</small></dd></div>
+      </dl>
+      <div id="mapFrame">
+        <canvas id="fleetMap" aria-label="全场车队动态地图，北向上。滚轮缩放，拖动平移，点击车辆定位。"></canvas>
+        <div class="mapLabel">
+          <button id="source" title="查看全场数据来源与未覆盖情况" disabled>镜场数据</button>
+          <button id="gaps" title="显示未覆盖镜位的 25 m 网格，点击网格查看数量" aria-pressed="false" disabled>未覆盖</button>
+          <button id="unfollow" hidden>取消跟车 ×</button>
+        </div>
+        <div class="zoom">
+          <button id="zoomIn" aria-label="放大地图" title="放大">+</button>
+          <button id="zoomOut" aria-label="缩小地图" title="缩小">−</button>
+          <button id="home" aria-label="查看全场" title="全场">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8V3h5m4 0h5v5m0 4v5h-5m-4 0H3v-5"/></svg>
+          </button>
+        </div>
+        <div id="mapInfo" hidden>
+          <span id="mapDetail"></span>
+          <button id="peer" hidden></button>
+        </div>
+        <div class="legend" aria-label="图例">
+          <span class="auto">无人车</span><span class="human">人工车</span>
+          <span class="route">主路</span><span class="wash">作业中</span><span class="finished">已完成</span>
+          <span class="danger">避让</span><span class="waterSite">补水点</span><span class="swapSite">换电站</span>
+          <span id="gapLegend" hidden>未覆盖 · 25 m 网格</span>
+        </div>
+        <div id="mapStatus" role="status">
+          <strong id="message">正在读取全场路网并计算任务…</strong>
+          <button id="retry" hidden>重新计算</button>
+        </div>
+      </div>
+      <div class="transport">
+        <div class="track">
+          <output id="clock">00:00:00</output>
+          <div class="scrubber"><canvas id="ticks" aria-hidden="true"></canvas><input id="timeline" min="0" max="1" step="any" type="range" value="0" aria-label="推演时间轴" disabled></div>
+          <span id="duration">—</span>
+        </div>
+        <div class="controls">
+          <button id="startPause" class="primary" disabled>开始推演</button>
+          <button id="rewind" title="回到起点" aria-label="回到起点" disabled>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4v5h5M3.5 9a7 7 0 1 1 1.7 5"/></svg>
+          </button>
+          <select id="speed" aria-label="播放速度">
+            <option value="1">1×</option><option value="10">10×</option><option value="60">60×</option>
+            <option value="300">300×</option><option value="900" selected>900×</option><option value="3600">3,600×</option><option value="14400">14,400×</option>
+          </select>
+          <select id="jumpKind" aria-label="跳转类型">
+            <option value="wash">镜道作业</option>
+            <option value="obstacle">避让</option>
+            <option value="manual">人工车会车</option>
+            <option value="queue">排队</option>
+            <option value="swap">换电</option>
+            <option value="water">补水</option>
+          </select>
+          <button id="nextEvent" disabled>下一处</button>
+          <button id="finish" disabled>看结果</button>
+        </div>
+      </div>
+    </section>
+    <aside aria-label="调度监视">
+      <nav aria-label="推演详情">
+        <button data-tab="cars" aria-pressed="true">车队</button>
+        <button data-tab="stations" aria-pressed="false">补给</button>
+        <button data-tab="events" aria-pressed="false">事件</button>
+        <button data-tab="result" aria-pressed="false">结果</button>
+      </nav>
+      <section id="cars"><div class="section-head"><h2>车辆调度</h2><span id="counts"></span></div>
+        <div id="vehicleList"></div>
+      </section>
+      <section id="stations" hidden><div class="section-head"><h2>预约与排队</h2><span id="bookings"></span></div>
+        <div id="energy"></div><div id="stationList"></div>
+      </section>
+      <section id="events" hidden><div class="section-head"><h2>调度事件</h2><select id="filter" aria-label="事件筛选"><option value="">全部</option></select></div>
+        <p class="note">点选记录定位车辆，回放该时刻。</p>
+        <div id="eventList"></div>
+      </section>
+      <section id="result" hidden>
+        <div class="section-head"><h2>首轮清洗结果</h2></div>
+        <div id="report"></div>
+      </section>
+    </aside>
+  </main>
+  <dialog id="settings" aria-labelledby="settingsTitle">
+    <form id="runForm">
+      <div class="section-head"><h2 id="settingsTitle">联合调度配置</h2><button type="button" id="cancel" aria-label="关闭">×</button></div>
+      <fieldset>
+        <legend>清洗车队</legend>
+        <label>清洗车辆总数<input id="vehicles" type="number" min="2" max="24" step="1" value="6" required></label>
+        <label>其中人工车<input id="manual" type="number" min="0" max="4" step="1" value="1" required></label>
+        <p class="note" id="modeNote"></p>
+      </fieldset>
+      <fieldset>
+        <legend>补给资源</legend>
+        <label>换电站数<input id="swapSites" type="number" min="1" max="4" step="1" value="2" required></label>
+        <label>每站换电工位<input id="swapBays" type="number" min="1" max="8" step="1" value="1" required></label>
+        <label>每站备用电池套数<input id="spareSets" type="number" min="1" max="32" step="1" value="6" required></label>
+        <label>每个补水点工位<input id="waterBays" type="number" min="1" max="4" step="1" value="1" required></label>
+        <p class="note">左右两包按整套更换。站数受可达候选点限制，各换电站均分配电功率。</p>
+      </fieldset>
+      <fieldset>
+        <legend>作业设置</legend>
+        <label>随机种子<input id="seed" type="number" min="1" max="999999" value="42" required></label>
+        <label>出车工况<select id="exercise"><option value="normal">常规出车</option><option value="low">低水低电演练</option></select></label>
+        <label class="check"><input id="workers" type="checkbox" checked>随机工作人员</label>
+        <label class="check"><input id="allowInferred" type="checkbox" checked>允许使用推断连接</label>
+        <p class="note" id="networkNote">关闭后可比较可达镜数与未覆盖范围。推断连接尚需现场核验。</p>
+      </fieldset>
+      <details id="powerDetails"><summary>镜场配电计划</summary>
+        <p class="note">可导入分配给换电站的 JSON 功率时序，文件不超过 120 KiB。备用电池套数需匹配配电计划。</p>
+        <input id="powerPlan" type="file" accept=".json,application/json" aria-label="导入配电计划">
+        <button id="clearPlan" type="button" hidden>恢复演示配电</button><p id="planNote" class="note"></p>
+      </details>
+      <p class="error" id="formError" role="alert"></p>
+      <div class="actions"><button id="resetSettings" type="button">恢复默认</button><button class="primary" id="runFleet" type="submit">计算并推演</button></div>
+    </form>
+  </dialog>
+  <script type="module" src="./fleet-ui.mjs"></script>
+</body>
+</html>

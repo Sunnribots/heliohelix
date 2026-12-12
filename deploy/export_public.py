@@ -19,6 +19,7 @@ def export_public(source, destination):
         if page.count(original) != 1:
             raise ValueError('Missing or ambiguous page element: ' + original)
         page = page.replace(original, public)
+    page = page.replace('<a id="fleetEntry" href="./fleet.html">50 MW 车队联合推演</a>', '')
     for name in MODEL_ASSETS:
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)
