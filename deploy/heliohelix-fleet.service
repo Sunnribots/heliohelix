@@ -1,6 +1,7 @@
 [Unit]
 Description=HelioHelix field fleet scheduler
-After=local-fs.target
+After=local-fs.target heliohelix-fields.service
+Wants=heliohelix-fields.service
 
 [Service]
 Type=simple
@@ -9,7 +10,7 @@ Group=nginx
 RuntimeDirectory=heliohelix-fleet
 RuntimeDirectoryMode=0750
 WorkingDirectory=/opt/heliohelix/current/backend
-ExecStart=/usr/local/bin/node --max-old-space-size=256 /opt/heliohelix/current/backend/fleet-server.mjs /opt/heliohelix/current/private/field.json /run/heliohelix-fleet/api.sock
+ExecStart=/usr/local/bin/node --max-old-space-size=256 /opt/heliohelix/current/backend/fleet-server.mjs /run/heliohelix-fields/dt.sock /run/heliohelix-fleet/api.sock
 Restart=on-failure
 RestartSec=3
 MemoryMax=480M

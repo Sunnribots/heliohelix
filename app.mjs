@@ -6,7 +6,7 @@ import {departureScene} from './service.mjs';
 import {DockingTrial} from './docking.mjs';
 import {DockView} from './dock-view.mjs';
 import {YardView} from './view.mjs';
-import {createDemo, importScene, routePose, withSwapStations} from './scene.mjs';
+import {createDemo, importScene, routeLength, routePose, withSwapStations} from './scene.mjs';
 import {SwapTrial} from './swap-station.mjs';
 import {createOccupancy} from './occupancy.mjs';
 import {SceneTree} from './scene-tree.mjs';
@@ -157,7 +157,7 @@ function loadModels(source,scene,imported) {
   sceneModels.set(source,{choices,selected:resolveModels({...scene.models,...choices})});
 }
 const recipeKey=source=>source==='factory-small'?'factory':source;
-const setupIntro='选择场景和交互后，加载清洗车辆。';
+
 const phases={idle:'待命',approach:'驶入维护位',align:'校正车位',settle:'停车确认',
   'awaiting-connection':'已停稳，等待人工接电',connect:'人工接电中',charging:'充电中',full:'已充满',disconnected:'已断开',fault:'对接中止'};
 let wasm, pendingScene=null, pendingSource=defaultScene, facingDoc=null, preparing=false, loading=false, sequence=0;
@@ -273,7 +273,6 @@ function updateMission(ids,locked) {
   const mode=el('missionMode'),note=el('missionNote');
   const available=canSelectLane(ids);
   missionPreview=null;
-  el('taskSetup').hidden=!pendingScene || !!pendingScene.road?.previewOnly;
   mode.disabled=locked || !available;
   mode.value=available?sceneMissions.get(pendingSource).mode:'continuous';
   const find=mode.value==='find';
@@ -449,14 +448,67 @@ el('period').onchange=event=>{
   }
   updateSetup();
 };
+// Keep one set of controls mounted so changing tabs never reloads a scene
+// or discards an imported plan, selected models or edits in progress.
+const setupTabs=[...el('setupTabs').querySelectorAll('[role=tab]')];
+let activeTab=el('sceneTab');
+function selectSetupTab(next) {
+  if(next!==activeTab)el('vehicleSetup').querySelector('.setup-body').scrollTop=0;
+  activeTab=next;
+  for(const tab of setupTabs) {
+    const selected=tab===next;
+    tab.tabIndex=selected?0:-1;
+    tab.setAttribute('aria-selected',String(selected));
+    el(tab.getAttribute('aria-controls')).hidden=!selected;
+  }
+  if(!config)el('source').textContent=next===el('sceneTab')?'':sceneList.selectedOptions[0]?.textContent??'';
+}
+for(const tab of setupTabs)tab.onclick=()=>selectSetupTab(tab);
+el('setupTabs').onkeydown=event=>{
+  const tabs=setupTabs.filter(t=>!t.hidden && !t.disabled);
+  const i=tabs.indexOf(event.target);
+  if(i<0)return;
+  let next;
+  switch(event.key) {
+    case 'Home':next=tabs[0];break;
+    case 'End':next=tabs.at(-1);break;
+    case 'ArrowLeft':next=tabs.at(i-1);break;
+    case 'ArrowRight':next=tabs[(i+1)%tabs.length];break;
+    default:return;
+  }
+  event.preventDefault();
+  selectSetupTab(next);
+  next.focus();
+};
+function showSceneMetrics(scene) {
+  el('setupLength').textContent=routeLength(scene.route).toFixed(1)+' m';
+  el('setupMirrors').textContent=fmt.format(scene.mirrors.length)+' 面';
+  el('setupWidth').textContent=Number.isFinite(scene.road?.width)?scene.road.width.toFixed(2)+' m':'—';
+  el('setupSensors').textContent=scene.sensors.length+' 个';
+}
+function updateSetupTabs() {
+  const ready=!!pendingScene && !preparing;
+  el('taskTab').hidden=!!pendingScene?.road?.previewOnly;
+  for(const tab of setupTabs)tab.disabled=tab!==el('sceneTab') && !ready;
+  selectSetupTab(activeTab.hidden || activeTab.disabled?el('sceneTab'):activeTab);
+  el('sceneMetrics').hidden=el('sceneOrigin').hidden=!ready;
+  // Local imports and factory templates have no trusted workspace identity.
+  // The fleet page resolves these hints against the signed-in site's catalog.
+  if(!publicDemo) {
+    const scope=ready && !importedFiles.has(pendingSource) && pendingScene.provenance;
+    const query=scope?.kind==='sossim' && scope.projectId && scope.siteId?
+      '?'+new URLSearchParams({project_id:scope.projectId,site:scope.siteId}):'';
+    el('fleetEntry').setAttribute('href','./fleet.html'+query);
+  }
+}
 function updateSetup() {
   const locked=!!config || loading;
   el('setupControls').hidden=!!config;
   for(const input of el('setupControls').querySelectorAll('input,select')) input.disabled=locked;
   const empty=!sceneList.options.length;
   sceneList.hidden=empty;
-  el('vehicleSetup').hidden=empty;
-  el('sceneOrigin').hidden=!pendingScene;
+  el('setupActions').hidden=empty;
+  updateSetupTabs();
   el('emptyScenes').hidden=!empty;
   el('deleteScene').disabled=locked || preparing || empty;
   el('restoreScenes').hidden=!removed.size;
@@ -488,8 +540,8 @@ function updateSetup() {
     (spec.requires??[]).filter(req=>!ids.includes(req)).map(req=>spec.label+'需要'+INTERACTIONS.find(s=>s.id===req).label));
   el('setupSummary').textContent=ids.length+' / '+el('interactionOptions').childElementCount+' 项';
   el('setupNote').textContent=!wasm?'正在读取仿真内核…':loading?'正在加载车辆…':preparing?'正在准备场景…':!pendingScene?'请选择可用的场景。':
-    !trafficValid?el('trafficNote').textContent:missionPreview?.count===0?missionPreview.reason:missing.length?'缺少输入的控制器将等待。'+missing.join('；'):
-    ids.length?'加载后锁定勾选项，待命时可通过卡片的「⋮」切换模型。':'本场景将仅展示几何模型。';
+    !trafficValid?'环境配置 · 随机种子'+el('trafficNote').textContent:missionPreview?.count===0?'任务与补给 · '+missionPreview.reason:missing.length?'车辆与交互 · 缺少输入的控制器将等待。'+missing.join('。')+'。':
+    ids.length?'已选 '+ids.length+' 项交互。加载后锁定勾选项，待命时可切换模型。':'本场景将仅展示几何模型。';
 }
 // Sampling latency can delay the first packet. Keep the clock running until
 // a real fault is reported, including during accelerated playback.
@@ -998,7 +1050,6 @@ el('exitScene').onclick=()=>{
   if(!config || loading) return;
   const previous=selectedIds;
   ++sequence;releaseScene();notify();
-  el('source').textContent=setupIntro;
   el('scene').value=pendingSource;
   configureOptions(previous);
   configureTraffic(pendingSource,pendingScene,importedFiles.has(pendingSource));
@@ -1121,6 +1172,7 @@ async function prepareScene(source,file,requestedFacing) {
     }
     pendingScene=next;pendingSource=source;el('scene').value=source;
     showVehicleDesign();
+    showSceneMetrics(next);
     el('vehicleSetup').querySelector('.setup-body').scrollTop=0;
     facingDoc=adjustable?doc:null;
     showFacingChoice();

@@ -27,8 +27,6 @@ header img{background:white;padding:4px;border-radius:7px}
 .site{padding-left:15px;border-left:1px solid #5b7368;color:#d8e6db;font-size:13px}
 header a{margin-left:auto;color:#eff9f2;text-decoration:none;font-size:13px}
 header a:hover{text-decoration:underline}
-#configure{background:#254a3f;border-color:#597b6e;color:white}
-#configure:hover{background:#30614e}
 main{display:grid;grid-template-columns:minmax(0,1fr) clamp(320px,27%,400px);min-height:0}
 .theatre{min-width:0;min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto}
 .metrics{display:grid;grid-template-columns:1.4fr 1.2fr 1fr 1fr;padding:14px 0;background:var(--paper);border-bottom:1px solid var(--line)}
@@ -189,4 +187,41 @@ input[type=checkbox]{width:16px;height:16px;margin:0}
  .legend{padding:3px 6px;gap:4px}
  #mapInfo{bottom:52px}
  nav button{padding-block:6px}
+}
+
+/* Only the directory is needed before a field is chosen. */
+header h1,header a,header button{flex:none}
+.site{min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#changeField,#configure{background:#254a3f;border-color:#597b6e;color:white}
+#changeField:hover,#configure:hover{background:#30614e}
+#fieldSetup{display:grid;overflow:auto;padding:clamp(12px,4vw,52px);background:#eff4ef}
+.fieldCard{width:min(100%,650px);min-width:0;margin:auto;background:var(--paper);border-radius:14px;border:1px solid #cbdcd1;padding:clamp(18px,3.5vw,36px);box-shadow:0 8px 32px #254a3f0a}
+.fieldCard h2{font-size:24px;font-weight:650}
+.fieldCard .section-head{margin-bottom:5px}
+.fieldCard .note,.fleetPreview p,#fieldStatus{font-size:13px;line-height:1.7;overflow-wrap:anywhere}
+.fieldSelect{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px;margin:26px 0}
+.fieldSelect label{font-size:14px;font-weight:600}
+.fieldSelect select{display:block;width:100%;height:44px;font-size:14px;font-weight:400;margin-top:7px;text-overflow:ellipsis}
+.fleetPreview{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:18px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.fleetPreview h3{font-size:14px;margin-bottom:4px}
+.fleetPreview p{color:var(--soft)}
+#editFleet{flex:none}
+#fieldStatus{margin-top:18px;color:var(--soft);padding:12px 14px;border-radius:7px;background:#eaf2ec}
+#fieldStatus.issue{color:#893f16;background:#fdf1e4}
+#fieldIssues{margin:6px 0 0;padding-left:20px}
+#fieldSetup a{color:var(--green);display:inline-flex;align-items:center;gap:4px;font-size:13px;text-decoration:none}
+#fieldSetup a:hover{text-decoration:underline}
+.fieldActions{display:flex;align-items:center;flex-wrap:wrap;justify-content:flex-end;gap:14px;margin-top:24px}
+#editorLink{margin-right:auto}
+#startFleet{font-size:14px;padding:10px 18px}
+#settingsField{margin-top:4px}
+@media(max-width:560px){
+ .fieldSelect{grid-template-columns:minmax(0,1fr);gap:12px;margin:20px 0}
+ .fieldCard h2{font-size:20px}
+ .fieldActions{gap:10px}
+ #startFleet{flex:1 0 auto}
+ #changeField,#configure{padding:4px 6px;font-size:12px}
+ #configure svg{display:none}
+ header{flex-wrap:wrap}
+ .site{display:block;order:1;flex-basis:100%;font-size:12px;padding:0;border:none}
 }

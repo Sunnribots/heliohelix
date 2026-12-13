@@ -25,7 +25,7 @@ const mime = {'.mjs':'text/javascript', '.js':'text/javascript', '.html':'text/h
   '.css':'text/css', '.wasm':'application/wasm', '.json':'application/json', '.svg':'image/svg+xml',
   '.png':'image/png', '.woff2':'font/woff2', '.ico':'image/x-icon'};
 
-async function stageIntercept(page, releaseRoot) {
+async function stageIntercept(page, releaseRoot, fixtures=new Map()) {
   const root = fs.realpathSync(releaseRoot);
   await page.setRequestInterception(true);
   page.on('request', async req => {
@@ -34,6 +34,8 @@ async function stageIntercept(page, releaseRoot) {
     if (url.pathname === '/favicon.ico') return req.respond({status:204});
     if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname) || req.method() !== 'GET') return req.abort();
     const name = decodeURIComponent(url.pathname.slice(base.pathname.length)) || 'index.html';
+    if(!publicDemo && fixtures.has(name))
+      return req.respond({status:200,contentType:mime['.json'],body:fs.readFileSync(fixtures.get(name))});
     // Read installed legacy fixtures in place on ECS when they are not
     // being changed by this candidate. Never expose them to a public build.
     if(!publicDemo && process.env.READ_INSTALLED_FIELDS==='1' &&
@@ -245,6 +247,7 @@ async function checkFixedDesign(page) {
 
 // Preserve the single-vehicle fixtures for the geometry and sensor regressions.
 async function configureActors(page,ids) {
+  await page.click('#environmentTab');
   if(!await visible(page,'#trafficRow'))return;
   for(const [id,selector] of Object.entries(trafficInputs)) {
     if(await page.$eval(selector,el=>el.checked)!==ids.includes(id))await page.click(selector);
@@ -269,6 +272,7 @@ async function exerciseSwap(page) {
   const scene=publicDemo?'factory':'delingha-multi';
   await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled && document.querySelector('#swapDemo')?.disabled===false);
   assert.equal(await page.$eval('#scene',el=>el.value),scene);
+  await page.click('#taskTab');
   assert.ok(await visible(page,'#swapDemo'));
   await page.evaluate(()=>{
     const files=new DataTransfer();
@@ -356,7 +360,9 @@ async function exerciseTraffic(page) {
   for(const selector of ['#environmentSetup #facingRow','#environmentSetup #periodRow',
     '#environmentSetup #trafficRow','#taskSetup #missionRow','#taskSetup #departureRow'])
     assert.ok(await page.$(selector),selector);
+  await page.click('#taskTab');
   assert.ok(await visible(page,'#missionRow'));
+  await page.click('#environmentTab');
   assert.equal(await page.$eval('#missionMode',el=>el.value),'find');
   const seed=await page.$eval('#trafficSeed',el=>el.valueAsNumber);
   assert.ok(Number.isInteger(seed) && seed>=1 && seed<=999999);
@@ -437,6 +443,7 @@ async function exerciseTraffic(page) {
 async function choose(page,ids) {
   await page.waitForSelector('#setupControls',{visible:true});
   await configureActors(page,ids);
+  await page.click('#interactionTab');
   const options=await page.$$eval('#interactionOptions input',nodes=>nodes.map(node=>node.value));
   assert.deepEqual([...options].sort(),[...allModules].sort());
   for(const id of options) {
@@ -517,6 +524,7 @@ async function unload(page) {
 }
 
 async function selectModel(page,value) {
+  await page.click('#sceneTab');
   await page.select('#scene',value);
   await page.waitForFunction(selected=>document.querySelector('#scene').value===selected &&
     !document.querySelector('#loadVehicle').disabled,{},value);
@@ -704,6 +712,7 @@ async function checkSceneList(page,fixture) {
   assert.equal(await page.$eval('#loadVehicle',el=>el.disabled),true);
   assert.equal(new URL(page.url()).searchParams.has('scene'),false);
   assert.equal(new URL(page.url()).searchParams.has('facing'),false);
+  await page.click('#sceneTab');
   await (await page.$('#file')).uploadFile(fixture);
   await ready();
   assert.deepEqual(await options(),['import']);
@@ -931,6 +940,7 @@ async function exerciseLight(page,responses) {
           ground:{model:'standard'},telescope:{model:'servo'},service:{model:'scene'}
         }));
       },scene);
+      await page.click('#environmentTab');
       await page.select('#period','night');
       assert.equal(new URL(page.url()).searchParams.get('period'),'night');
       assert.equal((await page.reload({waitUntil:'domcontentloaded'})).status(),200);
@@ -940,6 +950,7 @@ async function exerciseLight(page,responses) {
     if(!publicDemo)await checkFixedDesign(page);
     assert.equal(responses.get(base.pathname+'delingha-multi.json'),publicDemo?undefined:200);
     assert.deepEqual(await page.$eval('#period',el=>[el.value,el.disabled]),[period,false]);
+    await page.click('#interactionTab');
     let models=await checkSensorDefaults(page);
     if(!night){
       await page.click('#interactionOptions button[data-model-for="nextMirror"]');
@@ -1039,6 +1050,7 @@ async function exerciseEntry(page) {
   const ids=[...modules,'service'],results=[];
   await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled);
   await choose(page,ids);
+  await page.click('#taskTab');
   assert.equal(await visible(page,'#departureRow'),!publicDemo);
   if(!publicDemo) {
     assert.equal(await page.$eval('#departureMode',el=>el.value),'normal');
@@ -1047,7 +1059,9 @@ async function exerciseEntry(page) {
   }
   for(const mode of publicDemo?['factory']:['normal','exercise']){
     if(mode==='exercise'){
+      await page.click('#taskTab');
       await page.select('#departureMode','exercise');
+      await page.click('#environmentTab');
       await page.select('#mirrorFacing','road');
       await page.select('#mirrorFacing','tower');
       assert.match(await page.$eval('#departureNote',el=>el.textContent),/610 L.*33 kWh/);
@@ -1166,6 +1180,7 @@ async function exerciseCorners(page,temp) {
     geometry:{roads:[{id:'r',width_m:5,points:[{x:0,y:0},{x:28,y:0}]}],
       mirrors:[{id:'wall',x:15,y:6,stationM:15}]}
   }));
+  await page.click('#sceneTab');
   await (await page.$('#file')).uploadFile(replay);
   await page.waitForFunction(()=>document.querySelector('#scene').value==='import');
   await page.setViewport({width:880,height:720,deviceScaleFactor:.5});
@@ -1252,6 +1267,7 @@ async function exerciseEcho(page,responses) {
     ' [data-model-name="'+id+'"]',el=>el.dataset.model);
   const open=async(id,loaded=false)=>{
     if(loaded)await showController(page,id);
+    else await page.click('#interactionTab');
     const button=(loaded?'#controllerCards':'#interactionOptions')+' button[data-model-for="'+id+'"]';
     await page.click(button);
     await page.waitForSelector('#modelDialog[open]',{visible:true});
@@ -1477,6 +1493,7 @@ async function exerciseConsole(page,temp,responses) {
   fs.writeFileSync(fixture,JSON.stringify({heliohelix:{interactions:['ground'],service:{stations:[],initialWaterL:0},actors:[{id:'crew-01',kind:'person',label:'镜场作业员'},{id:'truck-02',kind:'vehicle',label:'清洗车 02'}]},project:{id:'demo-test',name:'导入测试'},baseline_id:'test',
     geometry:{roads:[{id:'r',key:'r',points:[{x:12,y:8},{x:100,y:8}],width_m:8}],
       mirrors:[{id:'m-one',x:20,y:9,road:'r'},{id:'m-far',x:112,y:12,road:'r'}]}}));
+  await page.click('#sceneTab');
   await (await page.$('#file')).uploadFile(fixture);
   await page.waitForFunction(()=>document.querySelector('#scene').value==='import');
   assert.equal(new URL(page.url()).searchParams.has('scene'),false);
@@ -1517,6 +1534,7 @@ async function exerciseConsole(page,temp,responses) {
   await checkStoppedTrial(page,['navigation']);
   const badFixture=path.join(temp,'invalid.json');
   fs.writeFileSync(badFixture,'{');
+  await page.click('#sceneTab');
   await (await page.$('#file')).uploadFile(badFixture);
   await page.waitForFunction(()=>!document.querySelector('#message').hidden);
   assert.equal(await visible(page,'#workbench'),false);
@@ -1530,6 +1548,7 @@ async function exerciseConsole(page,temp,responses) {
     await page.goto(linked.href,{waitUntil:'domcontentloaded'});
     await page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled);
     assert.equal(await page.$eval('#scene',el=>el.value),'delingha-aisle');
+    await page.click('#environmentTab');
     await page.select('#mirrorFacing','tower');
     assert.match(await page.$eval('#facingNote',el=>el.textContent),/12 面作业镜背向通道/);
     await page.select('#mirrorFacing','mixed');
@@ -1540,6 +1559,7 @@ async function exerciseConsole(page,temp,responses) {
     const configured=await page.$$eval('#interactionOptions input:checked',rows=>rows.map(el=>el.value));
     assert.deepEqual(configured,['navigation','bow','ground']);
     assert.match(await page.$eval('#mirrorFit',el=>el.textContent),/周边 82 面镜.*50 MW/);
+    await page.click('#environmentTab');
     assert.equal(await visible(page,'#facingRow'),false);
     assert.equal(new URL(page.url()).searchParams.has('facing'),false);
     await load(page,configured);
@@ -1754,6 +1774,7 @@ async function checkField50(page,responses) {
   assert.match(fit,/第 58 环.*第 59 环.*DT.*通行线.*推算/);
   assert.match(fit,/换电站 1 处.*补水点 3 处.*新增 2 处为仿真候选/);
   assert.match(fit,/首段 16 面作业镜.*继续推演.*第 59 环再洗 [1-9]/);
+  await page.click('#taskTab');
   if(process.env.MULTI_SETUP)await page.screenshot({path:process.env.MULTI_SETUP});
   await page.select('#departureMode','exercise');
   await load(page,[...modules,'service']);
@@ -1767,9 +1788,11 @@ async function checkField50(page,responses) {
   assert.equal(responses.get(base.pathname+'delingha-50mw.json'),200);
   assert.equal(await page.$eval('#scene',el=>el.value),'delingha-50mw');
   assert.match(await page.$eval('#mirrorFit',el=>el.textContent),/18 面作业镜.*第 59 环.*实车 GPS 10 点/);
+  await page.click('#environmentTab');
   assert.ok(await visible(page,'#facingRow'));
   assert.equal(await page.$eval('#mirrorFacing',el=>el.value),'tower');
   await choose(page,['navigation','ground']);
+  await page.click('#environmentTab');
   for(const mode of ['road','mixed','tower']) {
     await page.select('#mirrorFacing',mode);
     assert.equal(new URL(page.url()).searchParams.get('facing'),mode);
@@ -1802,4 +1825,5 @@ async function checkField50(page,responses) {
   await unload(page);
   assert.equal(await page.$eval('#mirrorFacing',el=>el.value),'tower');
 }
-main().catch(error=>{console.error(error.stack);process.exitCode=1;});
+module.exports={stageIntercept,chromium,puppeteer,base,unload,selectModel,verifyLocked};
+if(require.main===module)main().catch(error=>{console.error(error.stack);process.exitCode=1;});

@@ -37,7 +37,7 @@ el('vehicles').onchange=()=>{
   if(control.valueAsNumber>Number(control.max))control.value=control.max;
   updateMode();
 };
-let gridPlan=null;
+let gridPlan=null,previousConfig=null;
 function clearPlan(){
   gridPlan=null;el('powerPlan').value='';el('clearPlan').hidden=true;
   text('planNote','内置演示 · 两个镜场合计分配 120 kW');
@@ -50,8 +50,9 @@ el('powerPlan').onchange=async()=>{
   el('runFleet').disabled=true;
   try {
     if(file.size>120*1024)throw Error('配电计划超过 120 KiB，请按仿真时段分段导入。');
-    const parsed=JSON.parse(await file.text());
+    const raw=await file.text();
     if(el('powerPlan').files[0]!==file)return;
+    const parsed=JSON.parse(raw);
     if(!parsed?.source||!Array.isArray(parsed.fields))throw Error('请提供配电计划的来源 source 和镜场时序 fields。');
     gridPlan=parsed;
     const count=parsed.initialKWh?.length??parsed.ports;
@@ -59,48 +60,220 @@ el('powerPlan').onchange=async()=>{
     el('clearPlan').hidden=false;
     text('planNote',parsed.source+' · '+parsed.fields.length+' 个镜场');text('formError','');
   }catch(error){clearPlan();text('formError',error.message);}
-  finally{el('runFleet').disabled=false;}
+  finally{updateActions();}
 };
-el('configure').onclick=()=>{pause();text('formError','');settings.showModal();};
-el('cancel').onclick=()=>settings.close();
-el('retry').onclick=()=>{if(run){el('mapStatus').hidden=true;return;}calculate({},false);};
-el('runForm').onsubmit=event=>{
-  event.preventDefault();
+const project=el('projectSelect'),site=el('siteSelect');
+let projects=[],request=null;
+const selectedProject=()=>projects.find(p=>String(p.id)===project.value);
+const selectedSite=()=>selectedProject()?.sites.find(s=>String(s.id)===site.value);
+const fieldName=()=>[selectedProject()?.name,selectedSite()?.name].filter(Boolean).join(' · ');
+
+function fieldMessage(message,issues=[],error=false,signIn=false){
+  text('fieldMessage',message);
+  const list=el('fieldIssues');
+  list.replaceChildren();
+  for(const issue of issues){
+    const item=document.createElement('li');
+    item.textContent=issue;list.append(item);
+  }
+  list.hidden=!list.children.length;
+  el('fieldStatus').hidden=!message&&!list.children.length;
+  el('fieldStatus').classList.toggle('issue',error);
+  el('signIn').hidden=!signIn;
+}
+function updateActions(){
+  const available=!!selectedSite();
+  project.disabled=busy||!projects.length;
+  site.disabled=busy||!selectedProject()?.sites.length;
+  site.title=selectedSite()?.name??'';
+  project.title=selectedProject()?.name??'';
+  el('refreshFields').disabled=busy;
+  el('startFleet').disabled=busy||!available;
+  el('editFleet').disabled=busy||!available;
+  el('runFleet').disabled=busy||!available;
+  el('configure').hidden=el('changeField').hidden=!run;
+  el('editorLink').hidden=busy||!available;
+  el('cancelPreparation').hidden=!request;
+}
+function updateSummary(){
+  const n=el('vehicles').valueAsNumber,m=el('manual').valueAsNumber;
+  const count=id=>el(id).value;
+  text('fleetSummary','无人车 '+(n-m)+' 辆 · 人工车 '+m+' 辆 · 换电站 '+count('swapSites')+
+    ' 处 · 每站 '+count('swapBays')+' 个工位、'+count('spareSets')+' 套备用电池');
+}
+function resetReplay(){
+  playing=false;run=null;now=0;
+  lanes=stations=frames=rows=events=manualIds=null;
+  follow=focusStation=grabbed=shownAt=null;
+  hits=[];filtered=[];toggleGaps(false);
+  el('fleetReplay').hidden=true;
+  el('fieldSetup').hidden=false;
+  el('timeline').value=0;el('timeline').max=1;
+  el('timeline').removeAttribute('aria-valuetext');
+  el('siteLabel').title='';
+  text('source','镜场数据');text('gaps','未覆盖');
+  text('clock',time(0));
+  for(const id of ['vehicleList','stationList','eventList','report','energy'])el(id).replaceChildren();
+  for(const id of ['mapDetail','peer','counts','bookings','duration','laneCount','totalCount','siteLabel'])text(id,'');
+  for(const id of ['doneCount','doneLanes','working','waiting'])text(id,'—');
+  for(const id of ['mapInfo','peer','siteLabel','unfollow'])el(id).hidden=true;
+  el('peer').onclick=null;
+  el('ticks').width=canvas.width=1;
+  document.title='HelioHelix · 车队联合推演';
+  updateSummary();
+}
+function selectField(){
+  const selected=selectedSite();
+  const url=new URL(location.href);
+  if(selectedProject())url.searchParams.set('project_id',project.value);
+  else url.searchParams.delete('project_id');
+  if(selected)url.searchParams.set('site',site.value);
+  else url.searchParams.delete('site');
+  history.replaceState(null,'',url);
+  el('editorLink').href='/field-editor/?'+new URLSearchParams({project:project.value,site:site.value});
+  text('startFleet','开始联合推演');
+  updateActions();
+  if(!selectedProject())fieldMessage('请选择有访问权限的项目。');
+  else if(!selectedProject().sites.length)fieldMessage('当前项目暂无可选镜场，请切换项目或刷新列表。');
+  else if(!selected)fieldMessage('请选择该项目下的镜场。');
+  else fieldMessage('');
+}
+function setSites(wanted){
+  const sites=selectedProject()?.sites??[];
+  site.replaceChildren(new Option(sites.length?'请选择镜场':'暂无可选镜场',''),
+    ...sites.map(s=>new Option(s.name,s.id)));
+  site.value=wanted??sites[0]?.id??'';
+  if(site.selectedIndex<0)site.value='';
+  selectField();
+}
+async function loadFields(){
+  if(busy)return;
+  busy=true;updateActions();
+  fieldMessage('正在读取项目与镜场目录…');
+  const params=new URLSearchParams(location.search);
+  try{
+    const response=await fetch('./fleet-fields',{credentials:'same-origin',cache:'no-store'});
+    if(response.status===401||response.status===403){
+      projects=[];
+      project.replaceChildren();site.replaceChildren();
+      fieldMessage(response.status===401?'请登录工作台后刷新列表。':'当前账户没有访问镜场目录的权限。',[],true,true);
+      return;
+    }
+    const data=await response.json();
+    if(!response.ok||!Array.isArray(data?.projects))throw Error();
+    projects=data.projects.map(p=>({...p,sites:Array.isArray(p.sites)?p.sites:[]}));
+    const wanted=params.get('site');
+    const chosen=params.get('project_id')??(wanted?projects.find(p=>p.sites.some(s=>String(s.id)===wanted)):
+      projects.find(p=>p.sites.length)??projects[0])?.id;
+    project.replaceChildren(new Option('请选择项目',''),...projects.map(p=>new Option(p.name,p.id)));
+    project.value=chosen??'';
+    if(project.selectedIndex<0)project.value='';
+    setSites(wanted);
+    if(!selectedSite())clearPlan();
+    if(!projects.length)fieldMessage('当前账户暂无可选项目，请确认项目权限。');
+    else if(wanted&&!selectedSite())fieldMessage('指定镜场不在可用目录中，请重新选择。',[],true);
+  }catch{
+    fieldMessage('镜场目录读取失败，请刷新列表。',[],true);
+  }finally{busy=false;updateActions();}
+}
+project.onchange=()=>{clearPlan();setSites();};
+site.onchange=()=>{clearPlan();selectField();};
+el('refreshFields').onclick=loadFields;
+el('changeField').onclick=()=>{
+  resetReplay();selectField();project.focus();
+};
+
+function configure(){
+  pause();text('formError','');
+  previousConfig=configuration();
+  text('settingsField',fieldName());
+  text('runFleet',run?'计算并推演':'保存配置');
+  settings.showModal();
+}
+el('configure').onclick=el('editFleet').onclick=configure;
+function cancelSettings(){
+  if(!previousConfig)return;
+  fillConfig(previousConfig);
+  clearPlan();
+  if(previousConfig.storage){
+    gridPlan=previousConfig.storage;
+    el('clearPlan').hidden=false;
+    text('planNote',gridPlan.source+' · '+gridPlan.fields.length+' 个镜场');
+  }
+  previousConfig=null;
+}
+el('cancel').onclick=()=>{cancelSettings();settings.close();};
+settings.oncancel=cancelSettings;
+settings.onclose=updateSummary;
+
+function configuration(){
   const config=Object.fromEntries(ids.map(id=>[id,el(id).valueAsNumber]));
   config.allowInferred=el('allowInferred').checked;
   config.workers=el('workers').checked;
   config.exercise=el('exercise').value==='low';
   if(gridPlan)config.storage=gridPlan;
-  calculate(config,true);
+  return config;
+}
+function fillConfig(config){
+  for(const key of ids)if(config[key]!=null)el(key).value=config[key];
+  el('workers').checked=config.workers;el('allowInferred').checked=config.allowInferred;
+  el('exercise').value=config.exercise?'low':'normal';updateMode();
+}
+el('runForm').onsubmit=event=>{
+  event.preventDefault();
+  previousConfig=null;
+  settings.close();
+  if(run)calculate(true);
 };
-async function calculate(config,start){
-  if(busy)return;
-  pause();busy=true;
-  const controls=['configure','rewind','startPause','finish','timeline','source','nextEvent'];
-  controls.forEach(id=>el(id).disabled=true);
-  el('runFleet').disabled=true;
-  el('mapStatus').hidden=false;
-  el('retry').hidden=true;
-  text('message','正在核对镜道、分配车辆并计算补给顺序…');
-  text('formError','正在计算，请稍候…');
+el('startFleet').onclick=()=>{
+  if(!el('runForm').checkValidity()){configure();el('runForm').reportValidity();return;}
+  calculate(false);
+};
+el('cancelPreparation').onclick=()=>request?.abort();
+async function calculate(start){
+  if(busy||!selectedSite())return;
+  const params=new URLSearchParams({project_id:project.value,site:site.value});
+  const config=configuration();
+  resetReplay();
+  busy=true;request=new AbortController();
+  updateActions();
+  text('startFleet','准备中…');
+  fieldMessage('正在准备「'+selectedSite().name+'」的镜道和补给点，并计算车队任务…');
   try{
-    const reply=await fetch('./fleet-run',{method:'POST',credentials:'same-origin',cache:'no-store',
-      headers:{'Content-Type':'application/json'},body:JSON.stringify(config)});
-    if([401,403].includes(reply.status))throw Error('请登录厂内工作台并确认德令哈 50 MW 镜场权限。');
+    const reply=await fetch('./fleet-run?'+params,{method:'POST',credentials:'same-origin',cache:'no-store',
+      signal:request.signal,headers:{'Content-Type':'application/json'},body:JSON.stringify(config)});
     const data=await reply.json().catch(()=>null);
-    if(!reply.ok||!data?.field)throw Error(data?.error||'未能获取全场推演数据，请重新计算。');
-    settings.close();el('mapStatus').hidden=true;
-    install(data);
+    if(request.signal.aborted)return;
+    if(reply.status===401||reply.status===403){
+      fieldMessage(reply.status===401?'请登录工作台后重试。':'当前账户无权推演所选镜场，请刷新列表。',[],true,true);
+      return;
+    }
+    if(!reply.ok||!data?.field){
+      const incomplete=reply.status===422;
+      const issues=Array.isArray(data?.issues)?data.issues.filter(item=>typeof item==='string'):[];
+      if(incomplete)issues.push('可在 DT 中补充镜场配置，保存后返回此页重试。');
+      fieldMessage(data?.error||(incomplete?'当前镜场配置不完整。':'未能获取推演数据，请重试。'),issues,true);
+      return;
+    }
+    if(String(data.field.projectId)!==project.value||String(data.field.siteId)!==site.value){
+      fieldMessage('返回的推演与所选镜场不符，请刷新镜场列表。',[],true);
+      return;
+    }
+    el('fieldSetup').hidden=true;
+    el('fleetReplay').hidden=false;
+    el('siteLabel').hidden=false;
+    text('siteLabel',fieldName());el('siteLabel').title=fieldName();
+    document.title=fieldName()+' · 车队联合推演';
+    resize();install(data);
+    for(const id of ['rewind','finish','timeline','source','nextEvent'])el(id).disabled=false;
     if(start)play();
   }catch(error){
-    const msg=error.message||'推演中断，请重新计算。';
-    text('formError',msg);
-    el('mapStatus').hidden=!!run;
-    text('message',msg);el('retry').hidden=false;
+    resetReplay();
+    if(!request.signal.aborted)fieldMessage('推演中断，请检查连接后重试。',[],true);
   }finally{
-    busy=false;controls.forEach(id=>el(id).disabled=!run && id!=='configure');
-    el('runFleet').disabled=false;
-    if(run)refresh();
+    if(request.signal.aborted)fieldMessage('已取消本次请求。');
+    request=null;busy=false;updateActions();
+    text('startFleet',run?'开始联合推演':'重试联合推演');
   }
 }
 
@@ -178,9 +351,7 @@ function install(data){
     return {card,status:card.querySelector('.status'),sub:card.querySelector('.sub'),water:card.querySelector('.waterText'),
       energy:card.querySelector('.batteryText'),meters:card.querySelectorAll('meter')};
   });
-  for(const key of ids)if(config[key]!=null)el(key).value=config[key];
-  el('workers').checked=config.workers;el('allowInferred').checked=config.allowInferred;
-  el('exercise').value=config.exercise?'low':'normal';updateMode();
+  fillConfig(config);
   makeReport();home();selectTab('cars');el('filter').value='';changeFilter();
   redrawTicks();refresh();
 }
@@ -335,14 +506,15 @@ function makeReport(){
       ['收回旧包余电',fixed(storage?.returnedKWh)+' kWh'],['回充入包',fixed(storage?.chargedKWh)+' kWh'],
       ['回充损耗',fixed(storage?.lossKWh)+' kWh']])+note(storage?.source??''))+
     (stats.areaM2?box('全场遍历里程校核',listRows([
-      ['布镜区域',fixed(stats.areaM2/1e6,3)+' km²'],['径向间距',fixed(stats.pitchM,2)+' m'],
+      ['布镜区域',fixed(stats.areaM2/1e6,3)+' km²'],['作业趟间距',Number.isFinite(stats.pitchM)?fixed(stats.pitchM,2)+' m':'—'],
       ['全场面积 ÷ 间距',km(stats.estimatedM)],
       ['可达布镜区域',fixed(stats.reachableAreaM2/1e6,3)+' km²'],
       ['可达面积 ÷ 间距',km(stats.reachableEstimatedM)],
       ['可达镜道总长',km(stats.traversalM)]])+
       note(stats.areaSource)+' '+note(stats.pitchSource)+
       note('可达区域按同一组镜位计算布镜面积与镜道总长。作业里程只计实际完成的镜道，另列转场和补给。')):'')+
-    box('数据与适用范围',note('德令哈 50 MW · SOSSIM DT '+(field.revision??'')+'。'+
+    (Array.isArray(field.preparation)&&field.preparation.length?box('本场推演准备',field.preparation.map(note).join('')):'')+
+    box('数据与适用范围',note([field.projectName,field.siteName].filter(Boolean).join(' · ')+' · SOSSIM DT '+(field.revision??'')+'。'+
       (config.allowInferred?'已启用推断连接。':'已关闭推断连接。'))+
       note('全场采用镜道工时和沿路调度模型估算，按工单进度插值回放。站点、通行净空与避让行为需实车复核。')+
       note('定位镜面 '+number(stats.positioned)+' 面，其中路线可达 '+number(stats.reachable)+' 面。')+
@@ -647,4 +819,4 @@ function resize(){
   if(camera.z===1 && follow===null)home();else draw();redrawTicks();
 }
 new ResizeObserver(resize).observe(canvas);
-resize();clearPlan();updateMode();calculate({},false);
+resize();clearPlan();updateMode();updateSummary();loadFields();

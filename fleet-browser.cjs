@@ -8,14 +8,20 @@ const tools = process.env.BROWSER_TOOLS || process.env.MFOSOSS_BROWSER_TOOLS || 
 const puppeteer = require(path.join(tools,'node_modules/puppeteer-core'));
 const chromium = require(path.join(tools,'node_modules/@sparticuz/chromium'));
 const base = new URL('https://8.141.17.78/heliohelix/');
-const api = new URL('fleet-run',base).href;
+const api = new URL('fleet-run',base);
+const directory = new URL('fleet-fields',base).href;
+const normalProject='project-01',normalSite='project-01-site-1';
+function isRun(url){
+  const u=new URL(url);
+  return u.origin===api.origin && u.pathname===api.pathname;
+}
 const mime = {'.mjs':'text/javascript','.css':'text/css','.html':'text/html; charset=utf-8','.svg':'image/svg+xml'};
 
 // On ECS the candidate page talks to the candidate scheduler through its private socket.
-function forward(body){
+function forward(url,method,body=''){
   return new Promise((resolve,reject)=>{
-    const req=http.request({socketPath:process.env.FLEET_SOCKET,path:'/fleet-run',method:'POST',
-      headers:{'Content-Type':'application/json','Content-Length':Buffer.byteLength(body)}},res=>{
+    const req=http.request({socketPath:process.env.FLEET_SOCKET,path:url.pathname.slice(base.pathname.length-1)+url.search,method,
+      headers:{Cookie:'mfososs_session=fixture','Content-Type':'application/json','Content-Length':Buffer.byteLength(body)}},res=>{
       const chunks=[];
       res.on('data',chunk=>chunks.push(chunk));
       res.on('error',reject);
@@ -34,7 +40,8 @@ async function intercept(page,errors){
   page.on('request',async request=>{
     try{
       const u=new URL(request.url());
-      if(u.href===api && request.method()==='POST')return await request.respond(await forward(request.postData()));
+      if((u.href===directory && request.method()==='GET')||(isRun(u.href) && request.method()==='POST'))
+        return await request.respond(await forward(u,request.method(),request.postData()));
       if(u.origin!==base.origin || request.method()!=='GET')return await request.abort();
       if(u.pathname==='/favicon.ico')return await request.respond({status:204});
       if(!u.pathname.startsWith(base.pathname))return await request.abort();
@@ -52,19 +59,104 @@ async function intercept(page,errors){
   });
 }
 
+async function inspectPicker(page,width){
+  await page.setViewport({width,height:854,deviceScaleFactor:1});
+  await page.evaluate(()=>document.fonts.ready.then(()=>null));
+  const layout=await page.evaluate(()=>{
+    const outside=['#projectSelect','#siteSelect','#startFleet','#editorLink','#editFleet'].filter(selector=>{
+      const r=document.querySelector(selector).getBoundingClientRect();
+      return !r.width||!r.height||r.left< -1||r.top< -1||r.right>innerWidth+1||r.bottom>innerHeight+1;
+    });
+    return {outside,scroll:document.documentElement.scrollWidth>innerWidth+1};
+  });
+  assert.deepEqual(layout,{outside:[],scroll:false},'Picker clipped at '+width);
+}
+
+async function selection(page,project,site){
+  const state=await page.evaluate(()=>{
+    const d=id=>document.getElementById(id);
+    return {project:d('projectSelect').value,site:d('siteSelect').value,
+      enabled:!d('startFleet').disabled && !d('fieldSetup').hidden && d('fleetReplay').hidden,
+      editor:d('editorLink').href,url:location.href,
+      clean:['vehicleList','stationList','eventList','report','energy','siteLabel'].every(id=>!d(id).textContent)
+        && d('timeline').valueAsNumber===0 && d('doneCount').textContent==='—'};
+  });
+  assert.equal(state.project,project);
+  assert.equal(state.site,site);
+  assert.ok(state.enabled && state.clean,'Unexpected old field data or disabled picker');
+  const editor=new URL(state.editor),url=new URL(state.url);
+  assert.equal(editor.origin,base.origin);
+  assert.equal(editor.pathname,'/field-editor/');
+  assert.equal(editor.searchParams.get('project'),project);
+  assert.equal(editor.searchParams.get('site'),site);
+  assert.equal(url.searchParams.get('project_id'),project);
+  assert.equal(url.searchParams.get('site'),site);
+}
+
+async function openPicker(page,submitted){
+  await page.setViewport({width:880,height:854});
+  const site=process.env.STAGE_DIR?'project-01-site-3':normalSite;
+  const url=new URL('fleet.html',base);
+  url.search=new URLSearchParams({project_id:normalProject,site});
+  const [catalog]=await Promise.all([page.waitForResponse(r=>r.url()===directory),
+    page.goto(url.href,{waitUntil:'domcontentloaded'})]);
+  assert.equal(catalog.status(),200,'Failed to read fleet directory');
+  await page.waitForSelector('#startFleet:enabled');
+  await selection(page,normalProject,site);
+  if(site!==normalSite)await page.select('#siteSelect',normalSite);
+  await selection(page,normalProject,normalSite);
+  await page.click('#editFleet');
+  await page.waitForSelector('#settings[open]');
+  await page.click('#runFleet');
+  await page.waitForSelector('#settings:not([open])');
+  for(const width of [390,880])await inspectPicker(page,width);
+  await page.screenshot({path:'../picker.png'});
+  assert.equal(submitted.length,0,'The picker calculated a site before explicit submission');
+}
+
+async function switchFields(page,submitted){
+  await page.click('#changeField');
+  await selection(page,normalProject,normalSite);
+  await page.select('#projectSelect','project-test');
+  await page.select('#siteSelect','site-incomplete');
+  await selection(page,'project-test','site-incomplete');
+  assert.equal(submitted.length,2,'Changing projects started a run');
+  const [reply]=await Promise.all([page.waitForResponse(r=>isRun(r.url())),page.click('#startFleet')]);
+  assert.equal(reply.status(),422,'An incomplete field must remain in the picker');
+  await page.waitForSelector('#startFleet:enabled');
+  assert.match(await page.$eval('#fieldStatus',el=>el.textContent),/镜场缺少可用路网/);
+  await selection(page,'project-test','site-incomplete');
+  assert.equal(submitted.length,3);
+  assert.equal(submitted[2].project,'project-test');
+  assert.equal(submitted[2].site,'site-incomplete');
+  await page.select('#projectSelect',normalProject);
+  await page.select('#siteSelect','project-01-site-3');
+  await selection(page,normalProject,'project-01-site-3');
+  await page.select('#siteSelect',normalSite);
+  await selection(page,normalProject,normalSite);
+  assert.ok(await page.$eval('#fieldStatus',el=>el.hidden),'Previous errors carried into new field');
+  assert.equal(submitted.length,3,'Returning to the previous project should only update selection');
+}
+
 async function calculate(page,trigger){
-  const [reply]=await Promise.all([page.waitForResponse(r=>r.url()===api),trigger()]);
+  const [reply]=await Promise.all([page.waitForResponse(r=>isRun(r.url())),trigger()]);
   assert.equal(reply.status(),200,'fleet-run failed');
   const {summary,field,vehicles}=await reply.json();
-  await page.waitForFunction(()=>!document.querySelector('#retry').hidden ||
-    (!document.querySelector('#startPause').disabled && !document.querySelector('#settings').open));
+  assert.equal(field.projectId,normalProject);
+  assert.equal(field.siteId,normalSite);
+  await page.waitForFunction(()=>!document.querySelector('#startFleet').disabled &&
+    ((!document.querySelector('#fleetReplay').hidden && !document.querySelector('#startPause').disabled)
+      || !document.querySelector('#fieldStatus').hidden));
   const state=await page.evaluate(()=>({
-    message:document.querySelector('#message').textContent,
-    loaded:document.querySelector('#mapStatus').hidden && document.querySelector('#retry').hidden,
+    message:document.querySelector('#fieldMessage').textContent,
+    loaded:!document.querySelector('#fleetReplay').hidden && document.querySelector('#fieldSetup').hidden,
+    selected:document.querySelector('#siteLabel').textContent,
+    names:['projectSelect','siteSelect'].map(id=>document.getElementById(id).selectedOptions[0].textContent).join(' · '),
     cars:document.querySelectorAll('#vehicleList button[data-id]').length,
     human:document.querySelectorAll('#vehicleList .human').length
   }));
   assert.ok(state.loaded,state.message);
+  assert.equal(state.selected,state.names);
   assert.equal(state.cars,vehicles.length);
   assert.equal(state.human,vehicles.filter(v=>v.manual).length);
   assert.ok(state.human>0 && state.human<state.cars/2);
@@ -145,7 +237,11 @@ async function main(){
     page.setDefaultTimeout(100000);
     page.on('pageerror',error=>errors.push(String(error)));
     page.on('requestfailed',r=>errors.push(r.url()+' '+r.failure()?.errorText));
-    page.on('request',r=>{if(r.url()===api && r.method()==='POST')submitted.push(JSON.parse(r.postData()));});
+    page.on('request',r=>{
+      if(!isRun(r.url())||r.method()!=='POST')return;
+      const query=new URL(r.url()).searchParams;
+      submitted.push({project:query.get('project_id'),site:query.get('site'),config:JSON.parse(r.postData())});
+    });
     if(process.env.STAGE_DIR)await intercept(page,errors);
     else if(process.env.FLEET_COOKIE){
       for(const part of process.env.FLEET_COOKIE.split(/;\s*/)){
@@ -155,7 +251,9 @@ async function main(){
       }
     }
     await page.setViewport({width:1512,height:854});
-    const normal=await calculate(page,()=>page.goto(new URL('fleet.html',base).href,{waitUntil:'domcontentloaded'}));
+    await openPicker(page,submitted);
+    await page.setViewport({width:1512,height:854});
+    const normal=await calculate(page,()=>page.click('#startFleet'));
     await page.click('#startPause');
     await page.waitForFunction(()=>document.querySelector('#timeline').valueAsNumber>0);
     await page.click('#startPause');
@@ -200,7 +298,11 @@ async function main(){
     const exercise=await calculate(page,()=>page.click('#runFleet'));
     assert.equal(exercise.cars,4);
     assert.equal(submitted.length,2,'Replaying should not recalculate the schedule');
-    for(const [key,value] of Object.entries({...values,exercise:true}))assert.equal(submitted[1][key],value,key);
+    for(const item of submitted){
+      assert.equal(item.project,normalProject);
+      assert.equal(item.site,normalSite);
+    }
+    for(const [key,value] of Object.entries({...values,exercise:true}))assert.equal(submitted[1].config[key],value,key);
     await jump(page,'swap');
     await jump(page,'water');
     await page.click('#rewind');
@@ -209,8 +311,9 @@ async function main(){
     await viewport(page,1512,854);
     await page.screenshot({path:'../fleet-queue.png'});
     await finish(page,exercise);
+    if(process.env.STAGE_DIR)await switchFields(page,submitted);
     assert.deepEqual(errors,[]);
-    console.log(JSON.stringify({normal,exercise,queue:queue.waiting}));
+    console.log(JSON.stringify({picker:true,normal,exercise,queue:queue.waiting,submissions:submitted.map(x=>x.site)}));
   }finally{
     if(browser)await browser.close();
     fs.rmSync(profile,{recursive:true,force:true});

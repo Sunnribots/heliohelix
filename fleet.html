@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#142d26">
-  <title>HelioHelix · 德令哈 50 MW 车队联合推演</title>
+  <title>HelioHelix · 车队联合推演</title>
   <link rel="icon" type="image/svg+xml" href="./helio-mark.svg">
   <link rel="stylesheet" href="./fleet.css">
 </head>
@@ -12,14 +12,51 @@
   <header>
     <img src="./helio-mark.svg" width="31" height="31" alt="HelioHelix">
     <h1>车队联合推演</h1>
-    <span class="site">德令哈中控 · 50 MW</span>
-    <a href="./?scene=delingha-multi&amp;facing=tower&amp;task=find">单车试验</a>
-    <button id="configure" aria-haspopup="dialog">
+    <span id="siteLabel" class="site" hidden></span>
+    <a href="./">单车试验</a>
+    <button id="changeField" hidden>切换镜场</button>
+    <button id="configure" aria-haspopup="dialog" hidden>
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 6h5m4 0h7M2 14h9m4 0h3"/><circle cx="9" cy="6" r="2"/><circle cx="13" cy="14" r="2"/></svg>
       <span>配置</span>
     </button>
   </header>
-  <main>
+  <section id="fieldSetup" aria-labelledby="fieldTitle">
+    <div class="fieldCard">
+      <div class="section-head">
+        <h2 id="fieldTitle" tabindex="-1">选择镜场</h2>
+        <button id="refreshFields" disabled>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4v5h5M3.5 9a7 7 0 1 1 1.7 5"/></svg>
+          刷新列表
+        </button>
+      </div>
+      <p class="note">开始后仅加载所选镜场，检查镜位、路网与补给点，再分配清洗任务。</p>
+      <div class="fieldSelect">
+        <label for="projectSelect">项目<select id="projectSelect" disabled></select></label>
+        <label for="siteSelect">镜场<select id="siteSelect" disabled></select></label>
+      </div>
+      <div class="fleetPreview">
+        <div>
+          <h3>本次调度</h3>
+          <p id="fleetSummary"></p>
+        </div>
+        <button id="editFleet" aria-haspopup="dialog" disabled>调整配置</button>
+      </div>
+      <div id="fieldStatus" role="status">
+        <p id="fieldMessage">正在读取项目与镜场目录…</p>
+        <ul id="fieldIssues" hidden></ul>
+        <a href="/login.html" id="signIn" target="_blank" rel="noopener" hidden>登录工作台</a>
+      </div>
+      <div class="fieldActions">
+        <a id="editorLink" target="_blank" rel="noopener" hidden>
+          在 DT 中配置镜场
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4H4v12h12v-3M10 10l7-7m-6 0h6v6"/></svg>
+        </a>
+        <button id="cancelPreparation" hidden>取消</button>
+        <button class="primary" id="startFleet" disabled>开始联合推演</button>
+      </div>
+    </div>
+  </section>
+  <main id="fleetReplay" hidden>
     <section class="theatre" aria-label="全场首轮清洗">
       <dl class="metrics">
         <div><dt>全场已洗</dt><dd><b id="doneCount">—</b><small id="totalCount"></small></dd></div>
@@ -51,9 +88,8 @@
           <span class="danger">避让</span><span class="waterSite">补水点</span><span class="swapSite">换电站</span>
           <span id="gapLegend" hidden>未覆盖 · 25 m 网格</span>
         </div>
-        <div id="mapStatus" role="status">
-          <strong id="message">正在读取全场路网并计算任务…</strong>
-          <button id="retry" hidden>重新计算</button>
+        <div id="mapStatus" role="status" hidden>
+          <strong id="message"></strong>
         </div>
       </div>
       <div class="transport">
@@ -110,6 +146,7 @@
   <dialog id="settings" aria-labelledby="settingsTitle">
     <form id="runForm">
       <div class="section-head"><h2 id="settingsTitle">联合调度配置</h2><button type="button" id="cancel" aria-label="关闭">×</button></div>
+      <p class="note" id="settingsField"></p>
       <fieldset>
         <legend>清洗车队</legend>
         <label>清洗车辆总数<input id="vehicles" type="number" min="2" max="24" step="1" value="6" required></label>

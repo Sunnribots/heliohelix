@@ -1,0 +1,27 @@
+[Unit]
+Description=HelioHelix read-only DT field adapter
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mfososs
+Group=nginx
+SupplementaryGroups=mfososs
+RuntimeDirectory=heliohelix-fields
+RuntimeDirectoryMode=0750
+WorkingDirectory=/opt/mfososs/current
+ExecStart=/usr/local/bin/node --max-old-space-size=448 /opt/heliohelix/current/backend/fleet-source.cjs /run/heliohelix-fields/dt.sock
+Restart=on-failure
+RestartSec=4
+MemoryMax=640M
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0007
+
+[Install]
+WantedBy=multi-user.target
