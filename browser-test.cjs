@@ -34,6 +34,24 @@ async function stageIntercept(page, releaseRoot, fixtures=new Map()) {
     if (url.pathname === '/favicon.ico') return req.respond({status:204});
     if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname) || req.method() !== 'GET') return req.abort();
     const name = decodeURIComponent(url.pathname.slice(base.pathname.length)) || 'index.html';
+    if(!publicDemo && name==='fleet-fields'){
+      const directory=fixtures.get(name)??{projects:[{id:'project-01',name:'中控德令哈',sites:[
+        {id:'project-01-site-1',name:'50 MW 镜场'},
+        {id:'project-01-site-2',name:'待配置镜场'},
+        {id:'project-01-site-3',name:'10 MW 镜场'}
+      ]}]};
+      const data=typeof directory==='function'?await directory(url):directory;
+      const body=typeof data==='string'?fs.readFileSync(data):JSON.stringify(data);
+      return req.respond({status:200,contentType:mime['.json'],body});
+    }
+    if(!publicDemo && name==='single-scene' && typeof fixtures.get(name)==='function'){
+      const response=await fixtures.get(name)(url);
+      return req.respond({status:response.status,contentType:mime['.json'],body:JSON.stringify(response.body)});
+    }
+    if(!publicDemo && name==='single-scene' && !fixtures.has(name))
+      return req.respond({status:422,contentType:mime['.json'],body:JSON.stringify({
+        error:'当前镜场暂不能进行单车推演',issues:['镜场缺少可用路网，请核对主干道与清洗作业道。']
+      })});
     if(!publicDemo && fixtures.has(name))
       return req.respond({status:200,contentType:mime['.json'],body:fs.readFileSync(fixtures.get(name))});
     // Read installed legacy fixtures in place on ECS when they are not
@@ -525,6 +543,7 @@ async function unload(page) {
 
 async function selectModel(page,value) {
   await page.click('#sceneTab');
+  if(!await visible(page,'#scene'))await page.click('#otherTrials summary');
   await page.select('#scene',value);
   await page.waitForFunction(selected=>document.querySelector('#scene').value===selected &&
     !document.querySelector('#loadVehicle').disabled,{},value);
@@ -674,6 +693,7 @@ async function checkSceneList(page,fixture) {
   const ready=()=>page.waitForFunction(()=>!document.querySelector('#loadVehicle').disabled);
   const remove=async(cancel=false)=>{
     const old=await selected();
+    if(!await visible(page,'#deleteScene'))await page.click('#otherTrials summary');
     await page.click('#deleteScene');
     await page.waitForSelector('#deleteDialog[open]');
     assert.match(await page.$eval('#deleteTitle',e=>e.textContent),/删除「.+」/);
@@ -1053,7 +1073,8 @@ async function exerciseEntry(page) {
   await page.click('#taskTab');
   assert.equal(await visible(page,'#departureRow'),!publicDemo);
   if(!publicDemo) {
-    assert.equal(await page.$eval('#departureMode',el=>el.value),'normal');
+    assert.equal(await page.$eval('#departureMode',el=>el.value),'exercise');
+    await page.select('#departureMode','normal');
     assert.match(await page.$eval('#departureNote',el=>el.textContent),/10,000 L.*96 kWh/);
     if(process.env.SETUP_SCREENSHOT)await page.screenshot({path:process.env.SETUP_SCREENSHOT});
   }
@@ -1773,8 +1794,9 @@ async function checkField50(page,responses) {
   const fit=await page.$eval('#mirrorFit',el=>el.textContent);
   assert.match(fit,/第 58 环.*第 59 环.*DT.*通行线.*推算/);
   assert.match(fit,/换电站 1 处.*补水点 3 处.*新增 2 处为仿真候选/);
-  assert.match(fit,/首段 16 面作业镜.*继续推演.*第 59 环再洗 [1-9]/);
+  assert.match(fit,/全部 23 面作业镜.*接续段自动衔接/);
   await page.click('#taskTab');
+  await page.select('#missionMode','continuous');
   if(process.env.MULTI_SETUP)await page.screenshot({path:process.env.MULTI_SETUP});
   await page.select('#departureMode','exercise');
   await load(page,[...modules,'service']);

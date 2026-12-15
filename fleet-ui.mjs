@@ -130,6 +130,10 @@ function selectField(){
   if(selected)url.searchParams.set('site',site.value);
   else url.searchParams.delete('site');
   history.replaceState(null,'',url);
+  const scope=new URLSearchParams();
+  if(selectedProject())scope.set('project_id',project.value);
+  if(selected)scope.set('site',site.value);
+  el('singleEntry').href=scope.size?'./?'+scope:'./';
   el('editorLink').href='/field-editor/?'+new URLSearchParams({project:project.value,site:site.value});
   text('startFleet','开始联合推演');
   updateActions();

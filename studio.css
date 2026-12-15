@@ -461,3 +461,54 @@ html:has(#modelDialog[open]) {overflow: hidden}
   #modelDefaults {padding-inline: 0}
   .model-footer button {font-size: 12px; padding-inline: 7px}
 }
+
+/* One field, one work order. Keep the map in the same metre frame as the trial. */
+.project-fields {display:grid;grid-template-columns:1.2fr 1fr auto;align-items:end;gap:14px}
+.project-fields label {display:grid;min-width:0;gap:7px;font-size:13px;font-weight:600}
+.project-fields select {width:100%;min-width:0;height:38px;font-size:14px;font-weight:500;text-overflow:ellipsis}
+.project-fields button {height:38px;color:var(--accent)}
+#fieldProblem {margin-top:14px;padding:12px 14px;background:#fff3dd;border-radius:6px;font-size:13px}
+#fieldIssue {color:#814809}
+#fieldProblem a {display:inline-block;color:var(--accent);margin-top:7px}
+#missionPreview {display:grid;grid-template-columns:minmax(0,1.35fr) minmax(240px,1fr);align-items:center;gap:22px;
+  margin-top:20px;padding:15px 19px;border:1px solid #d8e3d9;border-radius:8px;background:#f6faf5}
+.itinerary-title {display:flex;gap:10px;align-items:center;flex-wrap:wrap;overflow-wrap:anywhere}
+.itinerary-title strong {font-size:18px;letter-spacing:-.02em}
+#planRevision {color:#486458;font-size:12px;font-weight:600}
+#planSteps {display:flex;flex-wrap:wrap;align-items:center;margin:16px 0 10px;row-gap:4px}
+#planSteps span {display:flex;align-items:center;font-size:13px;color:var(--accent);font-weight:600}
+#planSteps span+span:before {content:"";width:5px;height:5px;border:solid #799586;border-width:1.5px 1.5px 0 0;transform:rotate(45deg);margin:0 11px 0 9px}
+#planNote {line-height:1.75}
+#missionPreview figure {margin:0;border-left:1px solid #d4e2d7;padding-left:18px}
+#routePlot {display:block;width:100%;max-height:140px;background:radial-gradient(#d6e2d7 .8px,transparent .9px) 0 0 / 13px 13px}
+#missionPreview figcaption {display:flex;align-items:center;color:var(--muted);gap:5px;font-size:11px;margin-top:3px}
+#missionPreview figcaption span {margin-left:auto}
+#missionPreview i {width:15px;height:3px;background:#237154}
+#missionPreview i+i {margin-left:7px;background:#326689}
+#otherTrials {margin-top:17px;font-size:13px;color:var(--accent);font-weight:600}
+#otherTrials summary {width:fit-content}
+#otherTrials .sources {margin-top:12px;font-weight:400}
+#sceneSetup {display:flex;flex-direction:column}
+#sceneMetrics {order:1}
+#sceneOrigin {order:2}
+#otherTrials {order:3}
+#missionLive {display:flex;gap:6px 15px;flex-wrap:wrap;font-size:12px;margin-top:8px;color:var(--accent);font-weight:600;font-variant-numeric:tabular-nums}
+#liveWater {color:#2e6381}
+#setupNote {flex:1 1 150px}
+.setup-actions {flex-wrap:wrap}
+@media (max-width:760px){
+  #missionPreview {grid-template-columns:1fr;gap:6px;padding:13px 14px}
+  #missionPreview figure {padding:0;border:none}
+  #routePlot {height:96px}
+  #planSteps {margin:10px 0 6px}
+}
+@media (max-width:550px){
+  .project-fields {grid-template-columns:minmax(0,1fr) auto;gap:10px}
+  .project-fields label:first-child {grid-column:1/-1}
+  #planSteps span {font-size:12px}
+  #planSteps span+span:before {margin:0 7px 0 5px}
+  #setupNote {flex-basis:100%;max-height:3.2em}
+  #setupActions button {flex:1;padding-inline:7px}
+  #missionPreview {margin-top:13px}
+  #sceneMetrics {margin-top:12px;padding:10px 0}
+}

@@ -4,6 +4,7 @@ import http from 'node:http';
 import {chmodSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {gzipSync} from 'node:zlib';
+import {singleScene} from './single-scene.mjs';
 import {prepareField} from './fleet-prepare.mjs';
 import {fleetConfig,schedule} from './fleet.mjs';
 
@@ -46,8 +47,9 @@ const server=http.createServer({requestTimeout:30000,headersTimeout:15000},async
   const fail=(code,error,issues)=>send(code,{error,issues});
   const url=new URL(req.url,'http://fleet.invalid');
   const list=req.method==='GET'&&url.pathname==='/fleet-fields';
+  const single=req.method==='GET'&&url.pathname==='/single-scene';
   const health=req.method==='GET'&&req.url==='/health';
-  if(!health&&!list&&!(req.method==='POST'&&url.pathname==='/fleet-run'))return fail(404,'未知调度请求');
+  if(!health&&!list&&!single&&!(req.method==='POST'&&url.pathname==='/fleet-run'))return fail(404,'未知调度请求');
   const token=req.headers.cookie?.split(';').map(s=>s.trim()).find(s=>s.startsWith('mfososs_session='))?.slice(16);
   if(!health&&!token)return fail(401,'请先登录工作台');
   const project=url.searchParams.get('project_id'),site=url.searchParams.get('site');
@@ -56,6 +58,8 @@ const server=http.createServer({requestTimeout:30000,headersTimeout:15000},async
     if(!project||!site||project.length>256||site.length>256||
       url.searchParams.getAll('project_id').length!==1||url.searchParams.getAll('site').length!==1)
       return fail(400,'请选择项目和镜场');
+  }
+  if(!list&&!health&&!single){
     if(req.headers['content-type']?.split(';')[0].trim().toLowerCase()!=='application/json')
       return fail(415,'仅支持 JSON 配置');
     try{
@@ -79,13 +83,14 @@ const server=http.createServer({requestTimeout:30000,headersTimeout:15000},async
   if(data.schema!=='heliohelix.fleet.v1'||data.project_id!==project||data.site_id!==site)
     return fail(409,'镜场范围已变更，请重新选择');
   try{
+    if(single)return send(200,singleScene(data));
     const {network,preparation}=prepareField(data,{allowInferred:config.allowInferred});
     const result=schedule(network,config);
     Object.assign(result.field,{projectId:project,siteId:site,projectName:data.project_name,
       siteName:data.site_name,preparation});
     send(200,result);
   }catch(error){
-    if(Array.isArray(error.issues))return fail(422,error.message,error.issues);
+    if(Array.isArray(error.issues))return fail(422,single?'当前镜场暂不能进行单车推演':error.message,error.issues);
     console.error('Fleet calculation failed',error.name);
     fail(500,'调度计算未完成，请核对路网与资源配置');
   }

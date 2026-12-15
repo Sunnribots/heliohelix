@@ -19,7 +19,7 @@ NGINX = Path('/etc/nginx/conf.d/mfososs.conf')
 INC = Path('/etc/nginx/heliohelix.inc')
 FILES = ('index.html', 'signin.html', 'fleet.html', 'fleet.css', 'fleet-ui.mjs', *MODEL_ASSETS)
 UNITS = [Path('/etc/systemd/system')/name for name in ('heliohelix-fields.service', 'heliohelix-fleet.service')]
-BACKEND = ('fleet.mjs', 'fleet-depot.mjs', 'fleet-server.mjs', 'fleet-network.mjs', 'fleet-prepare.mjs')
+BACKEND = ('fleet.mjs', 'fleet-depot.mjs', 'fleet-server.mjs', 'fleet-network.mjs', 'fleet-prepare.mjs', 'single-scene.mjs')
 SOURCE_FILES = ('fleet-source.cjs', 'export-fleet.cjs', 'export-delingha-aisle.cjs')
 PRIVATE_SITES = {
     'delingha.json': 'project-01-site-3',

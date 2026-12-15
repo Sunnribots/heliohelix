@@ -9,6 +9,7 @@ import {cruiseTarget, driveStep, vehicleFrame, localToWorld, truckScale, bowTube
 import {ARM_DEFAULTS,armPose,armCapsules,counterweightCorners} from './arm-geometry.mjs';
 import {MirrorObservation} from './engine.mjs';
 import {ServiceController} from './service.mjs';
+export {continuousMissionScene} from './service.mjs';
 import {resolveModels,resolveLighting} from './models.mjs';
 import {observeRtk} from './rtk.mjs';
 import {markerResidual} from './corner-echo.mjs';
@@ -362,7 +363,7 @@ export class CleaningTrial {
     this.service=this.enabled.has('service')?new ServiceController(scene,this.models.service):null;
     for(const id of this.enabled)if(!INTERACTIONS.some(s=>s.id===id))throw new RangeError('未知交互项 '+id);
     this.end=this.nextScene?gate:this.routeEnd;
-    this.finishAtExit=!!scene.road?.finishAtExit;
+    this.finishAtExit=!!scene.road?.finishAtExit || !!scene.continuousMission && this.enabled.has('navigation');
     this.needsNearbyMirrors=this.useRtk||['nextMirror','currentMirror','bow'].some(id=>this.enabled.has(id));
     this.observation=this.enabled.has('nextMirror')||this.enabled.has('currentMirror')?
       (observer??new MirrorObservation(scene.sensors)):null;
@@ -408,6 +409,7 @@ export class CleaningTrial {
     this.instruments=new VehicleSensors(this.feedback,this.replay);
     this.commands=[];this.previousFix=null;
     this.sensors=null;this.camera=null;this.forceN=null;
+    this.dispatchedIds=scene.continuousMission && this.mission?new Set():null;
     if(this.mission)this.dispatchLane();
     else if(this.enabled.has('navigation'))this.service?.prepare(this);
   }
@@ -417,7 +419,8 @@ export class CleaningTrial {
     this.workMirrorIds=new Set(lane?.ids??[]);
     this.waiting=[];this.done=!lane;
     if(!lane){this.phase=this.mission.reason;return;}
-    this.end=lane.toM;this.finishAtExit=false;
+    if(this.dispatchedIds)for(const id of lane.ids)this.dispatchedIds.add(id);
+    this.end=lane.toM;this.finishAtExit=!!this.scene.continuousMission && lane.toM===this.routeEnd;
     this.phase='前往'+lane.label;
     this.service?.prepare(this);
   }
@@ -1140,7 +1143,10 @@ export class CleaningTrial {
         this.service.use(Math.hypot(this.pose.x-oldPose.x,this.pose.y-oldPose.y),Math.max(0,this.estimatedArea-area),seconds);
       }
       this.signals?.feedback(this);
-      if(this.done && !this.mission && this.pass>1) {
+      // Advance only to an admissible work order. Never loop a finished
+      // mission, clear a fault or skip an operator pause on its own.
+      if(this.done && this.scene.continuousMission && this.continuation==='lane')this.nextLane();
+      if(this.done && !this.mission && this.pass>1 && !this.scene.continuousMission) {
         this.repeatRoute();
         // The supplied neighbourhood belongs to the old end of the route.
         break;
@@ -1176,6 +1182,11 @@ export class CleaningTrial {
     this.phase='从场景起点循环复演';
   }
 
+  nextLane() {
+    for(const id of this.finished)this.mission.done.add(id);
+    this.dispatchLane();
+  }
+
   resume() {
     // Keep the same trial, observation cache, coverage, counters and resource
     // balances. A service fault may only replan from its verified stop.
@@ -1184,8 +1195,7 @@ export class CleaningTrial {
       this.phase=this.service.snapshot().label;
       this.waiting=this.service.reason?[this.service.reason]:[];
     } else if(this.continuation==='lane') {
-      for(const id of this.finished)this.mission.done.add(id);
-      this.dispatchLane();
+      this.nextLane();
     } else if(this.continuation==='repeat') {
       this.repeatRoute();
     } else if(this.continuation==='extend') {
@@ -1577,7 +1587,8 @@ export class CleaningTrial {
     const focus=this.target??this.current??this.lastSurface;
     const unreachable=this.rejectionRows??=Object.freeze(Array.from(this.approachRejections.values(),
       ({id,reason,meters})=>Object.freeze({id,reason,meters})));
-    const missed=this.done?this.scene.mirrors.filter(m=>this.workMirrorIds.has(m.id)&&!this.completed.has(m.id)).map(m=>{
+    const assigned=this.dispatchedIds??this.workMirrorIds;
+    const missed=this.done?this.scene.mirrors.filter(m=>assigned.has(m.id)&&!this.completed.has(m.id)).map(m=>{
       const record=this.approachRejections.get(m.id),coverage=this.surfaces.get(m.id)?.fraction??0;
       const reason=record?.reason??(coverage>0?'本趟只完成部分镜面覆盖':'本趟未获取可行靠镜轨迹');
       return {id:m.id,reason,coverage,...(record?{meters:record.meters}:{})};

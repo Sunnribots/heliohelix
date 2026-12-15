@@ -1,1 +1,35 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>登录 · HelioHelix</title><style>body{background:#eef3ef;color:#19362a;font:16px system-ui,sans-serif;margin:12vh max(7vw,24px)}p{line-height:1.7}a{display:inline-block;padding:10px 15px;margin:4px 8px 4px 0;background:#234f3d;color:white;border-radius:4px;text-decoration:none}</style><h1>HelioHelix 镜道试验台</h1><p>请先登录厂内工作台。登录完成后回到本页，打开三维场景。</p><a href="/login.html" target="_blank" rel="noopener">登录工作台</a><a href="">打开三维场景</a></html>
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>登录 · HelioHelix</title>
+<style>
+body{background:#eef3ef;color:#19362a;font:16px system-ui,sans-serif;margin:12vh max(7vw,24px)}
+p{line-height:1.7}a{display:inline-block;padding:10px 15px;margin:4px 8px 4px 0;background:#234f3d;color:white;border-radius:4px;text-decoration:none}
+</style>
+<h1>HelioHelix 清洗车系统仿真</h1>
+<p>请先登录厂内工作台。登录后回到本页，将自动打开所选项目。</p>
+<a href="/login.html" target="_blank" rel="noopener">登录工作台</a>
+<a href="">重试打开仿真</a>
+<script>
+// A cross-site jump can omit a Strict session. Check from this origin once,
+// retaining the original project URL. Never put a session in a URL.
+let checking=false;
+async function recover(){
+  if(checking||document.hidden)return;
+  checking=true;
+  try{
+    const res=await fetch('/api/auth/me',{credentials:'same-origin',cache:'no-store'});
+    if(res.ok&&(await res.json()).user){
+      const last=Number(sessionStorage.getItem('heliohelix.retry'));
+      if(Date.now()-last>5000){
+        sessionStorage.setItem('heliohelix.retry',String(Date.now()));
+        location.replace(location.href);
+      }
+    }else sessionStorage.removeItem('heliohelix.retry');
+  }catch{}finally{checking=false;}
+}
+window.addEventListener('focus',recover);
+document.addEventListener('visibilitychange',recover);
+recover();
+</script>
+</html>

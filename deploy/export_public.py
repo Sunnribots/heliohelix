@@ -13,8 +13,8 @@ def export_public(source, destination):
     page = (source / 'index.html').read_text(encoding='utf-8')
     for original, public in (
         ('data-edition="workspace"', 'data-edition="public"'),
-        ('<title>HelioHelix · 镜道几何试验台</title>', '<title>HelioHelix · 系统建模与镜道推演</title>'),
-        ('<h1>镜道几何试验台</h1>', '<h1>清洗车辆系统建模</h1>'),
+        ('<title>HelioHelix · 清洗车系统仿真</title>', '<title>HelioHelix · 系统建模与镜道推演</title>'),
+        ('<h1>单车作业推演</h1>', '<h1>清洗车辆系统建模</h1>'),
     ):
         if page.count(original) != 1:
             raise ValueError('Missing or ambiguous page element: ' + original)

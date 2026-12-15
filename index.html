@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#172b25">
   <link rel="icon" type="image/svg+xml" sizes="any" href="./helio-mark.svg">
-  <title>HelioHelix · 镜道几何试验台</title><link rel="stylesheet" href="./studio.css"><link rel="stylesheet" href="./field-map.css"><link rel="stylesheet" href="./signal-chart.css">
+  <title>HelioHelix · 清洗车系统仿真</title><link rel="stylesheet" href="./studio.css"><link rel="stylesheet" href="./field-map.css"><link rel="stylesheet" href="./signal-chart.css">
   <link rel="stylesheet" href="./feedback-panel.css">
 </head>
 <body data-edition="workspace">
@@ -13,7 +13,7 @@
   <a id="fleetEntry" href="./fleet.html">车队联合推演</a>
 </header>
 <main>
-  <div class="heading"><h1>镜道几何试验台</h1><p id="source"></p></div>
+  <div class="heading"><h1>单车作业推演</h1><p id="source"></p></div>
   <div id="message" class="message" role="status" hidden></div>
   <section id="setupControls" aria-label="单车试验配置">
     <dialog id="deleteDialog" aria-labelledby="deleteTitle" aria-describedby="deleteNote">
@@ -32,6 +32,30 @@
       </div>
       <div class="setup-body">
         <section id="sceneSetup" role="tabpanel" aria-labelledby="sceneTab">
+          <div id="projectPanel" hidden>
+            <div class="project-fields">
+              <label>项目<select id="projectSelect" disabled><option>读取项目中…</option></select></label>
+              <label>镜场<select id="siteSelect" disabled></select></label>
+              <button type="button" id="refreshFields" disabled>刷新列表</button>
+            </div>
+            <div id="fieldProblem" hidden>
+              <p id="fieldIssue" role="status"></p>
+              <a id="projectEditor" target="_blank" rel="noopener" hidden>在 DT 中配置镜场 ↗</a>
+              <a href="/login.html" id="projectLogin" target="_blank" rel="noopener" hidden>重新登录工作台 ↗</a>
+            </div>
+          </div>
+          <div id="missionPreview" hidden>
+            <div class="itinerary">
+              <div class="itinerary-title"><strong id="planTitle"></strong><span id="planRevision"></span></div>
+              <div id="planSteps"></div>
+              <p id="planNote"></p>
+            </div>
+            <figure><svg id="routePlot" role="img" aria-label="作业路段和镜面相对位置" viewBox="0 0 380 128"></svg>
+              <figcaption><i></i>作业路线<i></i>镜位<span>仅显示作业段</span></figcaption>
+            </figure>
+          </div>
+          <details id="otherTrials" open>
+          <summary>其他试验场景与导入</summary>
           <div class="sources">
             <label for="scene">选择场景</label>
             <select id="scene">
@@ -44,7 +68,8 @@
             <button id="deleteScene" aria-haspopup="dialog" disabled>删除场景</button>
             <button id="restoreScenes" hidden>恢复内置场景</button>
           </div>
-          <a id="fieldEntry" hidden href="https://8.141.17.78/heliohelix/?scene=delingha-multi" target="_blank" rel="noopener">德令哈 50 MW 镜道（厂内登录）↗</a>
+          </details>
+          <a id="fieldEntry" hidden href="https://8.141.17.78/heliohelix/" target="_blank" rel="noopener">选择实际项目镜场（厂内登录）↗</a>
           <p class="minor" id="emptyScenes" role="status" hidden>场景列表为空。请导入场景或恢复内置场景。</p>
           <p class="minor" id="sceneNotice" role="status" hidden></p>
           <dl id="sceneMetrics" aria-label="当前场景概况" hidden>
@@ -53,7 +78,7 @@
             <div><dt>道路宽度</dt><dd id="setupWidth"></dd></div>
             <div><dt>车载传感器</dt><dd id="setupSensors"></dd></div>
           </dl>
-          <details id="sceneOrigin" open hidden>
+          <details id="sceneOrigin" hidden>
             <summary>场景与数据来源</summary>
             <p id="mirrorFit" class="minor"></p>
           </details>
@@ -102,7 +127,7 @@
           </div>
           <div id="storageRow" hidden>
             <strong>双侧换电站</strong>
-            <button id="swapDemo" type="button" disabled>换电演示</button>
+            <button id="swapDemo" type="button" disabled>单独调试换电站</button>
             <button id="storageImport" type="button" title="选择多镜场配电时序 JSON">导入配电</button>
             <input id="storageFile" type="file" accept=".json,application/json" hidden>
             <button id="storageReset" type="button" hidden>恢复场景数据</button>
@@ -125,7 +150,7 @@
           </fieldset>
         </section>
       </div>
-      <div id="setupActions" class="setup-actions"><button id="loadVehicle" class="primary" disabled>加载车辆配置</button><span id="setupNote" role="status">正在读取仿真内核…</span></div>
+      <div id="setupActions" class="setup-actions"><button type="button" id="startMission" class="primary" disabled hidden>开始单车推演</button><button id="loadVehicle" disabled>加载车辆配置</button><span id="setupNote" role="status">正在读取仿真内核…</span></div>
     </div>
   </section>
   <div id="workbench" hidden>
@@ -198,6 +223,7 @@
               <div class="trial-heading"><i class="dot" aria-hidden="true"></i><h2 id="trialTitle" tabindex="-1">镜间清洗推演</h2><output id="trialPhase" aria-live="polite">待命</output></div>
               <output id="routeProgress" hidden></output>
               <div id="passProgress" hidden></div>
+              <div id="missionLive" hidden><span id="liveEnergy"></span><span id="liveWater"></span></div>
               <div id="trialLive" hidden>
                 <span>仿真时间 <b id="trialTime">0.0 s</b></span>
                 <span>已洗镜面 <b id="trialCompleted">0 面</b></span>

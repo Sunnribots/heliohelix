@@ -13,7 +13,7 @@ function missing(issues){
 
 // Resolve a single authorized site at launch time. All substitutions belong
 // to this simulation only. Never write defaults into DT or reuse another site.
-export function prepareField(field,{allowInferred=true}={}) {
+export function prepareField(field,{allowInferred=true,singleTruck=false}={}) {
   if(!field?.project_id||!field.site_id)missing(['未指定项目与镜场。']);
   const issues=[],preparation=[];
   const mirrors=array(field.mirrors),roads=array(field.roads),stations=array(field.stations);
@@ -40,7 +40,7 @@ export function prepareField(field,{allowInferred=true}={}) {
       if(infer)widths++;
       return {...road,id:road.id??road.key,widthM:infer?4:road.widthM};
     }),
-    stations:stations.filter(s=>xy(s)&&s.enabled!==false&&['swap','water'].includes(s.kind)).map(s=>{
+    stations:singleTruck?[]:stations.filter(s=>xy(s)&&s.enabled!==false&&['swap','water'].includes(s.kind)).map(s=>{
       if(s.kind==='water'&&s.fillLPerS==null&&allowInferred){
         flows++;return {...s,fillLPerS:5};
       }
@@ -63,15 +63,17 @@ export function prepareField(field,{allowInferred=true}={}) {
   }
   if(!stats.mainRoads)issues.push('请核对已启用主干道的来源、坐标和净宽，车辆要求至少 3.17 m。');
   if(!stats.workRoads)issues.push('请登记可通行的直排作业道或带编号的清洗环道。');
-  if(!network.stations.some(s=>s.kind==='swap'))issues.push('请在可进出的主路上配置换电站，核实进出直段和镜面净空。');
-  if(!network.stations.some(s=>s.kind==='water'))issues.push('请在同一连通路网配置带有效注水流量的补水点。');
-  if(stats.mainRoads&&stats.workRoads&&stats.connectedNodes&&!stats.reachable){
+  if(!singleTruck&&!network.stations.some(s=>s.kind==='swap'))issues.push('请在可进出的主路上配置换电站，核实进出直段和镜面净空。');
+  if(!singleTruck&&!network.stations.some(s=>s.kind==='water'))issues.push('请在同一连通路网配置带有效注水流量的补水点。');
+  if(stats.mainRoads&&stats.workRoads&&(singleTruck||stats.connectedNodes)&&!stats.reachable){
     issues.push('没有可清洗的贯通镜道，请核对两端路口、单行方向、6 m 转弯空间及镜位与作业道的绑定。');
   }
   if(issues.length){
     if(!allowInferred)issues.push('当前关闭推断连接。允许规划试算后，可在符合条件的本场主路生成临时补给位。');
     missing(issues);
   }
+  // Single-vehicle trials plan a through bay using the detailed vehicle geometry.
+  if(singleTruck)return {network,preparation,roads:local.roads};
   const temporary=network.stations.filter(s=>s.temporary);
   for(const point of temporary)preparation.push('本场主路新增'+point.label+
     (point.kind==='water'?'，流量按 5 L/s 试算':'')+'。仅供本次推演，站坪及通行条件待核实。');

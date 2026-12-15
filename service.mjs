@@ -3,8 +3,8 @@
 import {relativeBayPose,swapAligned,SwapVisit} from './swap-station.mjs';
 import {SwapStorage} from './storage.mjs';
 export {relativeBayPose} from './swap-station.mjs';
-import {resolveLighting} from './models.mjs';
-import {routePose,routeLength} from './scene.mjs';
+import {resolveLighting,resolveModels} from './models.mjs';
+import {routePose,routeLength,withSwapStations} from './scene.mjs';
 import {DockingTrial,parkingAlignment,shelterEnvelope} from './docking.mjs';
 import {cruiseTarget,driveStep,localToWorld,waterInlet} from './truck.mjs';
 
@@ -22,13 +22,55 @@ const manoeuvreMps=1.4;
 // Template gantry speeds, in m/s. Stroke comes from the same inlet geometry as the 3D model.
 const traverseMps=.45, plungeMps=.35;
 
-// Only the built-in multi-aisle trial opts in. Never change an imported
-// inventory, or replenish a truck when resuming or repeating a pass.
+// Resolve departure stocks once before loading. Never replenish a truck
+// when resuming or repeating a pass.
 export function departureScene(scene,mode) {
   const {vehicle,service}=scene;
   const stock=mode==='normal'?{initialWaterL:vehicle.tank.capacityL,
     initialEnergyKWh:vehicle.battery.capacityKWh*vehicle.battery.initialSoc}:{};
   return {...scene,service:{...service,...stock,allowRingEntry:true}};
+}
+
+// Build a single launch configuration without modifying an imported scene.
+// A demonstration gate is not a lane boundary. Removing it up front preserves
+// route, controller, odometer, pack inventory and sensor history across the seam.
+export function continuousMissionScene(scene,{exercise=true}={}) {
+  const road={...scene.road};
+  delete road.continueAtM;
+  let next={...scene,road,continuousMission:true,missionSupply:{exercise:false,reason:''}};
+  if(scene.service)next.service={...scene.service,autoConfirm:true,allowRingEntry:true};
+  if(!exercise)return next;
+  const {tank,battery}=scene.vehicle;
+  const unavailable=reason=>({...(!tank||!battery||!scene.service?next:departureScene(next,'normal')),
+    missionSupply:{exercise:false,reason}});
+  if(!tank || !battery)return unavailable('车辆未同时配置水箱和动力电池。');
+  const bays=scene.service?.stations?.filter(s=>s.enabled!==false && s.reachable!==false &&
+    !s.entryReverse && s.exit?.length && Number.isFinite(s.returnStationM))??[];
+  if(!['water','battery'].every(kind=>bays.some(s=>s.kind===kind)))
+    return unavailable('缺少可向前进出并回道的换电站或补水点，本次按常规出车。');
+  if(!scene.service.swap)next=withSwapStations(next);
+
+  // A multi-aisle exercise can deliberately start with enough resources for
+  // the first aisle. Preserve its authored stock and budget at each junction.
+  const service=next.service;
+  const staged=road.workSections?.filter(s=>s.kind!=='transit').length>1 &&
+    Number.isFinite(service.initialWaterL) && Number.isFinite(service.initialEnergyKWh);
+  if(!staged) {
+    // For a single aisle, make the stop before entry. Check the same directed
+    // access and return routes as live dispatch, without using mirror poses.
+    const models=resolveModels(next.models),supply=new ServiceController(next,models.service);
+    supply.planner=navigationPlanner(next);
+    supply.checkpoint={meters:0,pose:routePose(next.route,0)};
+    supply.serviceSpeed=Math.min(manoeuvreMps,next.vehicle.drive.cruiseMps)*(models.navigation.slowPct??100)/100;
+    supply.requiredEnergy=supply.energyReserveKWh;
+    const power=supply.choose('battery',null,supply.energyReserveKWh);
+    if(!power || !supply.choose('water',power.station,supply.energyCapacityKWh-supply.requiredEnergy))
+      return unavailable('从起点无法依次换电、补水并向前回道，本次按常规出车。');
+    service.initialWaterL=supply.waterReserveL;
+    service.initialEnergyKWh=supply.energyReserveKWh;
+  }
+  next.missionSupply={exercise:true,reason:''};
+  return next;
 }
 
 // A footprint index has no route search or scoring interface. During a live
@@ -422,7 +464,7 @@ export class ServiceController {
     const lighting=resolveLighting(scene.lighting);
     this.lampKW=lighting.period==='night'?lighting.lampKW:0;
     this.driveRate=(c.driveKWhPerKm??1.5)/1000;this.auxRate=((c.auxKW??.75)+this.lampKW)/3600;
-    this.phase='work';this.completedStops=0;this.chargeSeconds=0;this.odometerM=0;
+    this.phase='work';this.completedStops=0;this.waterStops=0;this.chargeSeconds=0;this.odometerM=0;
     this.station=null;this.kind=null;this.reason=null;this.checkpoint=null;
     this.settled=0;this.remainingM=0;this.dock=null;this.lastStop=null;
     this.sampleStock();
@@ -768,6 +810,7 @@ export class ServiceController {
   finishStop() {
     const from=this.station;
     this.lastStop={id:from.id,kind:from.kind};
+    if(from.kind==='water')this.waterStops++;
     this.completedStops++;this.dock=null;this.swapVisit=null;
     if(this.cellDemand===from.kind)this.cellDemand=null;
     if(this.demand()===from.kind) {
@@ -885,6 +928,7 @@ export class ServiceController {
       waterL:this.waterL,waterCapacityL:this.waterCapacityL,energyKWh:this.energyKWh,energyCapacityKWh:this.energyCapacityKWh,
       waterReserveL:this.waterReserveL,energyReserveKWh:this.energyReserveKWh,
       autoConfirm:this.autoConfirm,canConfirm:this.phase==='awaiting',canDisconnect:this.canDisconnect(),remainingM:this.remainingM,completedStops:this.completedStops,
+      waterStops:this.waterStops,swapStops:this.storage?.swaps??0,
       nozzleAlignment:this.nozzleAlignment,nozzleProgress:this.nozzleProgress,filling:this.phase==='filling',
       fillLPerS:this.phase==='filling'?this.fillRate:0,fillSeconds:this.waterAddedL/this.fillRate,waterAddedL:this.waterAddedL,
       chargeSeconds:this.chargeSeconds,odometerM:this.odometerM,powerKW:this.dock?.snapshot().powerKW??0,

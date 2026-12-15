@@ -2,7 +2,8 @@ import {withWashDesign,designs} from './wash-design.mjs';
 import {FieldMap} from './field-map.mjs';
 import {Engine} from './engine.mjs';
 import {CleaningTrial, INTERACTIONS, routeObstruction} from './interactions.mjs';
-import {departureScene} from './service.mjs';
+import {FieldPicker,dynamicSource,routePlot} from './single-workspace.mjs';
+import {departureScene,continuousMissionScene} from './service.mjs';
 import {DockingTrial} from './docking.mjs';
 import {DockView} from './dock-view.mjs';
 import {YardView} from './view.mjs';
@@ -37,7 +38,7 @@ const usableSwapBay=s=>s.kind==='battery' && s.enabled!==false && s.reachable!==
 let planRequest=0, dockPaused=false, restoreFieldMap=false;
 const models=new ModelDialog({
   getContext:()=>({
-    scene:config??pendingScene,name:sceneList.selectedOptions[0]?.textContent??'',
+    scene:config??pendingScene,name:sceneList.selectedOptions[0]?.textContent??pendingScene?.name??'',
     models:config?.models??sceneModels.get(pendingSource)?.selected,loaded:!!config,
     busy:loading||preparing,docking:!!dockState,state:trialState
   }),
@@ -60,6 +61,7 @@ const models=new ModelDialog({
     sceneModels.set(pendingSource,{choices,selected});
     if(!importedFiles.has(pendingSource))saveModels(pendingSource,choices);
     if(config){updateTrialPanel();updateDockPanel();}
+    else updateSetup();
     return true;
   }
 });
@@ -161,7 +163,9 @@ const recipeKey=source=>source==='factory-small'?'factory':source;
 const phases={idle:'待命',approach:'驶入维护位',align:'校正车位',settle:'停车确认',
   'awaiting-connection':'已停稳，等待人工接电',connect:'人工接电中',charging:'充电中',full:'已充满',disconnected:'已断开',fault:'对接中止'};
 let wasm, pendingScene=null, pendingSource=defaultScene, facingDoc=null, preparing=false, loading=false, sequence=0;
-let departureMode='normal';
+let departureMode='exercise';
+let picker,planCache;
+const departureChoices=new Map();
 let missionPreview=null;
 let config=null, engine, view, fieldMap, frame, occupancy, startPose, selectedIds=Object.freeze([]);
 let selectedVoxel=null, displaySensorMask=0, activeIds=new Set();
@@ -260,7 +264,7 @@ function configureMission(source,scene,imported) {
   // Task records belong to the imported work order. A link may only select a mode.
   const linked=!imported && source===(requested??defaultScene);
   const task=linked && params.get('task');
-  const mode=['find','continuous'].includes(task)?task:scene.mission?.mode??'find';
+  const mode=['find','continuous'].includes(task)?task:scene.mission?.mode??(dynamicSource(source)?'continuous':'find');
   const order=missionConfig(scene.mission,scene);
   sceneMissions.set(source,Object.freeze({...order,mode}));
 }
@@ -280,7 +284,8 @@ function updateMission(ids,locked) {
     const planner=new LaneMission({...sceneForLoad(),mission:selectedMission(ids)});
     const lane=planner.select(0);
     missionPreview={...planner.summary(0,new Set()),following:lane?planner.find(lane.toM)?.label:null};
-    note.textContent=lane?'目标 '+lane.label+' · 待洗 '+lane.ids.length+' 面 · 距入口 '+lane.distanceM.toFixed(1)+' m。':
+    note.textContent=lane?'目标 '+lane.label+' · 待洗 '+lane.ids.length+' 面 · 距入口 '+lane.distanceM.toFixed(1)+' m。'+
+      (!publicDemo&&missionPreview.following?'单车推演将自动接续下一条可达镜道。':''):
       missionPreview.reason+'。请检查已洗记录或切换任务模式。';
   } else {
     note.textContent=available?'按场景原有顺序连续清洗各段。':
@@ -376,13 +381,47 @@ function configureOptions(recipe,scene=pendingScene) {
 }
 // Always derive the departure snapshot from the original scene. Changing the
 // facing reimports it, and switching back to the exercise restores its stocks.
-const hasDepartureChoice=()=>!publicDemo && pendingSource==='delingha-multi' && !!pendingScene;
-const designScene=source=>!publicDemo && (source==='delingha-50mw' || source==='delingha-multi');
+const hasDepartureChoice=()=>!publicDemo && !!pendingScene && (pendingSource==='delingha-multi' || dynamicSource(pendingSource) || pendingSource==='factory-service');
+const designScene=source=>!publicDemo && (source==='delingha-50mw' || source==='delingha-multi'||dynamicSource(source));
 const designAvailable=()=>designScene(pendingSource) && !!pendingScene;
 function sceneForLoad(){
-  const scene=hasDepartureChoice()?departureScene(pendingScene,departureMode):pendingScene;
+  const scene=hasDepartureChoice() && (pendingSource==='delingha-multi'||departureMode==='normal')?
+    departureScene(pendingScene,departureMode):pendingScene;
   const truck=designAvailable()?withWashDesign(scene,'efficient'):scene;
   return storagePlans.has(pendingSource)?withSwapStations(truck,storagePlans.get(pendingSource)):truck;
+}
+// Preflight only when route, departure stock or control inputs change. The
+// actual detours remain budget decisions of the running service controller.
+function missionPlan(ids) {
+  const exercise=ids.includes('service') && hasDepartureChoice() && departureMode==='exercise';
+  const models=sceneModels.get(pendingSource).selected,storage=storagePlans.get(pendingSource);
+  if(!planCache || planCache.scene!==pendingScene || planCache.mode!==departureMode ||
+      planCache.models!==models || planCache.storage!==storage || planCache.exercise!==exercise) {
+    const next=continuousMissionScene({...sceneForLoad(),models},{exercise});
+    planCache={scene:pendingScene,mode:departureMode,models,storage,exercise,next};
+  }
+  return planCache.next;
+}
+function showPlan(ids) {
+  const panel=el('missionPreview');
+  panel.hidden=!pendingScene || preparing || publicDemo || !!pendingScene.road?.previewOnly;
+  if(panel.hidden)return;
+  const scene=missionPlan(ids), sections=laneCatalog(scene).filter(l=>l.ids.length);
+  const multi=sections.length>1, service=ids.includes('service') && !!scene.service;
+  const exercise=scene.missionSupply.exercise;
+  const canStart=canWash(scene,ids);
+  el('planTitle').textContent=sections.some(s=>s.ringId)?
+    sections.map(s=>s.label).join(' → '):scene.provenance?.slice?.displayName??scene.road?.key??scene.name;
+  el('planRevision').textContent=scene.provenance?.geometryRevision!=null?'DT V'+scene.provenance.geometryRevision:'';
+  const steps=exercise?multi?['首道清洗','虚拟换电','自动补水','回道续洗']:['虚拟换电','自动补水','进入镜道','清洗出道']:
+    service?['整道核算','按需补给','进入镜道','清洗出道']:['驶入镜道','靠镜清洗','驶离镜道'];
+  el('planSteps').replaceChildren(...(canStart?steps:['仅加载模型']).map(label=>{
+    const step=document.createElement('span');step.textContent=label;return step;
+  }));
+  el('planNote').textContent=!canStart?'完整推演需要定位、选镜、镜面感知和清洗臂控制。':
+    !service?'本方案不含水电补给。':scene.missionSupply.reason||
+    (exercise?departureStock(scene)+' 出车。'+(multi?'首道结束后按下一镜道用量补给。':'入道前完成补给。')+'全程自动衔接。':
+      '入道前核算整道余量，水电充足时直接清洗。');
 }
 function updateStorage(locked) {
   const plan=storagePlans.get(pendingSource)??pendingScene?.service?.swap?.storage;
@@ -394,7 +433,7 @@ function updateStorage(locked) {
   const ready=plan.initialKWh.filter(kwh=>kwh===plan.pack_kwh).length;
   el('storageNote').textContent=plan.source+' · 满电 '+ready+' / '+plan.ports+' 套 · 回充上限 '+plan.chargeKW+
     ' kW。'+(el('swapDemo').disabled && !locked && !pendingScene.service.stations.some(usableSwapBay)?
-    '此站缺少前进出站路线。':'独立演示不改变清洗任务库存。');
+    '此站缺少前进出站路线。':'正常推演自动完成换电。单独调试不改变任务库存。');
 }
 el('storageImport').onclick=()=>el('storageFile').click();
 el('storageReset').onclick=()=>{
@@ -431,7 +470,10 @@ function departureStock({vehicle,service}) {
   return fmt.format(water)+' L · '+fmt.format(energy)+' kWh';
 }
 el('departureMode').onchange=event=>{
-  if(!event.target.disabled && hasDepartureChoice())departureMode=event.target.value;
+  if(!event.target.disabled && hasDepartureChoice()){
+    departureMode=event.target.value;
+    departureChoices.set(pendingSource,departureMode);
+  }
   updateSetup();
 };
 function selectedLighting() {
@@ -496,21 +538,22 @@ function updateSetupTabs() {
   // The fleet page resolves these hints against the signed-in site's catalog.
   if(!publicDemo) {
     const scope=ready && !importedFiles.has(pendingSource) && pendingScene.provenance;
-    const query=scope?.kind==='sossim' && scope.projectId && scope.siteId?
+    const query=picker?.project.value?'?'+picker.scope:scope?.kind==='sossim' && scope.projectId && scope.siteId?
       '?'+new URLSearchParams({project_id:scope.projectId,site:scope.siteId}):'';
     el('fleetEntry').setAttribute('href','./fleet.html'+query);
   }
 }
 function updateSetup() {
-  const locked=!!config || loading;
+  const locked=!!config || loading || !!picker?.loading;
   el('setupControls').hidden=!!config;
   for(const input of el('setupControls').querySelectorAll('input,select')) input.disabled=locked;
+  picker?.lock(locked);
   const empty=!sceneList.options.length;
   sceneList.hidden=empty;
-  el('setupActions').hidden=empty;
+  el('setupActions').hidden=empty && !pendingScene;
   updateSetupTabs();
   el('emptyScenes').hidden=!empty;
-  el('deleteScene').disabled=locked || preparing || empty;
+  el('deleteScene').disabled=locked || preparing || empty || !sceneList.value || dynamicSource(pendingSource);
   el('restoreScenes').hidden=!removed.size;
   el('restoreScenes').disabled=locked || preparing;
   el('restoreScenes').textContent='恢复内置场景（'+removed.size+'）';
@@ -524,8 +567,16 @@ function updateSetup() {
   feedback.setDisabled(locked||preparing||!pendingScene);
   const trafficValid=updateTraffic(locked||preparing);
   const ids=picks();
+  el('missionMode').querySelector('[value=find]').textContent=publicDemo?'自动寻找一条待洗镜道':'自动寻找待洗镜道';
   updateMission(ids,locked||preparing);
   el('loadVehicle').disabled=locked || !wasm || preparing || !pendingScene || !trafficValid || missionPreview?.count===0;
+  const primary=el('startMission');
+  primary.hidden=publicDemo || !canWash(pendingScene,ids);
+  primary.disabled=primary.hidden || el('loadVehicle').disabled;
+  el('loadVehicle').classList.toggle('primary',primary.hidden);
+  el('loadVehicle').textContent=primary.hidden?'加载车辆配置':'分步调试';
+  el('loadVehicle').title=primary.hidden?'':'仅加载模型，保留分段停靠与手动调试';
+  if(!config)showPlan(ids);
   updateStorage(locked||preparing);
   const departure=el('departureMode');
   el('departureRow').hidden=!hasDepartureChoice();
@@ -533,15 +584,15 @@ function updateSetup() {
   departure.value=departureMode;
   if(hasDepartureChoice()) {
     el('departureNote').textContent=!ids.includes('service')?'勾选「水电消耗与返站补给」后可选出车工况。':
-      departureStock(sceneForLoad())+' · '+(departureMode==='exercise'?'以低余量出发，演练换环前返站补给。':
-        '整道水电充足时，沿主干道直接转入下一环。');
+      departureStock(missionPlan(ids))+' · '+(missionPlan(ids).missionSupply.reason || (departureMode==='exercise'?'低余量出车，自动衔接换电和补水。':
+        '整道水电充足时直接清洗。'));
   }
   const missing=INTERACTIONS.filter(s=>ids.includes(s.id)).flatMap(spec=>
     (spec.requires??[]).filter(req=>!ids.includes(req)).map(req=>spec.label+'需要'+INTERACTIONS.find(s=>s.id===req).label));
   el('setupSummary').textContent=ids.length+' / '+el('interactionOptions').childElementCount+' 项';
   el('setupNote').textContent=!wasm?'正在读取仿真内核…':loading?'正在加载车辆…':preparing?'正在准备场景…':!pendingScene?'请选择可用的场景。':
     !trafficValid?'环境配置 · 随机种子'+el('trafficNote').textContent:missionPreview?.count===0?'任务与补给 · '+missionPreview.reason:missing.length?'车辆与交互 · 缺少输入的控制器将等待。'+missing.join('。')+'。':
-    ids.length?'已选 '+ids.length+' 项交互。加载后锁定勾选项，待命时可切换模型。':'本场景将仅展示几何模型。';
+    ids.length?'已选 '+ids.length+' 项交互。启动后锁定勾选项。':'本场景将仅展示几何模型。';
 }
 // Sampling latency can delay the first packet. Keep the clock running until
 // a real fault is reported, including during accelerated playback.
@@ -556,7 +607,7 @@ function updateTrialPanel() {
   run.closest('.trial-actions').hidden=!selectedIds.length || !!dockState?.swap;
   run.hidden=stopped;
   resume.hidden=!stopped;
-  const lane=s?.mission??missionPreview;
+  const lane=config.continuousMission?null:(s?.mission??missionPreview);
   const nextLane=s?.continuation==='lane'?(s.nextLane??trial.mission?.find(s.meters)):null;
   const resumeText=nextLane?'继续推演 · '+nextLane.label:'继续推演';
   if(resume.textContent!==resumeText)resume.textContent=resumeText;
@@ -566,11 +617,16 @@ function updateTrialPanel() {
   const tasks=lane?null:trial?.scene.mirrors??config.mirrors.filter(m=>!config.road.continueAtM || m.stationM<config.road.continueAtM);
   const finished=s?.completedIds??[];
   const completed=lane?finished.filter(id=>lane.ids?.includes(id)):finished;
+  el('missionLive').hidden=!config.continuousMission || !service || !!dockState;
+  if(!el('missionLive').hidden){
+    el('liveEnergy').textContent='换电 '+service.swapStops+' 次 · '+service.energyKWh.toFixed(1)+' kWh';
+    el('liveWater').textContent='补水 '+service.waterStops+' 次 · '+fmt.format(Math.round(service.waterL))+' L';
+  }
   const preview=config?.road?.previewOnly;
-  const multi=config?.road?.finishAtExit;
+  const multi=config?.road?.finishAtExit && config?.road?.workSections?.length;
   const section=config?.road?.workSections?.findLast(part=>part.fromM<=(s?.meters??0));
   el('trialTitle').textContent=dockState?.swap?'双侧换电':preview?'规划线几何回放':onDetour?'补给调度':multi?
-    (section?.ringId?'第 '+section.ringId+' 环':'主干道转场'):'镜间清洗推演';
+    (section?.ringId?'第 '+section.ringId+' 环':section?.kind==='wash'?'镜道清洗':'主干道转场'):'镜间清洗推演';
   const progress=el('routeProgress');
   progress.hidden=!dockState?.swap && !multi && !lane;
   if(dockState?.swap) {
@@ -589,7 +645,7 @@ function updateTrialPanel() {
     const parts=config.road.workSections.filter(p=>p.kind==='wash').map(p=>{
       const mirrors=tasks.filter(m=>m.workSection===p.id);
       if(!mirrors.length)return null;
-      return '第 '+p.ringId+' 环 '+mirrors.filter(m=>done.has(m.id)).length+'/'+mirrors.length;
+      return (p.ringId?'第 '+p.ringId+' 环 ':'作业道 ')+mirrors.filter(m=>done.has(m.id)).length+'/'+mirrors.length;
     }).filter(Boolean);
     let summary=parts.join('　→　')+(service?'　·　补给 '+service.completedStops+' 次':'');
     if(onDetour)summary+=service.resumeLabel?'　·　接续 '+service.resumeLabel:'　·　镜道接续点 '+s.meters.toFixed(1)+' m';
@@ -607,7 +663,9 @@ function updateTrialPanel() {
   const stage=!s?.traffic?.hold && moving && service.legLabel?service.legLabel:s?.phase;
   el('trialPhase').dataset.servicePhase=service?.phase??'';
   const blocked=service?.phase==='blocked';
-  const phase=dockState?(dockState.label??'维护舱对接中'):s?(seeking?'快进 · '+stage:trialTimer||s.done||blocked?stage:
+  const phase=dockState?(dockState.label??'维护舱对接中'):
+    config.continuousMission && s?.done && completed.length===tasks.length?'本趟清洗完成':
+    s?(seeking?'快进 · '+stage:trialTimer||s.done||blocked?stage:
     s.atWashEntry?'已到擦镜位 · 已暂停':'已暂停 · '+stage):
     selectedIds.length?'待命 · '+selectedIds.length+' 项控制':'几何展示';
   if(el('trialPhase').textContent!==phase) el('trialPhase').textContent=phase;
@@ -668,7 +726,7 @@ function updateTrialPanel() {
   el('serviceActions').hidden=!moving && !awaiting && !charging && !filling && !swapping;
   el('serviceConfirm').hidden=!awaiting;
   el('serviceConfirm').textContent=service?.kind==='water'?'人工确认注水':'人工接电';
-  el('serviceAdvance').hidden=!charging && !filling;
+  el('serviceAdvance').hidden=config.continuousMission || !charging && !filling;
   el('serviceAdvance').textContent=filling?'注水 60 仿真秒':'充电 10 仿真分钟';
   el('serviceDisconnect').hidden=!service?.canDisconnect;
   const prompt=el('servicePrompt');
@@ -997,8 +1055,8 @@ async function activate(next,ids) {
   cards.load(INTERACTIONS.filter(spec=>selectedIds.includes(spec.id)));
   el('resolution').value='all';
   for(const id of viewFlags) el(id).checked=el(id).defaultChecked;
-  el('tourRate').hidden=!next.road?.finishAtExit;
-  el('trialRate').value=next.road?.finishAtExit?'tour':'1';el('dockRate').value='1';
+  el('tourRate').hidden=!next.road?.finishAtExit && !next.continuousMission;
+  el('trialRate').value=el('tourRate').hidden?'1':'tour';el('dockRate').value='1';
   setSensors();
   const v=config.vehicle,driven=v.wheels.filter(w=>w.driven).length;
   let source=pendingSource==='delingha-multi'?multiSource(config):config.source;
@@ -1015,7 +1073,8 @@ async function activate(next,ids) {
     if(count)source+=' · '+count+' 面作业镜背向通道';
   }
   el('source').textContent=config.name+' · '+v.wheels.length+'×'+driven+' · '+source;
-  el('sceneLabel').textContent=sceneList.selectedOptions[0]?.textContent??config.name;
+  el('sceneLabel').textContent=dynamicSource(pendingSource)?picker.site.selectedOptions[0].textContent+' · '+config.name:
+    sceneList.selectedOptions[0]?.textContent??config.name;
   const periodName=config.lighting.period==='night'?'夜间':'白昼';
   el('periodLabel').dataset.period=config.lighting.period;
   el('periodLabel').textContent=periodName;
@@ -1027,17 +1086,21 @@ async function activate(next,ids) {
   el('sceneTreeToggle').focus({preventScroll:true});
   notify();
 }
-el('loadVehicle').onclick=async()=>{
-  if(config || loading || !pendingScene || !wasm || preparing || !el('trafficSeed').validity.valid || missionPreview?.count===0) return;
+async function launch(run){
+  if(config || loading || picker?.loading || !pendingScene || !wasm || preparing || !el('trafficSeed').validity.valid || missionPreview?.count===0) return;
   loading=true;updateSetup();
   try {
     const ids=picks();
-    await activate({...sceneForLoad(),lighting:selectedLighting(),models:sceneModels.get(pendingSource).selected,
+    const scene=run?missionPlan(ids):sceneForLoad();
+    await activate({...scene,lighting:selectedLighting(),models:sceneModels.get(pendingSource).selected,
       feedback:feedback.settings,mission:selectedMission(ids),traffic:selectedTraffic()},ids);
+    if(run){createTrial();startTrialClock();}
   }
   catch(error){releaseScene();notify(error.message);}
   finally {loading=false;updateSetup();}
-};
+}
+el('loadVehicle').onclick=()=>launch(false);
+el('startMission').onclick=()=>launch(true);
 el('swapDemo').onclick=async()=>{
   if(el('swapDemo').disabled)return;
   await el('loadVehicle').onclick();
@@ -1054,13 +1117,17 @@ el('exitScene').onclick=()=>{
   configureOptions(previous);
   configureTraffic(pendingSource,pendingScene,importedFiles.has(pendingSource));
   updateSetup();
-  el('loadVehicle').focus();
+  (el('startMission').hidden?el('loadVehicle'):el('startMission')).focus();
 };
 function syncSceneUrl(source) {
   const url=new URL(location.href);
   // A local file cannot be restored from a link. Never leave another scene's
   // identifier in the address bar after switching to an import.
-  if(!source || importedFiles.has(source))url.searchParams.delete('scene');
+  if(picker?.project.value)url.searchParams.set('project_id',picker.project.value);
+  else url.searchParams.delete('project_id');
+  if(picker?.site.value)url.searchParams.set('site',picker.site.value);
+  else url.searchParams.delete('site');
+  if(!source || importedFiles.has(source) || dynamicSource(source))url.searchParams.delete('scene');
   else if(!publicDemo||source!=='factory'||url.searchParams.has('scene'))url.searchParams.set('scene',source);
   if(source && !importedFiles.has(source) && facingDoc)url.searchParams.set('facing',pendingScene.cleaningPose.facing);
   else url.searchParams.delete('facing');
@@ -1099,7 +1166,7 @@ el('mirrorFacing').onchange=event=>{
     const cleaningPose={...pendingScene.cleaningPose,facing:event.target.value};
     const scene=importScene(facingDoc,{cleaningPose});
     pendingScene=importedFiles.has(pendingSource)?scene:builtinStations(scene);
-    showFacingChoice();updateSetup();syncSceneUrl(pendingSource);notify();
+    routePlot(pendingScene);showFacingChoice();updateSetup();syncSceneUrl(pendingSource);notify();
   } catch(error) {
     event.target.value=pendingScene.cleaningPose.facing;
     notify(error.message);
@@ -1118,6 +1185,25 @@ function multiSource(scene) {
   return scene.source+continuation+' · 规划换电站 '+power.length+' 处，补水点 '+water.length+' 处'+
     (planned?'，其中新增 '+planned+' 处为仿真候选':'');
 }
+// Invalidate the previous selection before any read. A failed or late
+// request cannot leave the old vehicle runnable under the new field name.
+async function chooseField(source) {
+  if(config || loading)return;
+  ++sequence;preparing=false;pendingScene=null;pendingSource=source??'';
+  planCache=null;facingDoc=null;
+  sceneList.value=pendingSource;
+  el('interactionOptions').replaceChildren();
+  el('facingRow').hidden=true;
+  el('otherTrials').open=!picker.project.value;
+  selectSetupTab(el('sceneTab'));
+  notify();if(picker.visited)sceneNotice();
+  if(!source){syncSceneUrl('');updateSetup();return;}
+  if(params.get('period') && !scenePeriods.has(source) && ['day','night'].includes(params.get('period')))
+    scenePeriods.set(source,params.get('period'));
+  const first=!picker.visited;
+  picker.visited=true;
+  await prepareScene(source,null,first?params.get('facing'):null);
+}
 async function prepareScene(source,file,requestedFacing) {
   if(config || loading) return;
   const seq=++sequence;
@@ -1128,6 +1214,14 @@ async function prepareScene(source,file,requestedFacing) {
     if(file){
       if(file.size>64*1024*1024) throw Error('场景文件超过 64 MiB，请选择镜场或路段切片。');
       doc=JSON.parse(await file.text());
+    } else if(dynamicSource(source) && !publicDemo) {
+      notify('正在核对本场镜道、镜位和虚拟补给通道…');
+      const res=await fetch('./single-scene?'+picker.scope,{credentials:'same-origin',cache:'no-store'});
+      if(seq!==sequence)return;
+      const payload=await res.json().catch(()=>null);
+      if(!res.ok||!payload)throw Object.assign(Error(res.status===401?'登录已过期，重新登录后请刷新列表。':
+        payload?.issues?.join(' ')||payload?.error||'当前镜场暂时无法载入，请刷新重试。'),{status:res.status});
+      doc=payload;
     } else if(['delingha','delingha-aisle','delingha-50mw','delingha-multi'].includes(source) && !publicDemo){
       notify('正在读取德令哈中控冻结路段…');
       const response=await fetch('./'+source+'.json',{credentials:'same-origin',cache:'no-store'});
@@ -1152,6 +1246,8 @@ async function prepareScene(source,file,requestedFacing) {
     } else next=createDemo(source==='factory-small'?'small':'large');
     if(seq!==sequence || config || loading) return;
     if(!next)next=importScene(doc);
+    if(dynamicSource(source) && (next.provenance.projectId!==picker.project.value || next.provenance.siteId!==picker.site.value))
+      throw Error('返回的场景与所选项目或镜场不一致，请重新选择。');
     const adjustable=next.cleaningPose && next.fieldContext?.tower;
     const facing=requestedFacing??sceneFacings.get(source);
     if(adjustable && facing!==next.cleaningPose.facing && ['mixed','tower','road'].includes(facing)) {
@@ -1160,7 +1256,7 @@ async function prepareScene(source,file,requestedFacing) {
     if(!file)next=builtinStations(next);
     loadModels(source,next,!!file);
     const restored=sceneRecipes.get(recipeKey(source));
-    const withService=['factory-service','delingha-aisle','delingha-multi'].includes(source) ||
+    const withService=dynamicSource(source)||['factory-service','delingha-aisle','delingha-multi'].includes(source) ||
       source==='delingha-50mw' && next.service?.stations.length;
     configureMission(source,next,!!file);
     configureOptions(restored??next.interactions??(withService?INTERACTIONS.map(spec=>spec.id):undefined),next);
@@ -1171,8 +1267,12 @@ async function prepareScene(source,file,requestedFacing) {
       sceneList.add(new Option('导入 · '+file.name,source));
     }
     pendingScene=next;pendingSource=source;el('scene').value=source;
+    departureMode=departureChoices.get(source)??'exercise';
+    picker?.reflect(source);
+    if(picker)el('otherTrials').open=!picker.project.value || removed.size>0 || !dynamicSource(source)&&source!=='delingha-multi';
     showVehicleDesign();
     showSceneMetrics(next);
+    routePlot(next);
     el('vehicleSetup').querySelector('.setup-body').scrollTop=0;
     facingDoc=adjustable?doc:null;
     showFacingChoice();
@@ -1182,15 +1282,13 @@ async function prepareScene(source,file,requestedFacing) {
       el('mirrorFit').textContent=next.mirrors.length+' 面镜 · 沿线路中心里程每 '+spacingM+' m 一面 · 镜面 '+m.width.toFixed(2)+' × '+m.height.toFixed(2)+' m · 有效刷长 '+arm.brushLength.toFixed(2)+' m · 沿镜面高度上下各余 '+((arm.brushLength-m.height)/2).toFixed(2)+' m（模板配置）。';
       if(source==='factory-side-change') el('mirrorFit').append(' 按行车方向，0 至 80 m 路段在右侧作业，80 m 起在左侧作业。');
     } else if(source==='factory-service') {
-      el('mirrorFit').textContent='厂内补给演练 · 10 面镜。整道水电不足时先补给，停稳后自动双侧换电。注水管自动对准并插入罐顶，人工确认开阀。';
+      el('mirrorFit').textContent='厂内补给演练 · 10 面镜。整道水电不足时先补给，停稳后自动双侧换电。单车推演中，注水管对准并插入罐顶后自动开阀。';
     } else if(next.road?.previewOnly) {
       const label=source==='delingha'?'SOSSIM · DT V'+next.provenance.geometryRevision+' 规划线':next.name;
       el('mirrorFit').textContent=label+'。周边 '+(next.service?.obstacleMirrors?.length??0)+' 面镜仅用于感知与避障。回放不代表实车可通行。';
       if(source==='delingha')el('mirrorFit').append('清洗请选择「德令哈 50 MW 镜道」。');
     } else if(source==='delingha-multi') {
-      const {mirrorsInSlice,extraMirrors}=next.provenance.slice;
-      const continuation=extraMirrors?'，完成后可点击「继续推演」沿第 59 环再洗 '+extraMirrors+' 面':'';
-      el('mirrorFit').textContent=multiSource(next)+'。连续推演首段 '+mirrorsInSlice+' 面作业镜'+continuation+'。启用补给后，入道前核算整道水电（含续洗段），不足时返站。';
+      el('mirrorFit').textContent=multiSource(next)+'。单车推演包含全部 '+next.mirrors.length+' 面作业镜，补给绕行单独计算，接续段自动衔接。';
     } else if(source==='delingha-aisle'||source==='delingha-50mw') {
       el('mirrorFit').textContent=next.name+' · '+next.mirrors.length+' 面作业镜 · '+next.source;
       if(source==='delingha-50mw')el('mirrorFit').append('。视口按工单顺序编号，无编号的背景镜仅参与感知和避障');
@@ -1201,7 +1299,12 @@ async function prepareScene(source,file,requestedFacing) {
     syncSceneUrl(source);
     notify();
   } catch(error) {
-    if(seq===sequence){el('scene').value=pendingSource;notify(error.message);}
+    if(seq===sequence){
+      if(!pendingScene && picker?.project.value){
+        notify();picker.issue(error.message,error.status===401);
+        syncSceneUrl('');
+      }else{el('scene').value=pendingSource;notify(error.message);}
+    }
   } finally {
     if(seq===sequence){preparing=false;updateSetup();}
   }
@@ -1230,6 +1333,7 @@ function selectRemaining(preferred,requestedFacing,requestedPeriod) {
   el('interactionOptions').replaceChildren();
   if(pendingSource && ['day','night'].includes(requestedPeriod))scenePeriods.set(pendingSource,requestedPeriod);
   if(pendingSource)return prepareScene(pendingSource,null,available?requestedFacing:null);
+  picker?.reflect('');
   syncSceneUrl('');
   notify();
   updateSetup();
@@ -1260,7 +1364,7 @@ deleteDialog.onclose=()=>{
   storagePlans.delete(id);
   sceneMissions.delete(id);
   feedback.saved.delete(id);
-  if(id==='delingha-multi')departureMode='normal';
+  departureChoices.delete(id);
   sceneModels.delete(id);
   try {
     localStorage.removeItem(modelKey(id));
@@ -1281,7 +1385,7 @@ el('restoreScenes').onclick=()=>{
   for(const id of removed)saveRemoval(id,false);
   removed.clear();
   sceneList.prepend(...builtins);
-  if(!pendingSource)selectRemaining(defaultScene);
+  if(!pendingSource&&!picker?.project.value)selectRemaining(defaultScene);
   else {
     sceneList.value=pendingSource;
     updateSetup();
@@ -1301,9 +1405,20 @@ el('file').onchange=event=>{
   for(let i=2;importedFiles.has(id);i++)id='import-'+i;
   prepareScene(id,file);
 };
+let hiddenTrial=null;
 document.addEventListener('visibilitychange',()=>{
-  if(document.hidden){stopTrialClock();if(trialState)refreshTrial();else if(config)updateTrialPanel();clearInterval(dockTimer);}
-  else if(dockState && !dockPaused && !['complete','full','fault','disconnected'].includes(dockState.phase)) startDockClock();
+  if(document.hidden) {
+    hiddenTrial=config?.continuousMission && trialTimer && !seeking?trial:null;
+    stopTrialClock();
+    if(trialState)refreshTrial();else if(config)updateTrialPanel();
+    clearInterval(dockTimer);
+    return;
+  }
+  const autoResume=hiddenTrial && hiddenTrial===trial && !trialTimer && !trialState.done &&
+    !sensorFault(trialState) && trialState.service?.phase!=='blocked';
+  hiddenTrial=null;
+  if(autoResume)startTrialClock();
+  else if(dockState && !dockPaused && !['complete','full','fault','disconnected'].includes(dockState.phase))startDockClock();
 });
 for(const id of [...viewFlags,'resolution']) el(id).onchange=draw;
 for(const button of document.querySelectorAll('[data-preset]')) button.onclick=()=>{
@@ -1318,7 +1433,12 @@ try {
   }
 } catch {} // Some embedded browsers disable local storage.
 if(removed.has(requested))sceneNotice('链接中的场景已从此浏览器删除。可点击「恢复内置场景」找回。');
-await selectRemaining(requested??defaultScene,params.get('facing'),params.get('period'));
+if(publicDemo)await selectRemaining(requested??defaultScene,params.get('facing'),params.get('period'));
+else{
+  picker=new FieldPicker(chooseField);
+  const known=builtins.some(o=>o.value===requested)&&!removed.has(requested);
+  await picker.refresh(params.get('project_id'),params.get('site'),known?requested:undefined);
+}
 try {
   const response=await fetch('./vendor/octomap.wasm');
   if(!response.ok) throw Error('三维内核加载失败（'+response.status+'）');

@@ -46,6 +46,18 @@ location = /heliohelix/fleet-fields {
     add_header X-Content-Type-Options nosniff always;
 }
 
+location = /heliohelix/single-scene {
+    auth_request /_heliohelix_workspace_session;
+    limit_except GET { deny all; }
+    proxy_pass http://unix:/run/heliohelix-fleet/api.sock:/single-scene;
+    proxy_set_header Cookie "mfososs_session=$cookie_mfososs_session";
+    proxy_set_header Authorization "";
+    proxy_read_timeout 210s;
+    add_header X-HelioHelix-Version "@REVISION@" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy same-origin always;
+}
+
 location = /heliohelix/fleet-run {
     auth_request /_heliohelix_workspace_session;
     limit_except POST { deny all; }

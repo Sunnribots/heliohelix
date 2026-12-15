@@ -22,8 +22,8 @@ function fixture(){
     fields:[{id:'row1',name:'直排'},{id:'hidden'}],
     geometry:{roads:[road('u','main',[xy(0,50),xy(0,-50),xy(200,-50),xy(200,50)]),
       road('b','work',[xy(0,20),xy(200,20)]),{site_id:'hidden',key:'secret'}],
-      mirrors:[{id:'m',site_id:'row1',road:'b',x:60,y:23},
-        {id:'other',site_id:'hidden',x:60,y:23}],
+      mirrors:[{id:'m',site_id:'row1',road:'b',x:60,y:24.5},
+        {id:'other',site_id:'hidden',x:60,y:24.5}],
       water:[{site_id:'hidden',kind:'water',enabled:true,x:70,y:0}]},
     energy:[{site_id:'hidden',kind:'swap',enabled:true,x:60,y:0}]
   };
@@ -90,7 +90,19 @@ test('双服务仅对选中镜场计算，允许现场临时补位，修复缺�
     assert.equal((await query('/fleet-fields')).projects[0].sites.length,1);
     assert.equal((await query('/fleet-run','POST')).status,400);
     assert.equal((await query('/fleet-run?project_id=p-other&site=hidden','POST')).status,404);
+    const trial='/single-scene?'+new URLSearchParams(selection);
+    assert.equal((await query(trial,'GET',{},'expired')).status,401);
+    assert.equal((await query(trial+'&site=row1')).status,400);
+    assert.equal((await query('/single-scene?project_id=p-other&site=hidden')).status,404);
+    assert.equal((await query('/single-scene?project_id=wrong&site=row1')).status,403);
     assert.equal(calls.length,0);
+    const single=await query(trial);
+    assert.equal(single.status,200,JSON.stringify(single.issues));
+    assert.equal(single.site_id,'row1');
+    assert.equal(single.project.id,'p-other');
+    assert.deepEqual(single.geometry.mirrors.map(m=>m.id),['m']);
+    assert.deepEqual(single.heliohelix.service.obstacleMirrors,[]);
+    assert.equal(calls.length,1);
     const run='/fleet-run?'+new URLSearchParams(selection);
     const first=await query(run,'POST',{allowInferred:false});
     assert.equal(first.status,422);
@@ -103,7 +115,10 @@ test('双服务仅对选中镜场计算，允许现场临时补位，修复缺�
     assert.ok(second.field.preparation.some(t=>t.includes('临时')));
     snapshot.geometry.roads=[];
     assert.equal((await query(run,'POST')).status,422);
-    assert.equal(calls.length,3);
+    const incomplete=await query(trial);
+    assert.equal(incomplete.status,422);
+    assert.ok(incomplete.issues.length);
+    assert.equal(calls.length,5);
   }finally{
     if(child.exitCode===null){const exit=once(child,'exit');child.kill();await exit;}
     await new Promise(resolve=>reader.close(resolve));
